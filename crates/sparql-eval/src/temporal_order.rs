@@ -4,10 +4,10 @@
 //! Caller-registered comparisons of instants at declared civil precision.
 
 use purrdf_core::TermValue;
-use purrdf_hash::error::ErrorValue;
 pub use purrdf_xsd::temporal::CivilPrecision;
 use purrdf_xsd::temporal::{InstantOrder, PrecisionInterval};
 use purrdf_xsd::{ErrorCode, XsdDatatype, XsdValue};
+use thin_rust_error::ErrorValue;
 
 use crate::{
     EvalError, NativeDiagnostic, NativeDiagnosticKind, RetainedNativeFailure, WorkspaceCapability,
@@ -35,10 +35,10 @@ impl core::fmt::Display for InvalidCalendarLiteral {
 
 impl core::error::Error for InvalidCalendarLiteral {}
 
-impl purrdf_hash::error::StructuredError for InvalidCalendarLiteral {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for InvalidCalendarLiteral {
+    thin_rust_error::error_visit! {
         @record self { datatype, code } => "temporal-order-invalid-calendar" {
-            "datatype" => Iri(self.datatype.iri()),
+            "datatype" => Identifier(self.datatype.iri()),
             "xpath_code" => Value(self.code.map_or(ErrorValue::Absent, |code| ErrorValue::Code(code.qname()))),
         }
     }

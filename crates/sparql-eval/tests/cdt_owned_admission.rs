@@ -5,7 +5,6 @@
 
 mod support;
 
-use purrdf_alloc_probe::CurrentThreadWindow;
 use purrdf_cdt::memory::{Admission, ReadError, Storage, StorageError};
 use purrdf_cdt::{CdtDatatype, CdtError, CdtParts, CdtTerm, CdtTripleTerm, CdtValue};
 use purrdf_core::{SparqlEngine, SparqlRequest, TermValue};
@@ -13,9 +12,10 @@ use purrdf_sparql_eval::{NativeSparqlEngine, QueryGovernors, QueryOptions};
 use std::alloc::Layout;
 use std::cmp::Ordering;
 use support::segmented::{CEILING, fixture, open};
+use thin_rust_alloc_probe::CurrentThreadWindow;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 /// Real native allocation adapter with deterministic pre-allocation refusals.
 #[derive(Default)]

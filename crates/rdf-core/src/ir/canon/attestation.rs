@@ -58,7 +58,7 @@ pub enum AttestationError {
     },
 }
 
-purrdf_lex::variant_from!(AttestationError { Canon(CanonError), Domain(Rdfc10Refusal) });
+thin_rust_error::variant_from!(AttestationError { Canon(CanonError), Domain(Rdfc10Refusal) });
 
 impl std::fmt::Display for AttestationError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -86,8 +86,8 @@ impl std::error::Error for AttestationError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for AttestationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AttestationError {
+    thin_rust_error::error_visit! {
         Domain(reason) => "rdfc10-domain" { "reason" => Code(reason.code()) },
         Canon(cause) => "attestation-canon" { "cause" => Cause(cause) },
         Version {algorithm, version, presentation} => "attestation-version" {

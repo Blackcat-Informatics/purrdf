@@ -120,7 +120,7 @@ pub enum CliError {
     Entailment {
         message: String,
         usage: bool,
-        cause: Box<dyn purrdf_hash::error::NativeError>,
+        cause: Box<dyn thin_rust_error::NativeError>,
     },
     /// Check or import refusal from an authored SPARQL rule document.
     RuleCheck {
@@ -131,7 +131,7 @@ pub enum CliError {
     /// Original processor refusal with its rule source or XPath profile.
     RuleEvaluation {
         context: String,
-        cause: Box<dyn purrdf_hash::error::NativeError>,
+        cause: Box<dyn thin_rust_error::NativeError>,
     },
     /// Original profile request with its command-line selection.
     ShaclProfileRequest {
@@ -157,7 +157,7 @@ pub enum CliError {
         /// File path or - for standard input.
         path: String,
         /// Original reader or RDF admission failure.
-        cause: Box<dyn purrdf_hash::error::NativeError>,
+        cause: Box<dyn thin_rust_error::NativeError>,
     },
     /// A GTS refusal whose input, location and counters must stay out of a shape report.
     ShapeGtsRead {
@@ -192,7 +192,7 @@ pub enum CliError {
     /// Original argument refusal, with the option that selected the operation.
     NativeUsage {
         flag: Option<&'static str>,
-        cause: Box<dyn purrdf_hash::error::NativeError>,
+        cause: Box<dyn thin_rust_error::NativeError>,
     },
     /// The requested format cannot carry the named graphs of a result.
     NamedGraphs(purrdf_core::named_graph::NamedGraphRefusal),
@@ -210,7 +210,7 @@ pub enum CliError {
     /// An owned engine or host failure together with command context.
     Native {
         context: String,
-        cause: Box<dyn purrdf_hash::error::NativeError>,
+        cause: Box<dyn thin_rust_error::NativeError>,
     },
     /// A runtime message without a native cause.
     Runtime(String),
@@ -258,7 +258,7 @@ pub enum CliError {
     /// `--content-identity` asked for the dataset's content identity and the view
     /// refused to produce it (exit code 1): the receipt is still printed, without
     /// one.
-    ContentIdentityFailed(Box<dyn purrdf_hash::error::NativeError>),
+    ContentIdentityFailed(Box<dyn thin_rust_error::NativeError>),
 }
 
 impl CliError {
@@ -322,7 +322,7 @@ impl CliError {
     }
 }
 
-purrdf_lex::variant_from!(CliError { WordId(crate::WordIdFailure) via Box::new });
+thin_rust_error::variant_from!(CliError { WordId(crate::WordIdFailure) via Box::new });
 
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -454,7 +454,7 @@ impl std::error::Error for CliError {
 impl CliError {
     pub(crate) fn gts_input(
         path: &str,
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         Self::GtsInput {
             path: path.to_owned(),
@@ -475,7 +475,7 @@ impl CliError {
 
     pub(crate) fn usage(
         flag: Option<&'static str>,
-        error: impl purrdf_hash::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         Self::retain(|memory| {
             Ok(Self::NativeUsage {
@@ -498,13 +498,13 @@ impl CliError {
         Self::usage(Some(flag), error)
     }
 
-    pub(crate) fn native(error: impl purrdf_hash::error::NativeError + 'static) -> Self {
+    pub(crate) fn native(error: impl thin_rust_error::NativeError + 'static) -> Self {
         Self::native_in("", error)
     }
 
     pub(crate) fn native_in(
         context: &(impl fmt::Display + ?Sized),
-        error: impl purrdf_hash::error::NativeError + 'static,
+        error: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         let mut source = Some(&error as &(dyn std::error::Error + 'static));
         while let Some(current) = source {
@@ -531,7 +531,7 @@ impl CliError {
     }
 }
 
-purrdf_lex::variant_from!(CliError {
+thin_rust_error::variant_from!(CliError {
     native(PackError),
     native(purrdf_validate::canonical::CanonicalServiceError),
     native(purrdf_validate::ShapesError),
@@ -582,23 +582,23 @@ pub(crate) fn argv_iri_refusal(
 
 // Every library failure the pipeline propagates with `?` is a runtime failure (exit 1)
 // carrying the original error and its fields.
-purrdf_lex::variant_from!(CliError {
+thin_rust_error::variant_from!(CliError {
     Diagnostic(RdfDiagnostic),
     ShapeStorage(std::collections::TryReserveError)
 });
-purrdf_lex::variant_from!(CliError {
+thin_rust_error::variant_from!(CliError {
     native(purrdf_rdf::ProjectionError),
     native(purrdf_rdf::TransportError),
     native(std::io::Error),
     native(purrdf_sparql_results::Error),
 });
 
-purrdf_lex::variant_from!(impl [E] CliError where [E: purrdf_hash::error::NativeError + 'static] {
+thin_rust_error::variant_from!(impl [E] CliError where [E: thin_rust_error::NativeError + 'static] {
     native(EntailError<E>),native(purrdf_core::DatasetMaterializationError<E>)
 });
 
-impl purrdf_hash::error::StructuredError for CliError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CliError {
+    thin_rust_error::error_visit! {
         Entailment{message,usage,cause}=>"cli-entailment"{"message"=>Message(message),"usage"=>Boolean(*usage),"cause"=>Cause(cause.as_ref())},
         RuleCheck { path, message, cause } => "cli-rule-check" { "path" => Text(path), "message" => Message(message), "cause" => Cause(cause.as_ref()) },
         RuleEvaluation { context, cause } => "cli-rule-evaluation" { "context" => Text(context), "cause" => Cause(cause.as_ref()) },
@@ -621,8 +621,8 @@ impl purrdf_hash::error::StructuredError for CliError {
         },
         ShapeGtsRead { resource, original } => "cli-shape-gts-read" {
             "resource" => Value(resource.map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                purrdf_hash::error::ErrorValue::Code,
+                thin_rust_error::ErrorValue::Absent,
+                thin_rust_error::ErrorValue::Code,
             )),
             "original" => Cause(&**original),
         },
@@ -637,12 +637,12 @@ impl purrdf_hash::error::StructuredError for CliError {
         FileIdentity(cause) => "cli-file-identity" { "cause" => Cause(cause) },
         WordId(cause) => "cli-word-id" { "cause" => Cause(&**cause) },
         Fingerprint(cause) => "cli-fingerprint" { "cause" => Cause(cause) },
-        ArgumentIri{flag,iri,message,cause}=>"cli-argument-iri"{"flag"=>Code(flag),"iri"=>Iri(iri),"message"=>Message(message),"cause"=>Cause(cause.as_ref())},
+        ArgumentIri{flag,iri,message,cause}=>"cli-argument-iri"{"flag"=>Code(flag),"iri"=>Identifier(iri),"message"=>Message(message),"cause"=>Cause(cause.as_ref())},
         Governor(cause) => "cli-governor" { "cause" => Cause(cause) },
         NamedGraphs(cause) => "cli-named-graphs" { "cause" => Cause(cause) },
         Usage(message) => "cli-usage" { "message" => Message(message) },
         NativeUsage { flag, cause } => "cli-native-usage" {
-            "flag" => Value(flag.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Code)),
+            "flag" => Value(flag.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Code)),
             "cause" => Cause(cause.as_ref()),
         },
         AuthenticatedGtsPolicy(cause) => "cli-authenticated-gts-policy" { "cause" => Cause(cause) },
@@ -656,8 +656,8 @@ impl purrdf_hash::error::StructuredError for CliError {
             "destination" => Bytes(destination.as_os_str().as_encoded_bytes()),
             "cause" => Cause(cause),
             "original" => Value(original.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |original| purrdf_hash::error::ErrorValue::Cause(original),
+                thin_rust_error::ErrorValue::Absent,
+                |original| thin_rust_error::ErrorValue::Cause(original),
             )),
         },
         OutputPublication { original, failure } => "cli-output-publication" {
@@ -697,7 +697,7 @@ mod tests {
         let native = purrdf_testkit::error_capture::Capture::read(&error).child("cause");
         assert_eq!(native.code, "entailment-unresolved-import");
         assert!(
-            matches!(native.field("iri"),purrdf_hash::error::ErrorValue::Iri(value) if value==iri)
+            matches!(native.field("iri"),thin_rust_error::ErrorValue::Identifier(value) if value==iri)
         );
         let unused: EntailError = EntailError::UnreachedImport {
             iris: vec![iri.to_owned()],
@@ -749,7 +749,7 @@ mod tests {
         assert_eq!(captured.child("cause").code, "iri-non-absolute-base");
         assert!(matches!(
             captured.field("flag"),
-            purrdf_hash::error::ErrorValue::Code("--flag")
+            thin_rust_error::ErrorValue::Code("--flag")
         ));
         assert_eq!(
             refusal.to_string(),
@@ -774,8 +774,8 @@ mod tests {
 #[cfg(test)]
 mod structured_inspection {
     use super::CliError;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     /// A nested original failure and an exact path survive inspection, and a
     /// caller-supplied message is tagged as a message, not as a native cause.

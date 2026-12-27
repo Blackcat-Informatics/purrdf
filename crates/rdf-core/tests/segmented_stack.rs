@@ -9,13 +9,13 @@ mod statistics;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{DatasetView, TermFactory};
 use purrdf_core::{
     RdfDatasetBuilder, SegmentedBuildLimits, SegmentedBuilder, SegmentedBytes, SegmentedError,
     SegmentedLayer, SegmentedLayerMetadata, SegmentedProvider, SegmentedReadLimits,
     SegmentedSnapshot, SegmentedStack, TermValue,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

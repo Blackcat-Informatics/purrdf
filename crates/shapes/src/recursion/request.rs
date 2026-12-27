@@ -38,9 +38,9 @@ impl std::fmt::Display for RecursionRequestError {
     }
 }
 impl std::error::Error for RecursionRequestError {}
-impl purrdf_hash::error::StructuredError for RecursionRequestError {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for RecursionRequestError {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant(match self.0.mode.as_deref() {
             None => "shacl-recursion-request-missing-mode",
             Some("lfp" | "gfp") => "shacl-recursion-request-missing-limit",

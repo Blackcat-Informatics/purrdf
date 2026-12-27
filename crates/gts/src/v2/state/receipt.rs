@@ -346,7 +346,7 @@ impl Release<'_> {
         } else {
             match self.restore_export(&head, check.image, check.manifest, meter) {
                 Ok(_) => Finding::Verified,
-                Err(cause @ Error::Access(purrdf_model::layout::AccessError::Storage(_))) => {
+                Err(cause @ Error::Access(purrdf_layout::AccessError::Storage(_))) => {
                     return Err(cause);
                 }
                 Err(Error::Invalid | Error::Mismatch | Error::Access(_)) => Finding::Invalid,

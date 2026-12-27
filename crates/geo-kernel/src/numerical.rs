@@ -2312,7 +2312,7 @@ mod tests {
     fn static_native_domain_cause_never_allocates_or_changes_presentation() {
         let original = purrdf_xsd::math::MathError::Domain("reversed rational enclosure");
         let expected = crate::GeoError::domain("reversed rational enclosure");
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = geo_math_error(&original, crate::ExecutionPolicy::geometry());
         let copy = error.clone();
         assert_eq!(window.close().allocations, 0);
@@ -2325,7 +2325,7 @@ mod tests {
         assert_eq!(fields.code, "math-domain");
         assert!(matches!(
             fields.field("reason"),
-            purrdf_hash::error::ErrorValue::Text("reversed rational enclosure")
+            thin_rust_error::ErrorValue::Text("reversed rational enclosure")
         ));
         assert_eq!(
             std::error::Error::source(&copy)
@@ -2386,7 +2386,7 @@ mod tests {
         }
         let mut observer = NoScan;
         let mut progress = WorkProgress::integer(Some(&mut observer));
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let refused = super::reference_matches(&source, &mut context, &mut progress);
         let refused_surface = super::reference_same_surface(&source, &mut context, &mut progress);
         let refused_pair =
@@ -2405,7 +2405,7 @@ mod tests {
         // unrelated WGS84 declaration instead of the supplied right operand.
         let mut pair_context = MetricContext::new(GeographicReference::wgs84(), adequate).unwrap();
         let mut pair_progress = WorkProgress::integer(None);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         assert!(
             super::reference_same_surface_pair(
                 &source,
@@ -2419,7 +2419,7 @@ mod tests {
         assert_eq!(pair_context.workspace_peak(), 0);
         let mut context = MetricContext::new(target, adequate).unwrap();
         let mut progress = WorkProgress::integer(None);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         assert!(super::reference_matches(&source, &mut context, &mut progress).unwrap());
         assert_eq!(window.close().allocations, 0);
         assert!(context.work_items() > 1);
@@ -2487,7 +2487,7 @@ mod tests {
                 let mut observer = NoBody;
                 let mut progress = WorkProgress::integer(Some(&mut observer));
                 let mut retained = 0;
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let mut admission = super::ExactAdmission::new(&mut context, &mut progress);
                 let result = if returned_rat {
                     admission
@@ -2581,7 +2581,7 @@ mod tests {
         context.admit_workspace(17).unwrap();
         let live = context.current_workspace_bytes();
         let mut progress = WorkProgress::integer(None);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         for _ in 0..16 {
             let mut admission = super::ExactAdmission::new(&mut context, &mut progress);
             assert_eq!(admission.order_key(&left).unwrap(), expected[0]);
@@ -2623,7 +2623,7 @@ mod tests {
             .unwrap();
         assert_eq!(context.integer_scratch().unwrap().available(), 0);
         let mut progress = WorkProgress::integer(None);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = super::ExactAdmission::new(&mut context, &mut progress).order_key(&value);
         assert_eq!(window.close().allocations, 0);
         assert_eq!(
@@ -2678,7 +2678,7 @@ mod tests {
         let b = Rat::new(Int::from_i64(9), denominator.add(&Int::one())).unwrap();
         let mut context = MetricContext::wgs84().unwrap();
         let mut observer = StopBeforeProducts { calls: 0 };
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         {
             let mut progress = WorkProgress::integer(Some(&mut observer));
             assert_eq!(
@@ -2848,7 +2848,7 @@ mod tests {
             context.release_workspace(17).unwrap();
             context.begin(0).unwrap();
             let retained = context.retained_workspace_bytes();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let warmed = with_math_for_sources(
                 &mut context,
                 &mut progress,

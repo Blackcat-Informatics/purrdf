@@ -33,10 +33,10 @@ purrdf_lex::error_source!(GtsColumnarError => {
     Self::Columnar(cause) => cause,
     Self::Storage(cause) => cause,
 });
-impl purrdf_lex::error::StructuredError for GtsColumnarError {
-    fn visit<'a>(&'a self, visitor: &mut dyn purrdf_lex::error::ErrorVisitor<'a>) {
-        use purrdf_lex::error::ErrorValue;
-        let (code, cause): (_, &dyn purrdf_lex::error::StructuredError) = match self {
+impl thin_rust_error::StructuredError for GtsColumnarError {
+    fn visit<'a>(&'a self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>) {
+        use thin_rust_error::ErrorValue;
+        let (code, cause): (_, &dyn thin_rust_error::StructuredError) = match self {
             Self::Import(cause) => ("gts-columnar-import", cause),
             Self::Columnar(cause) => ("gts-columnar-projection", cause),
             Self::Storage(cause) => ("gts-columnar-storage", cause),
@@ -45,7 +45,7 @@ impl purrdf_lex::error::StructuredError for GtsColumnarError {
         visitor.value(Some("cause"), ErrorValue::Cause(cause));
     }
 }
-purrdf_lex::variant_from!(GtsColumnarError {
+thin_rust_error::variant_from!(GtsColumnarError {
     Import(RdfDiagnostic), Columnar(purrdf_columnar::ColumnarWriteError<std::convert::Infallible>), Storage(StorageError)
 });
 

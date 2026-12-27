@@ -293,8 +293,8 @@ pub struct RetainedSparqlResult {
     payload: Shared<Payload<SparqlResult, dyn RetainedResultLease>>,
 }
 
-impl purrdf_hash::error::StructuredError for RetainedSparqlResult {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RetainedSparqlResult {
+    thin_rust_error::error_visit! {
         @record self { payload } => "sparql-retained-result" {
             "result" => Record(&self.payload.value),
         }
@@ -433,8 +433,8 @@ pub struct RetainedPartialSparqlResult {
     positional_prefix: bool,
 }
 
-impl purrdf_hash::error::StructuredError for RetainedPartialSparqlResult {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RetainedPartialSparqlResult {
+    thin_rust_error::error_visit! {
         @record self { result, positional_prefix } => "sparql-retained-partial-result" {
             "result" => Record(&self.result),
             "positional_prefix" => Boolean(self.positional_prefix),
@@ -522,8 +522,8 @@ pub enum RetainedDrainStartError {
     Preparation(EvalError),
 }
 
-impl purrdf_hash::error::StructuredError for RetainedDrainStartError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RetainedDrainStartError {
+    thin_rust_error::error_visit! {
         Shared => "sparql-retained-drain-shared" {},
         Preparation(error) => "sparql-retained-drain-preparation" {
             "cause" => Cause(error)
@@ -731,7 +731,7 @@ pub(crate) struct PreparedDiagnosticCause<E> {
     frame: crate::workspace::LexicalFrame,
 }
 
-impl<E: purrdf_hash::error::NativeError + 'static> PreparedDiagnosticCause<E> {
+impl<E: thin_rust_error::NativeError + 'static> PreparedDiagnosticCause<E> {
     pub(crate) fn new(
         value: E,
         mut frame: crate::workspace::LexicalFrame,
@@ -758,7 +758,7 @@ impl<E: purrdf_hash::error::NativeError + 'static> PreparedDiagnosticCause<E> {
         let allocation = frame
             .into_allocation()
             .expect("native cause control has an original grant");
-        let cause: Box<dyn purrdf_hash::error::NativeError> = value;
+        let cause: Box<dyn thin_rust_error::NativeError> = value;
         purrdf_core::diagnostic::DiagnosticCause::try_from_admitted(cause, allocation).map_err(
             |_| EvalError::AllocationFailed {
                 construct: "query diagnostic cause owner",
@@ -775,7 +775,7 @@ impl RetainedDiagnostic {
     /// Returns the original admission, allocation or presentation failure.
     pub fn from_admitted_cause(
         code: &'static str,
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Self, EvalError> {
         Self::from_native(
@@ -799,7 +799,7 @@ impl RetainedDiagnostic {
 
     /// Keep a native cause and every buffer already admitted by its original
     /// producer frame. The same home also publishes ordinary query failures.
-    pub(crate) fn from_native<E: purrdf_hash::error::NativeError + 'static>(
+    pub(crate) fn from_native<E: thin_rust_error::NativeError + 'static>(
         cause: E,
         code: impl FnOnce(&E) -> &str,
         cause_frame: crate::workspace::LexicalFrame,
@@ -923,8 +923,8 @@ impl std::error::Error for RetainedDiagnostic {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RetainedDiagnostic {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RetainedDiagnostic {
+    thin_rust_error::error_visit! {
         @record self { payload } => "sparql-retained-diagnostic" {
             "cause" => Cause(self.diagnostic()),
         }
@@ -943,9 +943,9 @@ mod query_cause_tests {
     use super::RetainedDiagnostic;
     use crate::EvalError;
     use crate::workspace::owned_row_regressions::account;
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
     use std::sync::atomic::Ordering;
+    use thin_rust_error::ErrorValue;
 
     #[derive(Debug)]
     struct RefusingFormatter;
@@ -958,8 +958,8 @@ mod query_cause_tests {
 
     impl std::error::Error for RefusingFormatter {}
 
-    impl purrdf_hash::error::StructuredError for RefusingFormatter {
-        fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+    impl thin_rust_error::StructuredError for RefusingFormatter {
+        fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
             visitor.variant("bounded-formatter-refusal-control");
         }
     }
@@ -1000,7 +1000,7 @@ mod query_cause_tests {
 
         let (workspace, ledger, base) = account(65_536);
         let capability = workspace.capability();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = crate::RetainedNativeFailure::error(
             crate::NativeDiagnosticKind::Function,
             RefusingFormatter,
@@ -1021,7 +1021,7 @@ mod query_cause_tests {
     fn query_cause_survives_resident_copy_after_report_and_query_are_dropped() {
         let (workspace, ledger, base) = account(65_536);
         let capability = workspace.capability();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let report = RetainedDiagnostic::from_evaluation(
             EvalError::AllocationFailed {
                 construct: "original native allocation",
@@ -1064,7 +1064,7 @@ mod query_cause_tests {
         drop(initial);
         let (workspace, ledger, _) = account(base);
         let capability = workspace.capability();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = RetainedDiagnostic::from_evaluation(
             EvalError::AllocationFailed {
                 construct: "original native allocation",

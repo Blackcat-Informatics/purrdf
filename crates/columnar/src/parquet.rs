@@ -2541,7 +2541,7 @@ fn nonnegative_usize(value: i64, context: &'static str) -> Result<usize, Columna
 #[cfg(test)]
 mod tests {
     use super::*;
-    use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+    use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
     #[global_allocator]
     static GLOBAL: CountingAllocator = CountingAllocator;
@@ -2600,8 +2600,8 @@ mod tests {
 
     /// Native inspection and cloning retain original fields without allocating.
     fn assert_page_refusal(error: ColumnarError, expected: PageBodyReason, message: &str) {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let outer_events = Vec::with_capacity(4);
         let reason_events = Vec::with_capacity(6);
@@ -2983,8 +2983,8 @@ mod tests {
 
     #[test]
     fn parsed_profile_validation_borrows_all_expected_fields() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::{Capture, Event};
+        use thin_rust_error::ErrorValue;
 
         for table in Table::ALL {
             let columns = table
@@ -3172,8 +3172,8 @@ mod tests {
     /// Original shape operands survive input disposal and allocation-free inspection.
     #[test]
     fn required_null_and_mismatched_lengths_are_rejected() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let valid = quads();
         TableData::new(valid.table, valid.columns.clone()).unwrap();
@@ -3348,8 +3348,8 @@ mod tests {
 
     #[test]
     fn definition_rle_rejects_bitpacked_and_trailing_data() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         assert!(matches!(
             decode_definition_levels(&[3, 0], 8),

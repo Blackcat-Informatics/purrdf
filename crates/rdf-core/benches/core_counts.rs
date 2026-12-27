@@ -14,7 +14,7 @@ use purrdf_testkit::bench::counter::{CountRows, CountWindow, run_prepared_count_
 mod nested_chain;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn measure<T>(
     window: &CountWindow<'_>,
@@ -436,6 +436,6 @@ fn main() {
             samples: "PURRDF_CORE_SAMPLES",
         },
         &run,
-        &|work| purrdf_alloc_probe::whole_process_report(work),
+        &|work| thin_rust_alloc_probe::whole_process_report(work),
     );
 }

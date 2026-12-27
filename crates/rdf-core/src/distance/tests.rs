@@ -16,8 +16,8 @@
 use super::binary64::Precision;
 use super::binary64_tests::soft;
 use super::*;
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_error::ErrorValue;
 
 /// Every path this host can execute, as resolved handles.
 ///

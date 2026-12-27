@@ -18,7 +18,7 @@ use std::collections::TryReserveError;
 use std::sync::Arc;
 
 use purrdf_core::StopSignal;
-use purrdf_hash::error::ErrorValue;
+use thin_rust_error::ErrorValue;
 
 use crate::FastMap;
 use crate::v2::SignatureStatus;
@@ -201,8 +201,8 @@ impl fmt::Display for ReadStop {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ReadStopped {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReadStopped {
+    thin_rust_error::error_visit! {
         Budget {resource,stage} => "gts-v2-read-budget" {
             "resource" => Unsigned(u128::from(*resource as u8)),
             "stage" => Unsigned(u128::from(stage.code())),
@@ -211,16 +211,16 @@ impl purrdf_hash::error::StructuredError for ReadStopped {
     }
 }
 
-impl purrdf_hash::error::StructuredError for StoppedChild {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StoppedChild {
+    thin_rust_error::error_visit! {
         @record self {name,depth} => "gts-v2-stopped-child" {
             "name" => Bytes(&self.name), "depth" => Unsigned(u128::from(self.depth)),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for ReadStop {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReadStop {
+    thin_rust_error::error_visit! {
         @record self { stopped, stage, child } => "gts-v2-read-stopped" {
             "stopped" => Cause(&self.stopped),
             "stage" => Value(self.stage.map_or(ErrorValue::Absent, |stage| ErrorValue::Unsigned(u128::from(stage.code())))),

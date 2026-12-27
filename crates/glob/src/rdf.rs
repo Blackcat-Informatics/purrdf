@@ -10,9 +10,9 @@ use purrdf_core::collections::{ListFault, RdfListWalk, SoleObject};
 use purrdf_core::{
     DatasetHandle, DatasetView, NativeBuildError, RdfDataset, RdfDatasetBuilder, TermId, TermRef,
 };
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::Memory;
 use std::cell::Cell;
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 pub mod filesystem;
 

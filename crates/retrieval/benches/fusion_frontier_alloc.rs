@@ -55,21 +55,21 @@
 //! `tests/multimodal_read_bound.rs` and `tests/exclusion_lookup.rs`, which
 //! compare two runs against each other.
 
-use purrdf_alloc_probe::{report_peak, resident_kib as rss_kb};
 use purrdf_retrieval::fixture::PRECISION_12;
 use std::collections::BTreeMap;
 use std::env;
 use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use thin_rust_alloc_probe::{peak_report, resident_kib as rss_kb};
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_retrieval::{
     CandidateDomains, Completeness, DecayRule, DomainTag, DuplicatePolicy, ExclusionBasis,
     ExclusionVerdict, FusionProfile, FusionStream, Iri, OrderFidelity, ProducerReceipt,
     ProtocolError, RankFidelity, RankedRow, RankedStream, RowBlock, Score, ScoreInterval,
     StreamContract, Term, contribution,
 };
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[path = "../tests/support/streams.rs"]
 mod streams;
@@ -84,12 +84,15 @@ use streams::{permuted_index, ready, stratum};
 static GLOBAL: CountingAllocator = CountingAllocator;
 
 fn report(label: &str, peak_allocated_bytes: i64, rss_before_kb: u64, rss_after_kb: u64) {
-    report_peak(
-        "fusion_frontier_alloc",
-        label,
-        peak_allocated_bytes,
-        rss_before_kb,
-        rss_after_kb,
+    println!(
+        "{}",
+        peak_report(
+            "fusion_frontier_alloc",
+            label,
+            peak_allocated_bytes,
+            rss_before_kb,
+            rss_after_kb,
+        )
     );
 }
 

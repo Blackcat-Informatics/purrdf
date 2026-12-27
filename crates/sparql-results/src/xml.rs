@@ -1009,11 +1009,11 @@ mod tests {
         let scalar = fields.child("cause");
         assert!(matches!(
             scalar.field("byte_offset"),
-            purrdf_hash::error::ErrorValue::ByteCount(3)
+            thin_rust_error::ErrorValue::ByteCount(3)
         ));
         assert!(matches!(
             scalar.field("character"),
-            purrdf_hash::error::ErrorValue::Character('\u{1}')
+            thin_rust_error::ErrorValue::Character('\u{1}')
         ));
     }
 

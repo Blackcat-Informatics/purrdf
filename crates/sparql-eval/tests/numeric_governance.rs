@@ -18,7 +18,6 @@
 
 mod support;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{ResourceDimension, SparqlRequest, SparqlResult, TermValue, TrippedGovernor};
 use purrdf_sparql_eval::{
     AggregateRegistry, ExtensionEnv, GovernedOutcome, NativeSparqlEngine, QueryGovernors,
@@ -26,6 +25,7 @@ use purrdf_sparql_eval::{
 };
 use purrdf_xsd::exact::{DivisionPolicy, Rounding};
 use support::{empty_dataset, squaring_chain_from as squaring};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

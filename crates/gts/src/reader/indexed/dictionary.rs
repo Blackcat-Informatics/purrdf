@@ -785,7 +785,7 @@ struct MetadataTerms<'a, R: Read + Seek, C, S> {
 fn dictionary_failure(cause: IndexedError) -> DictionaryError {
     match cause {
         IndexedError::Dictionary(cause) => cause,
-        cause => purrdf_hash::error::io_error(io::ErrorKind::Other, cause).into(),
+        cause => thin_rust_error::io_error(io::ErrorKind::Other, cause).into(),
     }
 }
 impl<R: Read + Seek, C: FnMut(&R) -> io::Result<AccessBinding>, S: TermStorage> TermMetadata

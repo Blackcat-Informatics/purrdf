@@ -3491,7 +3491,7 @@ mod tests {
         assert_eq!(actual.len(), expected.len() + 1);
         assert!(actual.iter().any(|entry| matches!(
             entry.field("property"),
-            purrdf_hash::error::ErrorValue::Text("ex:drift")
+            thin_rust_error::ErrorValue::Text("ex:drift")
         )));
     }
 

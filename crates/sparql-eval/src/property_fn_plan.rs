@@ -118,8 +118,8 @@ impl PlanError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PlanError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PlanError {
+    thin_rust_error::error_visit! {
         PropertyFunction(error) => "sparql-eval-plan-property-function" { "cause" => Cause(error) },
         Aggregate(error) => "sparql-eval-plan-aggregate" { "cause" => Cause(error) },
     }
@@ -226,8 +226,8 @@ impl From<PlanError> for PreparationError {
         }
     }
 }
-purrdf_lex::variant_from!(PreparationError { Evaluation(EvalError) });
-purrdf_lex::variant_from!(PreparationError { Storage(StorageError) });
+thin_rust_error::variant_from!(PreparationError { Evaluation(EvalError) });
+thin_rust_error::variant_from!(PreparationError { Storage(StorageError) });
 pub(crate) type PrepResult<T> = Result<T, PreparationError>;
 
 impl PreparationError {

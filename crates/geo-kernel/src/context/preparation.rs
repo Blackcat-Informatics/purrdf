@@ -16,8 +16,8 @@ pub struct PreparedSourceReceipt {
     workspace: u64,
 }
 
-impl purrdf_hash::error::StructuredError for PreparedSourceReceipt {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparedSourceReceipt {
+    thin_rust_error::error_visit! {
         @record self { source, work, workspace } => "prepared-source-receipt" {
             "source" => Bytes(self.source.as_bytes()), "work" => Unsigned(u128::from(self.work)),
             "workspace" => ByteCount(u128::from(self.workspace))
@@ -93,8 +93,8 @@ pub struct PreparationBudget {
     workspace: u64,
     peak: u64,
 }
-impl purrdf_hash::error::StructuredError for PreparationBudget {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PreparationBudget {
+    thin_rust_error::error_visit! {
         @record self { policy, work, workspace, peak } => "preparation-budget" {
             "policy" => Record(&self.policy), "work" => Unsigned(u128::from(self.work)),
             "workspace" => ByteCount(u128::from(self.workspace)), "peak" => ByteCount(u128::from(self.peak))
@@ -680,7 +680,7 @@ mod tests {
             };
             let mut budget =
                 super::PreparationBudget::new(crate::ExecutionPolicy::new(limits).unwrap());
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let refusal =
                 crate::PreparedEllipsoid::new_in_budget(semimajor, inverse_flattening, &mut budget);
             let allocation = window.close();
@@ -713,7 +713,7 @@ mod tests {
         // worker, while any actual new byte must be refused before birth.
         let original = budget;
         MetricContext::wgs84().unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let context = budget.worker_context(&reference).unwrap();
         let allocation = window.close();
         assert_eq!(allocation.allocations, 0);
@@ -723,7 +723,7 @@ mod tests {
             original.workspace_bytes()
         );
         let admitted = budget;
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let refusal = budget.retain(1, 1);
         assert!(matches!(
             refusal,
@@ -741,7 +741,7 @@ mod tests {
         .unwrap();
         let mut refused = super::PreparationBudget::new(limited);
         let original = refused;
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         assert!(matches!(
             refused.worker_context(&reference),
             Err(crate::GeoError::WorkExhausted { .. })
@@ -761,8 +761,8 @@ mod tests {
     #[test]
     fn source_baseline_and_budget_policy_refusals_keep_full_original_records() {
         use crate::{GeoError, PreparationBaselineReason, SourcePreparationError};
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let source = super::PreparedSourceReceipt::new(
             purrdf_hash::hex::Digest32::new([113; 32]),

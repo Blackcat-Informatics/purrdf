@@ -18,12 +18,12 @@ use purrdf_gts::v2::{
     AttachmentRead, AttachmentStatus, BindingCoverage, BindingQuery, DefinitionQuery,
     DefinitionSelection, RdfFold, SignatureInputs, SubstringCoverage, SubstringPlan, TypedValue,
 };
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
 use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_sparql_eval::{
     ExtensionEnv, GovernedOutcome, NativeSparqlEngine, PropertyFunctionRegistry, QueryGovernors,
     QueryOptions,
 };
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
 
 use self::relation::Relation;
 pub use self::statements::{StatementCoverage, StatementRelations, StatementWitness};
@@ -207,7 +207,7 @@ pub struct AttachmentAnswer<R = SparqlResult> {
 }
 
 impl<R: StructuredError> StructuredError for AttachmentAnswer<R> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { result, evidence } => "gts-attachment-answer" {
             "result" => Record(&self.result),
             "evidence" => Record(&self.evidence),

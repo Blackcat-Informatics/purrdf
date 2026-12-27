@@ -308,7 +308,7 @@ mod tests {
         })
         .unwrap();
         let mut budget = PreparationBudget::new(policy);
-        let measurement = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let measurement = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result =
             CoordinateOperation::compile_in_budget(reference, reference, model, &mut budget);
         let measured = measurement.close();

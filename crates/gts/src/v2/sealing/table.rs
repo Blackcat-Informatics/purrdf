@@ -56,7 +56,7 @@ pub(in crate::v2) enum TableError {
     /// The host refused storage.
     Allocation(TryReserveError),
 }
-purrdf_lex::variant_from!(TableError { Wire(WireError), Allocation(TryReserveError) });
+thin_rust_error::variant_from!(TableError { Wire(WireError), Allocation(TryReserveError) });
 
 #[derive(Clone)]
 struct Wrap {

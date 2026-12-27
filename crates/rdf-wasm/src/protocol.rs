@@ -202,15 +202,15 @@ pub struct FailureProblem {
     trip: Option<TrippedValue>,
 }
 
-impl purrdf_hash::error::StructuredError for FailureProblem {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FailureProblem {
+    thin_rust_error::error_visit! {
         @record self { failure, failure_code, message, trip } => "sparql-protocol-problem" {
             "failure" => Code(self.failure.code()),
             "failure_code" => Code(&self.failure_code),
             "message" => Message(&self.message),
             "trip" => Value(self.trip.as_ref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |trip| purrdf_hash::error::ErrorValue::Cause(trip),
+                thin_rust_error::ErrorValue::Absent,
+                |trip| thin_rust_error::ErrorValue::Cause(trip),
             )),
         }
     }

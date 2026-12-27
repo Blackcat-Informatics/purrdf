@@ -124,9 +124,9 @@ impl std::fmt::Display for RetentionLimit {
 
 impl std::error::Error for RetentionLimit {}
 
-impl purrdf_hash::error::StructuredError for RetentionLimit {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for RetentionLimit {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
+        use thin_rust_error::ErrorValue;
         let count = if matches!(self.dimension, "payload bytes" | "auxiliary bytes") {
             ErrorValue::ByteCount
         } else {

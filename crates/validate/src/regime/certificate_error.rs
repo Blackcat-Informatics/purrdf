@@ -3,8 +3,8 @@
 
 //! Original certificate fields and native numeric decoding failures.
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_lex::allocation::{CapacitySpace, StorageError};
+use thin_rust_error::ErrorValue;
 
 /// A DL certificate that cannot describe the native run it claims to describe.
 #[derive(Debug)]
@@ -171,8 +171,8 @@ impl core::error::Error for CertificateError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CertificateError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CertificateError {
+    thin_rust_error::error_visit! {
         Banner { offered } => "reasoning-certificate-banner" {
             "expected" => Code(super::DL_CERTIFICATE_BANNER),
             "offered" => Value(offered.as_deref().map_or(ErrorValue::Absent, ErrorValue::Text)),

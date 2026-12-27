@@ -576,8 +576,8 @@ pub enum Ordinate {
     Z,
 }
 
-impl purrdf_hash::error::StructuredError for Ordinate {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Ordinate {
+    thin_rust_error::error_visit! {
         X => "ordinate-x" {},
         Y => "ordinate-y" {},
         Z => "ordinate-z" {},
@@ -1592,7 +1592,7 @@ mod tests {
         let mut progress = WorkProgress::integer(None);
         context.admit_workspace(123).unwrap();
         let mut retained = 0;
-        let storage = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let storage = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let area = super::signed_ring_area_retained(
             &ring,
             &mut ExactAdmission::new(&mut context, &mut progress),

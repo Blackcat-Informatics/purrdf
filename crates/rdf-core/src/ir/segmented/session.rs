@@ -130,9 +130,9 @@ impl SegmentedRequest {
         position: u64,
         bytes: u32,
         completed: bool,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'_>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'_>,
     ) {
-        use purrdf_hash::error::ErrorValue;
+        use thin_rust_error::ErrorValue;
         visitor.begin_record(Some("snapshot"), "segmented-snapshot");
         snapshot.visit_fields(visitor);
         visitor.end_record();
@@ -174,8 +174,8 @@ impl SegmentedRequest {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SegmentedRequest {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for SegmentedRequest {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant("segmented-request");
         Self::visit_fields(
             self.snapshot(),
@@ -622,11 +622,11 @@ impl<Identity: PartialEq> PartialEq for SegmentedEvidence<Identity> {
     }
 }
 impl<Identity: Eq> Eq for SegmentedEvidence<Identity> {}
-impl<Identity: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<Identity: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for SegmentedEvidence<Identity>
 {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         let Self {
             snapshot,
             state,
@@ -2357,9 +2357,9 @@ impl DatasetView for SegmentedSession {
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
-        purrdf_hash::error::StructuredError::visit(error, visitor);
+        thin_rust_error::StructuredError::visit(error, visitor);
     }
     type TermGuard<'a> = SegmentedTermGuard;
     type ProbePlan = ();
@@ -2786,7 +2786,7 @@ mod operation_tests {
         assert_eq!(captured.code, "canonical-reserved-vocabulary");
         assert!(matches!(
             captured.field("iri"),
-            purrdf_hash::error::ErrorValue::Iri("urn:purrdf:rdfc:escaped")
+            thin_rust_error::ErrorValue::Identifier("urn:purrdf:rdfc:escaped")
         ));
         assert_eq!(
             captured.child("position").code,

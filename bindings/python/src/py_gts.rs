@@ -65,7 +65,7 @@ struct SliceArtifactRow {
 }
 
 /// Preserve a GTS native failure's fields with its existing Python message.
-pub(crate) fn native_gts_error(error: impl purrdf_lex::error::NativeError + 'static) -> PyErr {
+pub(crate) fn native_gts_error(error: impl thin_rust_error::NativeError + 'static) -> PyErr {
     let message = error.to_string();
     let diagnostic =
         purrdf_validate::native_error::diagnostic("gts-operation-refused", error, None);

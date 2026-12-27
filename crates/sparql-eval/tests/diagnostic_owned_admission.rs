@@ -5,7 +5,6 @@
 
 mod support;
 
-use purrdf_alloc_probe::CurrentThreadWindow;
 use purrdf_core::SparqlRequest;
 use purrdf_sparql_eval::user_fn::{Arity, UserFunctionRegistry, Volatility};
 use purrdf_sparql_eval::{
@@ -14,9 +13,10 @@ use purrdf_sparql_eval::{
 };
 use std::sync::Arc;
 use support::segmented::{CEILING, fixture, open_with_evidence};
+use thin_rust_alloc_probe::CurrentThreadWindow;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 #[test]
 fn initial_control_outcome_clone_and_render_require_no_allocator() {

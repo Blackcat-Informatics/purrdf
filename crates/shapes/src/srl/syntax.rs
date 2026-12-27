@@ -116,8 +116,8 @@ pub enum GrammarRule {
     DataPredicate,
 }
 
-impl purrdf_hash::error::StructuredError for GrammarRule {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GrammarRule {
+    thin_rust_error::error_visit! {
         LateVersion => "srl-grammar-late-version" {},
         Document => "srl-grammar-document" {},
         BaseIri => "srl-grammar-base-iri" {},
@@ -383,17 +383,17 @@ impl std::fmt::Display for SyntaxRefusal {
     }
 }
 
-purrdf_hash::error_sources!(SyntaxRefusal, patterns
+thin_rust_error::error_sources!(SyntaxRefusal, patterns
     Self::Lexer(cause) => cause.as_ref(),
     Self::Language { cause, .. } => cause,
     Self::Base { cause, .. } | Self::Directive { cause, .. } | Self::Reference { cause, .. } | Self::Expansion { cause, .. } => cause.as_ref(),
 );
 
-impl purrdf_hash::error::StructuredError for SyntaxRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SyntaxRefusal {
+    thin_rust_error::error_visit! {
         Grammar { rule, found } => "srl-grammar" {
             "rule" => Record(rule),
-            "found" => Value(found.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+            "found" => Value(found.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
         },
         UndeclaredPrefix { prefix, local } => "srl-undeclared-prefix" {
             "prefix" => Text(prefix), "local" => Text(local),
@@ -403,22 +403,22 @@ impl purrdf_hash::error::StructuredError for SyntaxRefusal {
         },
         Arity { name, min, max, actual } => "srl-function-arity" {
             "name" => Text(name), "min" => Unsigned(*min as u128), "max" => Unsigned(*max as u128),
-            "actual" => Value(actual.map_or(purrdf_hash::error::ErrorValue::Absent, |count| purrdf_hash::error::ErrorValue::Unsigned(count as u128))),
+            "actual" => Value(actual.map_or(thin_rust_error::ErrorValue::Absent, |count| thin_rust_error::ErrorValue::Unsigned(count as u128))),
         },
         Expected { expected, found } => "srl-expected" {
             "expected" => Text(expected),
-            "found" => Value(found.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+            "found" => Value(found.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
         },
         Lexer(cause) => "srl-lexer" { "cause" => Cause(cause.as_ref()) },
         Language { tag, cause } => "srl-language" { "tag" => Text(tag), "cause" => Cause(cause) },
         Direction { language, direction } => "srl-direction" {
             "language" => Text(language), "direction" => Text(direction),
         },
-        Base { iri, cause } => "srl-base" { "iri" => Iri(iri), "cause" => Cause(cause.as_ref()) },
-        Directive { iri, cause } => "srl-base-directive" { "iri" => Iri(iri), "cause" => Cause(cause.as_ref()) },
-        Reference { iri, cause } => "srl-iri-reference" { "iri" => Iri(iri), "cause" => Cause(cause.as_ref()) },
+        Base { iri, cause } => "srl-base" { "iri" => Identifier(iri), "cause" => Cause(cause.as_ref()) },
+        Directive { iri, cause } => "srl-base-directive" { "iri" => Identifier(iri), "cause" => Cause(cause.as_ref()) },
+        Reference { iri, cause } => "srl-iri-reference" { "iri" => Identifier(iri), "cause" => Cause(cause.as_ref()) },
         Expansion { prefix, local, iri, cause } => "srl-iri-expansion" {
-            "prefix" => Text(prefix), "local" => Text(local), "iri" => Iri(iri), "cause" => Cause(cause.as_ref()),
+            "prefix" => Text(prefix), "local" => Text(local), "iri" => Identifier(iri), "cause" => Cause(cause.as_ref()),
         },
     }
 }

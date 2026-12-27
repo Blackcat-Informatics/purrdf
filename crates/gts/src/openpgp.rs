@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(fields.code, "gts-openpgp-encrypted-secret");
         assert!(matches!(
             fields.field("usage"),
-            purrdf_hash::error::ErrorValue::Unsigned(254)
+            thin_rust_error::ErrorValue::Unsigned(254)
         ));
     }
 
@@ -627,11 +627,11 @@ mod tests {
         assert_eq!(fields.code, "gts-openpgp-secret-mpi-length");
         assert!(matches!(
             fields.field("actual"),
-            purrdf_hash::error::ErrorValue::ByteCount(34)
+            thin_rust_error::ErrorValue::ByteCount(34)
         ));
         assert!(matches!(
             fields.field("normalized"),
-            purrdf_hash::error::ErrorValue::ByteCount(33)
+            thin_rust_error::ErrorValue::ByteCount(33)
         ));
     }
 
@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(fields.code, "gts-openpgp-algorithm");
         assert!(matches!(
             fields.field("actual"),
-            purrdf_hash::error::ErrorValue::Unsigned(1)
+            thin_rust_error::ErrorValue::Unsigned(1)
         ));
 
         let v5 = mutated_secret_armor(|body| {
@@ -714,7 +714,7 @@ mod tests {
         assert_eq!(fields.code, "gts-openpgp-public-header");
         assert!(matches!(
             fields.field("version"),
-            purrdf_hash::error::ErrorValue::Unsigned(5)
+            thin_rust_error::ErrorValue::Unsigned(5)
         ));
     }
 

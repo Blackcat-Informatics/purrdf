@@ -28,8 +28,8 @@ pub enum RecursionSemantics {
     Gfp,
 }
 
-impl purrdf_hash::error::StructuredError for RecursionSemantics {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RecursionSemantics {
+    thin_rust_error::error_visit! {
         Lfp => "shacl-recursion-lfp" {},
         Gfp => "shacl-recursion-gfp" {},
     }

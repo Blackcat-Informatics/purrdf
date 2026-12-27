@@ -64,8 +64,8 @@ selection decisions and tokenizer equivalence, and the
 
 ## Implementation and scoped references
 
-The single runtime implementation is `purrdf_hash::word_id`, in the existing
-zero-dependency hash owner. It uses direct bit extraction, fixed stack indices,
+The single runtime implementation is `purrdf_hash::word_id`, in the hash
+root. It uses direct bit extraction, fixed stack indices,
 an immutable contiguous word blob and generated perfect-hash metadata. Every
 lookup validates complete word bytes. Rust tools generate and analyze the
 dictionary offline; runtime conversion has no tokenizer or model dependency.

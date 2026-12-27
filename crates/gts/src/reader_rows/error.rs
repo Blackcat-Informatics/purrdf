@@ -5,7 +5,7 @@
 
 use crate::model::{TermKind, Triple3};
 use core::fmt;
-use purrdf_hash::error::ErrorValue;
+use thin_rust_error::ErrorValue;
 
 #[derive(Debug)]
 pub(crate) enum RowError {
@@ -120,8 +120,8 @@ impl fmt::Display for RowError {
 
 impl std::error::Error for RowError {}
 
-impl purrdf_hash::error::StructuredError for RowError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RowError {
+    thin_rust_error::error_visit! {
         TermIdBaseOverflow { value, base } => "gts-term-id-base-overflow" {
             "value" => Unsigned(*value as u128), "base" => Unsigned(*base as u128)
         },

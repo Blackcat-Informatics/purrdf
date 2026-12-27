@@ -95,12 +95,10 @@ where an entry says so. The per-package pages name the exact entry points.
 - **Streaming and digest-only paths.** Reader and writer entry points,
   `read_to_sink` for GTS, `write_to` for columnar output, `serialize_into` for
   SPARQL results, pull readers in `purrdf-lex`, and verdict-only or
-  structure-only forms such as `Schema::is_valid` and the document covers'
-  `analyze` without `project`.
+  structure-only forms such as `Schema::is_valid`.
 - **Admission and limit options.** The `*_with_memory` and `Admission`-based
   entry points charge storage before allocating and keep the refusal typed.
-  Limit structures bound untrusted input: read limits for GTS, `Bounds` and
-  `Limits` for document covers, `SyntaxLimits` for Markdown, decompression
+  Limit structures bound untrusted input: read limits for GTS, decompression
   limits, evaluation limits for Datalog and entailment, `RuleLimits` for
   validation.
 - **Governors and cooperative stop.** SPARQL `QueryGovernors` (named
@@ -188,23 +186,17 @@ Cost on each frontier:
 | `purrdf-text` | [crates/text/OPTIMIZATIONS.md](../crates/text/OPTIMIZATIONS.md) | Omit the surface index, graph-free corpus, ranking profile, ceilings, delta updates |
 | `purrdf-retrieval` | [crates/retrieval/OPTIMIZATIONS.md](../crates/retrieval/OPTIMIZATIONS.md) | Bounded request, caller-supplied `Statistics`, stage-wise stop, reusable `Plan` |
 | `purrdf-hnsw` | [crates/hnsw/OPTIMIZATIONS.md](../crates/hnsw/OPTIMIZATIONS.md) | `Reassociated` arithmetic build, batch search, admitted search, persisted images |
-| `purrdf-json` | [crates/json/OPTIMIZATIONS.md](../crates/json/OPTIMIZATIONS.md) | `analyze` without projecting RDF, `Bounds` on source and values |
 | `purrdf-yaml` | [crates/yaml/OPTIMIZATIONS.md](../crates/yaml/OPTIMIZATIONS.md) | `analyze` without projecting RDF, per-phase `Bounds` |
-| `purrdf-toml` | [crates/toml/OPTIMIZATIONS.md](../crates/toml/OPTIMIZATIONS.md) | `analyze` without projecting RDF, borrowed record keys, `Bounds` on input, nodes and retained model |
-| `purrdf-markdown` | [crates/markdown/OPTIMIZATIONS.md](../crates/markdown/OPTIMIZATIONS.md) | `analyze` then `render` only when triples are needed, `SyntaxLimits`, parse once and project several profiles |
-| `purrdf-mime` | [crates/mime/OPTIMIZATIONS.md](../crates/mime/OPTIMIZATIONS.md) | `analyze` for structure only, on-demand attachment decoding, canonical span decoding, `Limits` |
-| `purrdf-org` | [crates/org/OPTIMIZATIONS.md](../crates/org/OPTIMIZATIONS.md) | Borrow source spans, limit nodes and depth, batch disjoint field edits |
 | `purrdf-jsonschema` | [crates/jsonschema/OPTIMIZATIONS.md](../crates/jsonschema/OPTIMIZATIONS.md) | Shared `Metaschemas`, `is_valid` verdict only, regex `MatchLimits` |
 | `purrdf-glob` | [crates/glob/OPTIMIZATIONS.md](../crates/glob/OPTIMIZATIONS.md) | Compile once with `CompiledGlob` or `CompiledGlobSet`, `max_work`, `compile_with_storage` |
 | `purrdf-validate` | [crates/validate/OPTIMIZATIONS.md](../crates/validate/OPTIMIZATIONS.md) | Pack shapes once with `pack_shapes_product`, validate edits only, `RuleLimits` |
 | `purrdf-hash` | [crates/hash/OPTIMIZATIONS.md](../crates/hash/OPTIMIZATIONS.md) | `FixedState` map hasher, caller-scheduled `hash_with_join`, `RecordHasher`, caller buffers for SHAKE, hex and word IDs, `Multiset256` accounting |
-| `purrdf-lex` | [crates/lex/OPTIMIZATIONS.md](../crates/lex/OPTIMIZATIONS.md) | JSON pull validation and admission, NFC quick check, percent decoding, XML attribute checks and egress, CBOR extent indexes, YAML stream limits and verbatim scalar checks |
+| `purrdf-lex` | [crates/lex/OPTIMIZATIONS.md](../crates/lex/OPTIMIZATIONS.md) | JSON pull validation and admission, declared-order JSON record index, NFC quick check, percent decoding, XML attribute checks and egress, CBOR extent indexes, YAML stream limits and verbatim scalar checks |
 | `purrdf-regex` | [crates/regex/OPTIMIZATIONS.md](../crates/regex/OPTIMIZATIONS.md) | Shared programs, Boolean bitsets, ordered captures, execution budgets |
-| `purrdf-model` | [crates/model/OPTIMIZATIONS.md](../crates/model/OPTIMIZATIONS.md) | Borrowed scalars, static record names, inline JSON keys, shared CBOR byte arena, source edits, caller-owned sinks, bounded XML staging, bounded sync and async frames, indexed JSON records, vectorized dense fields and masked fixed-layout writes |
-| `purrdf-model-derive` | [crates/model-derive/OPTIMIZATIONS.md](../crates/model-derive/OPTIMIZATIONS.md) | Shared field analysis, compiler-native generation, typed field slots and flatten routing |
 | `purrdf-capnp` | [crates/capnp/OPTIMIZATIONS.md](../crates/capnp/OPTIMIZATIONS.md) | Borrowed terms, shared wire references, bounded result pages, cached queryable packs, direct builder writes |
 | `purrdf-iri` | [crates/iri/OPTIMIZATIONS.md](../crates/iri/OPTIMIZATIONS.md) | Allocation-free `absolute_verdict`, borrowed `components`, single-allocation resolution without dot segments, `BaseIri::relativize`, `*_with_memory` variants |
 | `purrdf-xsd` | [crates/xsd/OPTIMIZATIONS.md](../crates/xsd/OPTIMIZATIONS.md) | `XsdDatatype::from_iri` once, memory-admitted parsing, prepared coefficients, explicit XSD 1.0 parsing |
+| `purrdf-layout` | [crates/layout/OPTIMIZATIONS.md](../crates/layout/OPTIMIZATIONS.md) | One shared compiled field table, overlap checks without per-element storage, masked and whole-byte checked writes, validated bulk writes and patches, `read_parts` range reads |
 | `purrdf-events` | [crates/rdf-events/OPTIMIZATIONS.md](../crates/rdf-events/OPTIMIZATIONS.md) | Batch `quads` rows, skip forward-reference buffering, cancel early |
 | `purrdf-cdt` | [crates/cdt/OPTIMIZATIONS.md](../crates/cdt/OPTIMIZATIONS.md) | Fallible-storage parsing, datatype dispatch once, total value order |
 | `purrdf-deflate` | [crates/deflate/OPTIMIZATIONS.md](../crates/deflate/OPTIMIZATIONS.md) | `Level`, decompression limits, caller-owned output buffers (`Backend` pinning is for measurement and testing) |
@@ -217,10 +209,8 @@ Cost on each frontier:
 | `purrdf-capi` | [crates/rdf-capi/OPTIMIZATIONS.md](../crates/rdf-capi/OPTIMIZATIONS.md) | Compiled JSON-LD context, callback serialization, governed queries, GTS read limits, `PurrdfTermView` |
 | Python package | [bindings/python/OPTIMIZATIONS.md](../bindings/python/OPTIMIZATIONS.md) | `CompiledJsonLdContext`, reusable `Shapes`, `Store.checkpoint()`, `query_governed`, `GtsBlobLimits` |
 | `purrdf-rdflib` | [bindings/python-rdflib-shadow/OPTIMIZATIONS.md](../bindings/python-rdflib-shadow/OPTIMIZATIONS.md) | No flag; install `purrdf[rdflib]` |
-| `purrdf-args` | [crates/args/OPTIMIZATIONS.md](../crates/args/OPTIMIZATIONS.md) | One table-driven walk over `OsString` arguments; no flag |
 | `purrdf-cli` | [crates/cli/OPTIMIZATIONS.md](../crates/cli/OPTIMIZATIONS.md) | Pack container for repeated reads, prepared SHACL products, `shape --no-labelling`, `--fuel` and `--deadline` governors, entailment limits, `--explain` |
 | `purrdf-testkit` | [crates/testkit/OPTIMIZATIONS.md](../crates/testkit/OPTIMIZATIONS.md) | Bench time options, `--save-baseline` and `--baseline`, batched setup, property depth |
-| `purrdf-alloc-probe` | [crates/alloc-probe/OPTIMIZATIONS.md](../crates/alloc-probe/OPTIMIZATIONS.md) | `CountingAllocator` with thread and whole-process windows |
 | `purrdf-conformance-kit` | [crates/conformance-kit/OPTIMIZATIONS.md](../crates/conformance-kit/OPTIMIZATIONS.md) | Bounded solution comparison, explicit `GraphMatch` selection, typed outcome and inventory records |
 | `purrdf-sparql-conformance` | [crates/sparql-conformance/OPTIMIZATIONS.md](../crates/sparql-conformance/OPTIMIZATIONS.md) | Select the corpus, libtest filter and threads, bounded SHACL and RDFC peer replay |
 | `purrdf-shacl-conformance` | [crates/shacl-conformance/OPTIMIZATIONS.md](../crates/shacl-conformance/OPTIMIZATIONS.md) | No speed or memory option; choose the corpus and cases to grade |
@@ -243,7 +233,7 @@ points below are its essentials.
   `cargo bench -p <package> --bench <name>` runs one. `--quick` shortens a run;
   `--save-baseline NAME` and `--baseline NAME` compare runs, and a comparison
   reports a regression only when its whole interval lies above plus 1%.
-- **Allocation measurement.** `purrdf_alloc_probe` supplies a counting allocator
+- **Allocation measurement.** `thin_rust_alloc_probe` supplies a counting allocator
   with current-thread and whole-process windows. Report allocation calls,
   requested bytes, retained-byte delta and peak working bytes. Requested bytes
   are traffic; retained bytes and peak live bytes are the memory a change leaves

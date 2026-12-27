@@ -118,7 +118,7 @@ fn numerical_output_refuses_changed_fenv_before_allocating_or_inspecting_values(
         1,
     )
     .unwrap();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let refusal = context.produce_output_metered(
         cost,
         37,

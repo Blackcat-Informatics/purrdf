@@ -64,17 +64,17 @@ impl SegmentedSnapshot {
     // Request checkpoints copy the fixed identity while holding their ledger
     // lock, then release the lock before invoking a consumer. Copied scalar
     // bytes preserve the exact identity without borrowing that temporary copy.
-    fn visit_fields(self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'_>) {
+    fn visit_fields(self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'_>) {
         visitor.begin_list(Some("bytes"), self.0.len());
         for byte in self.0 {
-            visitor.value(None, purrdf_hash::error::ErrorValue::Unsigned(byte.into()));
+            visitor.value(None, thin_rust_error::ErrorValue::Unsigned(byte.into()));
         }
         visitor.end_list();
     }
 }
 
-impl purrdf_hash::error::StructuredError for SegmentedSnapshot {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for SegmentedSnapshot {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant("segmented-snapshot");
         self.visit_fields(visitor);
     }
@@ -201,15 +201,15 @@ pub enum SegmentedError {
     Stopped(StopCause),
 }
 
-impl purrdf_hash::error::StructuredError for SegmentedError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SegmentedError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "segmented-storage" { "cause" => Cause(cause) },
         Statistics(cause) => "segmented-statistics" { "cause" => Cause(cause) },
         Compression(cause) => "segmented-compression" { "cause" => Cause(cause) },
         Provider { operation, host_code } => "segmented-provider" {
             "operation" => Text(operation),
-            "host_code" => Value(host_code.map_or(purrdf_hash::error::ErrorValue::Absent,
-                |code| purrdf_hash::error::ErrorValue::Signed(i128::from(code)))),
+            "host_code" => Value(host_code.map_or(thin_rust_error::ErrorValue::Absent,
+                |code| thin_rust_error::ErrorValue::Signed(i128::from(code)))),
         },
         Corrupt(message) => "segmented-corrupt" { "message" => Text(message) },
         SnapshotMismatch => "segmented-snapshot-mismatch" {},
@@ -286,7 +286,7 @@ purrdf_lex::error_source!(SegmentedError {
     SharedOwnership
 });
 
-purrdf_lex::variant_from!(SegmentedError { Storage(purrdf_lex::allocation::StorageError), Statistics(super::pack::bits::PackBitsError) });
+thin_rust_error::variant_from!(SegmentedError { Storage(purrdf_lex::allocation::StorageError), Statistics(super::pack::bits::PackBitsError) });
 
 /// A streamed RDF line export distinguishes source completeness from sink failure.
 #[derive(Debug)]
@@ -349,8 +349,8 @@ pub struct SegmentedReceipt {
     byte_len: u64,
 }
 
-impl purrdf_hash::error::StructuredError for SegmentedReceipt {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SegmentedReceipt {
+    thin_rust_error::error_visit! {
         @record self { snapshot, root, block_bytes, block_count, leaf_count, byte_len }
         => "segmented-receipt" {
             "snapshot" => Record(&self.snapshot),
@@ -525,8 +525,8 @@ impl SegmentedProvider for SegmentedBytes {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SegmentedExportError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SegmentedExportError {
+    thin_rust_error::error_visit! {
         Source(cause) => "segmented-export-source" { "cause" => Cause(cause) },
         Output(cause) => "segmented-export-output" { "cause" => Cause(cause) },
     }

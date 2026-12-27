@@ -135,8 +135,8 @@ enum IndexProjection {
     Han,
 }
 
-impl purrdf_hash::error::StructuredError for IndexProjection {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IndexProjection {
+    thin_rust_error::error_visit! {
         Lexical => "text-projection-lexical" {},
         Han => "text-projection-han" {},
     }
@@ -154,9 +154,9 @@ struct BindingConfiguration {
     corpus_profile: &'static str,
 }
 
-impl purrdf_hash::error::StructuredError for BindingConfiguration {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for BindingConfiguration {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         let Self {
             predicates,
             graph,
@@ -167,10 +167,10 @@ impl purrdf_hash::error::StructuredError for BindingConfiguration {
         } = self;
         visitor.variant("text-binding-configuration");
         visitor.value(Some("corpus_profile"), ErrorValue::Code(corpus_profile));
-        purrdf_hash::error::visit_list(
+        thin_rust_error::visit_list(
             visitor,
             Some("predicates"),
-            predicates.iter().map(|term| ErrorValue::Term(term)),
+            predicates.iter().map(|term| ErrorValue::Record(term)),
         );
         match graph {
             None => {}
@@ -180,7 +180,7 @@ impl purrdf_hash::error::StructuredError for BindingConfiguration {
             }
             Some(GraphSelector::Named(name)) => {
                 visitor.value(Some("graph_scope"), ErrorValue::Code("named"));
-                visitor.value(Some("graph_name"), ErrorValue::Term(name));
+                visitor.value(Some("graph_name"), ErrorValue::Record(name));
             }
         }
         visitor.value(Some("projection"), ErrorValue::Record(projection));
@@ -198,8 +198,8 @@ struct BindingMismatch {
     supplied: BindingConfiguration,
 }
 
-impl purrdf_hash::error::StructuredError for BindingMismatch {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BindingMismatch {
+    thin_rust_error::error_visit! {
         @record self { expected, supplied } => "text-config-binding-mismatch" {
             "expected" => Record(&self.expected), "supplied" => Record(&self.supplied),
         }
@@ -905,7 +905,7 @@ impl<P: CorpusProfile> TextIndex<P> {
         config: &TextIndexConfig<P>,
     ) -> Result<Self, TextError>
     where
-        D::ReadError: purrdf_hash::error::StructuredError,
+        D::ReadError: thin_rust_error::StructuredError,
     {
         let (rows, coverage) = collect_rows(dataset, config)?;
         let version = dataset.source_version().map_err(TextError::source_read)?;
@@ -942,7 +942,7 @@ impl<P: CorpusProfile> TextIndex<P> {
         profile: RankingProfile,
     ) -> Result<Self, TextError>
     where
-        D::ReadError: purrdf_hash::error::StructuredError,
+        D::ReadError: thin_rust_error::StructuredError,
     {
         for predicate in config.predicates() {
             profile.field_for(predicate)?;
@@ -2385,7 +2385,7 @@ fn collect_rows<D: DatasetView, P: CorpusProfile>(
     config: &TextIndexConfig<P>,
 ) -> Result<(Vec<SourceRow<P>>, SourceCoverage), TextError>
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
 {
     dataset
         .checked_read(|dataset| {
@@ -2404,7 +2404,7 @@ fn collect_subject_rows<D: DatasetView, P: CorpusProfile>(
     subjects: &BTreeSet<&TermValue>,
 ) -> Result<Vec<SourceRow<P>>, TextError>
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
 {
     dataset
         .checked_read(|dataset| {
@@ -2419,7 +2419,7 @@ fn collect_selected_rows<D: DatasetView, P: CorpusProfile>(
     subjects: Option<&BTreeSet<&TermValue>>,
 ) -> Result<(Vec<SourceRow<P>>, Vec<u128>), TextError>
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
 {
     let mut rows = Vec::new();
     let represented = visit_selected_rows(
@@ -2444,7 +2444,7 @@ fn visit_selected_rows<'a, D: DatasetView, P: CorpusProfile, V>(
     mut visit: V,
 ) -> Result<Vec<u128>, TextError>
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
     V: FnMut(SourceRow<P>) -> Result<(), TextError>,
 {
     if P::GRAPH_FREE && dataset.supports_named_graphs() {
@@ -2604,7 +2604,7 @@ fn source_row<D: DatasetView, P: CorpusProfile>(
     object: D::Id,
 ) -> Result<Option<SourceRow<P>>, TextError>
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
 {
     // A predicate may legitimately carry literals in one statement and an IRI in
     // the next; that is data, not a fault, so a non-literal object contributes
@@ -2655,7 +2655,7 @@ fn resolve_value<D: DatasetView>(
     foreign: crate::ForeignSourceTerm,
 ) -> Result<TermValue, TextError>
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
 {
     dataset.term_value(id).map_err(|error| match error {
         purrdf_core::TermLookupError::ForeignId => TextError::ForeignSourceTerm(foreign),
@@ -2906,7 +2906,7 @@ pub fn source_digest<D: DatasetView, P: CorpusProfile>(
     config: &TextIndexConfig<P>,
 ) -> Result<([u8; FINGERPRINT_BYTES], SourceCoverage), TextError>
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
 {
     let (rows, coverage) = collect_rows(dataset, config)?;
     Ok((digest_rows(rows.iter()), coverage))

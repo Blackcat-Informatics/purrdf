@@ -517,7 +517,7 @@ impl FromJson for ProjectionTerm {
     /// declare are ignored here; [`ProjectionTerm::from_canonical_json`]
     /// refuses them by re-encoding.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum ProjectionTerm",
             "kind",
@@ -833,7 +833,7 @@ mod tests {
         assert_eq!(fields.code, "json-output-bytes");
         assert!(matches!(
             fields.field("limit"),
-            purrdf_hash::error::ErrorValue::ByteCount(16)
+            thin_rust_error::ErrorValue::ByteCount(16)
         ));
         assert!(iri.to_canonical_json(limits()).is_ok());
         let oversized = vec![b'x'; 17];

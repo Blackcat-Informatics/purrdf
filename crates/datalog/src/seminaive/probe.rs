@@ -45,8 +45,8 @@ pub enum ProbeError<E = core::convert::Infallible> {
     Failed(EvalError<E>),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for ProbeError<E> {
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for ProbeError<E> {
+    thin_rust_error::error_visit! {
         ModelIncomplete => "datalog-probe-model-incomplete" {},
         ModelTaken => "datalog-probe-model-taken" {},
         ProbeIncomplete => "datalog-probe-incomplete" {},

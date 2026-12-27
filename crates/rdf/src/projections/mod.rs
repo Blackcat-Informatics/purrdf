@@ -67,7 +67,6 @@ mod sink;
 mod skos;
 mod source_rows;
 mod term;
-pub(crate) use term::{validate_blank_label, validate_literal_identity};
 mod util;
 mod void;
 

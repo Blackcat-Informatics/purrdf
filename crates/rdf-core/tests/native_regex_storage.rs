@@ -3,9 +3,9 @@
 
 //! Independent allocation measurements over native compile, match and replacement.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::xsd_regex::xpath::{self, Limits, Profile};
 use purrdf_lex::allocation::{Admission, StorageError};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -68,7 +68,7 @@ fn native_record_diagnostic_retains_only_original_admitted_storage_and_refunds_f
     let events = Vec::with_capacity(expected.len() + 3);
     let window = CurrentThreadWindow::open();
     let record = Capture::read_with_buffer(&error, events);
-    let purrdf_hash::error::ErrorValue::Cause(cause) = record.field("cause") else {
+    let thin_rust_error::ErrorValue::Cause(cause) = record.field("cause") else {
         panic!("the original record failure must remain typed");
     };
     let cause = Capture::read_with_buffer(cause, record.events);
@@ -131,11 +131,11 @@ fn native_record_diagnostic_retains_only_original_admitted_storage_and_refunds_f
     assert_eq!(measured.allocations, 0);
     assert!(matches!(
         captured.field("external_message"),
-        purrdf_hash::error::ErrorValue::Absent
+        thin_rust_error::ErrorValue::Absent
     ));
     assert!(matches!(
         captured.field("pointer"),
-        purrdf_hash::error::ErrorValue::Text("/a~1b~0c/2")
+        thin_rust_error::ErrorValue::Text("/a~1b~0c/2")
     ));
     let original = std::error::Error::source(&clone)
         .unwrap()
@@ -218,7 +218,7 @@ fn native_record_json_storage_transport_keeps_the_reader_offset_without_allocati
     let parser = cause.child("cause");
     assert_eq!(parser.code, "json-document");
     assert!(
-        matches!(parser.field("offset"), purrdf_hash::error::ErrorValue::ByteCount(value) if value == offset as u128)
+        matches!(parser.field("offset"), thin_rust_error::ErrorValue::ByteCount(value) if value == offset as u128)
     );
     assert_eq!(
         parser.child("kind").child("cause").code,
@@ -798,8 +798,8 @@ fn diagnostic_retained_layout_includes_private_presentation_and_location() {
     use purrdf_core::{
         DiagnosticParameter, DiagnosticPresentation, DiagnosticValue, RdfDiagnostic, RdfLocation,
     };
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
     let window = CurrentThreadWindow::open();
     let presentation = DiagnosticPresentation::new(
         "query.failure",

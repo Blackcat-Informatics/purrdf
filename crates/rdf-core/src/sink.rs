@@ -101,8 +101,8 @@ pub const DRAIN_BUFFER_BYTES: usize = 64 << 10;
 /// `kind` is retained rather than flattened into prose so an owner can act on it —
 /// treating a broken downstream pipe as clean success, for one.
 /// Writer failures retain their original I/O kind, OS code and source through
-/// [`purrdf_hash::error::IoFailure`]. A known structured cause crosses `Write`
-/// through [`purrdf_hash::error::io_error`] without being rendered. Host messages
+/// [`thin_rust_error::IoFailure`]. A known structured cause crosses `Write`
+/// through [`thin_rust_error::io_error`] without being rendered. Host messages
 /// supplied to [`DrainError::new`] remain external message data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DrainError {
@@ -113,14 +113,14 @@ pub struct DrainError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DrainCause {
     Message(String),
-    Io(purrdf_hash::error::IoFailure),
+    Io(thin_rust_error::IoFailure),
 }
 
 // Retaining I/O metadata must not enlarge every sink's pending-error slot.
 const _: () = assert!(size_of::<DrainError>() <= 32);
 
-impl purrdf_hash::error::StructuredError for DrainCause {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DrainCause {
+    thin_rust_error::error_visit! {
         Message(message) => "drain-message" { "message" => Message(message) },
         Io(cause) => "drain-io" { "cause" => Cause(cause) },
     }
@@ -137,15 +137,15 @@ pub enum DrainErrorKind {
     Other,
 }
 
-impl purrdf_hash::error::StructuredError for DrainErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DrainErrorKind {
+    thin_rust_error::error_visit! {
         BrokenPipe => "drain-broken-pipe" {},
         Other => "drain-other" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for DrainError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DrainError {
+    thin_rust_error::error_visit! {
         @record self { kind, cause } => "drain" {
             "kind" => Record(&self.kind),
             "cause" => Cause(&self.cause),
@@ -776,7 +776,7 @@ mod tests {
         assert_eq!(record.child("kind").code, "drain-broken-pipe");
         assert!(matches!(
             record.child("cause").field("message"),
-            purrdf_hash::error::ErrorValue::Message("closed")
+            thin_rust_error::ErrorValue::Message("closed")
         ));
         let native = DrainError::from(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
         assert_eq!(native.kind(), DrainErrorKind::BrokenPipe);
@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(io.code, "std-io");
         assert!(matches!(
             io.child("kind").field("name"),
-            purrdf_hash::error::ErrorValue::Code("broken-pipe")
+            thin_rust_error::ErrorValue::Code("broken-pipe")
         ));
         let copy = native.clone();
         drop(native);

@@ -199,8 +199,8 @@ pub(super) enum MapFailure {
     Value(values::Failure),
 }
 
-purrdf_lex::variant_from!(MapFailure { Source(Failure), Value(values::Failure) });
-purrdf_hash::error_sources!(MapFailure, Source, Value);
+thin_rust_error::variant_from!(MapFailure { Source(Failure), Value(values::Failure) });
+thin_rust_error::error_sources!(MapFailure, Source, Value);
 
 impl fmt::Display for MapFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -211,8 +211,8 @@ impl fmt::Display for MapFailure {
     }
 }
 
-impl purrdf_hash::error::StructuredError for MapFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MapFailure {
+    thin_rust_error::error_visit! {
         Source(cause) => "conversion-map-source" { "cause" => Cause(cause) },
         Value(cause) => "conversion-map-value" { "cause" => Cause(cause) },
     }

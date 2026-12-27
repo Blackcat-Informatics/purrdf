@@ -15,7 +15,7 @@ use purrdf_testkit::bench::{Bench, Throughput, bench_group, bench_main, black_bo
 use std::time::Duration;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn cells(bench: &mut Bench) {
     let grid = CubeHilbertQ62V1::new(NativeGridProfile::Wgs84);
@@ -32,7 +32,7 @@ fn cells(bench: &mut Bench) {
     for count in [1_usize, 4, 16, 256, 4096] {
         let points = vec![point.clone(); count];
         let mut output = vec![root; count];
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         grid.assign_batch(&points, 30, &mut output).unwrap();
         let allocations = window.close();
         println!("allocation receipt count={count} {allocations:?}");
@@ -102,7 +102,7 @@ fn point_index(bench: &mut Bench) {
                     .unwrap()
             })
             .count();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let matches = index
             .search_physical(&center, &radius, MixedCoverLimits::DEFAULT, limits)
             .unwrap();

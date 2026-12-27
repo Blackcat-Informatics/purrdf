@@ -9,9 +9,10 @@
 //! - **default graph** — with no clause, the store's own default graph; with `FROM`
 //!   graphs, the *RDF-merge* of those named graphs (the store default is then
 //!   excluded). The merge is a **read-time union** — each merged graph is still read
-//!   through the ordinary indexed [`DatasetView::quads_for_pattern`] path, and the
-//!   results are unioned (BGP de-dupes triples; path evaluation de-dupes endpoints via
-//!   its `BTreeSet`s). No graph is ever materialised or mutated.
+//!   through the ordinary indexed [`DatasetView::quads_for_pattern`] path, and a BGP
+//!   reads its reifiers and annotations through the statement-layer probes a single
+//!   graph uses. The results are unioned (BGP de-dupes triples; path evaluation
+//!   de-dupes endpoints via its `BTreeSet`s). No graph is ever materialised or mutated.
 //! - **named graphs** — with no clause, every store named graph is addressable by
 //!   `GRAPH`; with `FROM NAMED` / `USING NAMED`, exactly the listed graphs are.
 //!

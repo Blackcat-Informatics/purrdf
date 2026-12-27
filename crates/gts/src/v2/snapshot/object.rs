@@ -50,8 +50,8 @@ pub enum ObjectRead {
     External(ValueName, u64, u64, bool),
 }
 
-impl purrdf_hash::error::StructuredError for ObjectRead {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ObjectRead {
+    thin_rust_error::error_visit! {
         Carrier(locator, served) => "gts-carrier-read" {
             "segment" => Unsigned(u128::from(locator.frame.segment)),
             "position" => Unsigned(u128::from(locator.frame.position)),
@@ -60,7 +60,7 @@ impl purrdf_hash::error::StructuredError for ObjectRead {
             "decoded" => ByteCount(u128::from(locator.frame.decoded)),
             "identifier" => Bytes(&locator.frame.identifier),
             "predecessor" => Bytes(&locator.frame.predecessor),
-            "member" => Value(locator.member.map_or(purrdf_hash::error::ErrorValue::Absent, |index| purrdf_hash::error::ErrorValue::Unsigned(index as u128))),
+            "member" => Value(locator.member.map_or(thin_rust_error::ErrorValue::Absent, |index| thin_rust_error::ErrorValue::Unsigned(index as u128))),
             "served" => Boolean(*served)
         },
         External(name, start, length, served) => "gts-external-read" {

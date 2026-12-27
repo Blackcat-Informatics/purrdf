@@ -89,10 +89,10 @@ pub enum Error {
     /// Original work, storage, layout or physical allocation refusal.
     Storage(StorageError),
 }
-purrdf_lex::variant_from!(Error { Binding(content_alias::Error), Codec(word_id::Error), Storage(StorageError) });
-purrdf_hash::error_sources!(Error, Binding, Codec, Storage);
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+thin_rust_error::variant_from!(Error { Binding(content_alias::Error), Codec(word_id::Error), Storage(StorageError) });
+thin_rust_error::error_sources!(Error, Binding, Codec, Storage);
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Binding(cause) => "content-prefix-binding" { "cause" => Cause(cause) },
         Unknown { reference } => "content-prefix-unknown" { "reference" => Record(reference) },
         Ambiguous { reference, first, second } => "content-prefix-ambiguous" { "reference" => Record(reference), "first" => Record(first), "second" => Record(second) },
@@ -134,8 +134,8 @@ pub enum BuildError<E> {
     /// Native plan construction or admission refusal.
     Plan(Error),
 }
-purrdf_lex::variant_from!(impl<E> BuildError<E> { Plan(Error) });
-purrdf_lex::variant_from!(impl<E> BuildError<E> { Plan(StorageError) via Error::Storage });
+thin_rust_error::variant_from!(impl<E> BuildError<E> { Plan(Error) });
+thin_rust_error::variant_from!(impl<E> BuildError<E> { Plan(StorageError) via Error::Storage });
 impl<E: fmt::Display> fmt::Display for BuildError<E> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -154,8 +154,8 @@ impl<E: std::error::Error + 'static> std::error::Error for BuildError<E> {
         })
     }
 }
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for BuildError<E> {
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for BuildError<E> {
+    thin_rust_error::error_visit! {
         Source { ordinal, cause } => "content-prefix-source" { "ordinal" => Unsigned(*ordinal as u128), "cause" => Cause(cause) },
         Plan(cause) => "content-prefix-build" { "cause" => Cause(cause) },
     }

@@ -15,12 +15,12 @@
 
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::term_fixture::iri;
 use purrdf_core::{
     DatasetMut, GraphExistenceMode, MutableDataset, QuadValues, RdfDataset, RdfDatasetBuilder,
     TermValue,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 // A current-thread window: sibling tests run on other threads of this process.
 #[global_allocator]

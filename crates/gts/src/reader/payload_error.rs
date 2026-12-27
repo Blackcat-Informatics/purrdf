@@ -23,7 +23,7 @@ pub(super) enum PayloadError {
 pub(super) enum PayloadCause {
     Allocation(std::collections::TryReserveError),
     Codec(CodecError),
-    Stream(purrdf_hash::error::IoFailure),
+    Stream(thin_rust_error::IoFailure),
     MissingCatalog(Value),
     TransformedNotBytes,
     BlobNotBytes,
@@ -84,7 +84,7 @@ impl From<DecodeError> for PayloadError {
     }
 }
 
-purrdf_lex::variant_from!(PayloadError { Dictionary(crate::dictionary::DictionaryError) });
+thin_rust_error::variant_from!(PayloadError { Dictionary(crate::dictionary::DictionaryError) });
 
 fn stream_classification(
     error: &(dyn std::error::Error + 'static),
@@ -256,8 +256,8 @@ purrdf_lex::error_source!(PayloadCause => {
     Self::DecodedCbor { cause, .. } => cause.as_ref(),
 });
 
-impl purrdf_hash::error::StructuredError for PayloadError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PayloadError {
+    thin_rust_error::error_visit! {
         Cancelled => "gts-payload-cancelled" {},
         Unavailable { reason, detail } => "gts-payload-unavailable" {
             "reason" => Code(reason), "detail" => Cause(detail),
@@ -268,8 +268,8 @@ impl purrdf_hash::error::StructuredError for PayloadError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PayloadCause {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PayloadCause {
+    thin_rust_error::error_visit! {
         Allocation(cause) => "gts-payload-allocation" { "cause" => Cause(cause) },
         Codec(error) => "gts-payload-codec" { "cause" => Cause(error) },
         Stream(error) => "gts-payload-stream" { "cause" => Cause(error) },

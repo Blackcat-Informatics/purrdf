@@ -20,9 +20,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 the IRI parser, the Turtle/TriG/N-Triples/N-Quads codecs, the SPARQL lexer,
 the SPARQL results writers, JSON-LD, JSON Schema and the GTS container all
 decide token boundaries and escapes with it, so each lexical law is written
-down once. Its one runtime dependency is `purrdf-hash`, the workspace's
-zero-dependency root (for its hex-digit reader); its `unsafe` code is confined to the allocation module
-and the crate builds for `wasm32-unknown-unknown`.
+down once. Its runtime dependencies are `purrdf-hash`, the workspace's root
+(for its hex-digit reader), and `thin-rust-error`; its `unsafe` code is
+confined to the allocation module and the crate builds for `wasm32-unknown-unknown`.
 
 Its scope is the workspace's lexical foundations: byte-class scanning,
 grammar terminals, term syntax, literal and IRI escaping, percent encoding,
@@ -51,7 +51,7 @@ the workspace share.
 | `json::record`, `json_record!` | The strict typed record reader (`Record`: required, optional, defaulted and tag members; unknown, repeated and non-object records refused), `FromJson`/`ToJson`, and `json_record!`, the one record codec that writes both impls from one member list, optionally building through a validating constructor | RFC 8259; RFC 6901 pointers in `DecodeError` |
 | `walk` | `WorkList`, the heap work list every whole-tree walk keeps; `Nested` and `Dismantle`, an owned child box whose drop takes the nesting apart without recursing; `write_debug` over `Tok`, a recursive type's `Debug` with the derive's exact bytes | — |
 | `assoc` | `get`, `get_mut` and `insert` over an ordered `[(K, V)]` association list, read by first match and written by replacing the first match or appending | — |
-| `constructors!`, `variant_from!`, `message_error!` | Constructors whose whole body is one conversion (text parameters are `impl Into<String>`); `From` impls that wrap a source into one enum variant, or a rendering of several sources (`Variant(A, B) as convert`); an error type whose whole content is one message | — |
+| `constructors!`, `message_error!` | Constructors whose whole body is one conversion (text parameters are `impl Into<String>`); an error type whose whole content is one message, declared in a crate that depends on `thin-rust-error` | — |
 | `diagnostic` | `DiagnosticPresentation`: a diagnostic's stable message identity and named typed arguments (`DiagnosticParameter`, `DiagnosticValue`), validated against an English template with `{name}`/`{name:?}` placeholders and rendered once; `to_json` keeps exact integers as typed decimal strings; refusals are `DiagnosticPresentationError`. `purrdf_core::diagnostic` re-exports the same types | — |
 
 ## Why a scanner may not approximate

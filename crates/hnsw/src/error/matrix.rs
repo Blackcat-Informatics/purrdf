@@ -82,8 +82,8 @@ pub enum MatrixRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for MatrixRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MatrixRefusal {
+    thin_rust_error::error_visit! {
         ZeroRows { dimensions } => "hnsw-matrix-zero-rows" { "dimensions" => Unsigned(*dimensions as u128) },
         ZeroDimensions { rows } => "hnsw-matrix-zero-dimensions" { "rows" => Unsigned(*rows as u128) },
         NoEntryPoint { rows } => "hnsw-matrix-no-entry-point" { "rows" => Unsigned(*rows as u128) },

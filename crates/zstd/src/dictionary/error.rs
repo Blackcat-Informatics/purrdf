@@ -5,8 +5,8 @@
 
 use super::FastCoverTuned;
 use crate::decoding::errors::HuffmanTableError;
-use purrdf_hash::error::StructuredError;
 use std::{fmt, vec::Vec};
+use thin_rust_error::StructuredError;
 
 /// The corpus that supplied the refused entropy statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +126,7 @@ impl Error {
     }
 }
 
-purrdf_hash::error_sources!(Error, native native_cause);
+thin_rust_error::error_sources!(Error, native native_cause);
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -157,7 +157,7 @@ impl fmt::Display for Error {
 }
 
 impl StructuredError for FastCoverTuned {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { k, d, f, accel, score } => "zstd-fastcover-tuned" {
             "k" => ByteCount(self.k as u128), "d" => ByteCount(self.d as u128),
             "f" => Unsigned(u128::from(self.f)), "accel" => Unsigned(self.accel as u128),
@@ -167,7 +167,7 @@ impl StructuredError for FastCoverTuned {
 }
 
 impl StructuredError for Error {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         SourceRead { cause, bytes_read } => "zstd-dictionary-source-read" {
             "cause" => Cause(cause), "bytes_read" => ByteCount(*bytes_read as u128),
         },
@@ -192,7 +192,7 @@ impl StructuredError for Error {
             "sample_bytes" => ByteCount(*sample_bytes as u128), "raw_content_bytes" => ByteCount(*raw_content_bytes as u128),
             "max_symbol" => Unsigned(u128::from(*max_symbol)), "max_log" => Unsigned(u128::from(*max_log)),
             "total" => Unsigned(*total as u128),
-            "counts" => List(counts.iter().map(|count| purrdf_hash::error::ErrorValue::Unsigned(*count as u128))),
+            "counts" => List(counts.iter().map(|count| thin_rust_error::ErrorValue::Unsigned(*count as u128))),
         },
         DictionarySizeTooSmall { dict_size, header_len, min_content_size } => "zstd-dictionary-size-too-small" {
             "dict_size" => ByteCount(*dict_size as u128), "header_len" => ByteCount(*header_len as u128),

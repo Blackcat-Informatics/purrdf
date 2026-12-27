@@ -808,20 +808,20 @@ pub fn check_provenance(
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
-impl purrdf_hash::error::StructuredError for UnitId {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnitId {
+    thin_rust_error::error_visit! {
         @tuple self (index) => "provenance-unit" { "index" => Unsigned(u128::from(*index)) }
     }
 }
 
-impl purrdf_hash::error::StructuredError for ArtifactId {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArtifactId {
+    thin_rust_error::error_visit! {
         @tuple self (index) => "provenance-artifact" { "index" => Unsigned(u128::from(*index)) }
     }
 }
 
-impl purrdf_hash::error::StructuredError for ProvenanceError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ProvenanceError {
+    thin_rust_error::error_visit! {
         UnknownUnit { occurrence_index, unit } => "provenance-unknown-unit" {
             "occurrence_index" => Unsigned(*occurrence_index as u128),
             "unit" => Record(unit),

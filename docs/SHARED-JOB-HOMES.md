@@ -13,16 +13,6 @@ Regenerate this reference with `make write-shared-job-homes`.
 - `aes-256-gcm` — `purrdf_aes::Aes256Gcm`
 - `aes-256-gcm-siv` — `purrdf_aes::Aes256GcmSiv`
 
-## `purrdf-alloc-probe`
-
-- `counting-allocator` — `purrdf_alloc_probe::CountingAllocator`
-  Additional entry points are `purrdf_alloc_probe::CurrentThreadWindow`, `purrdf_alloc_probe::WholeProcessWindow`, `purrdf_alloc_probe::Measurement`.
-
-## `purrdf-args`
-
-- `command-line-arguments` — `purrdf_args::parse`
-  Additional entry points are `purrdf_cli::check_command_line`.
-
 ## `purrdf-cli`
 
 - `cli-import-pairs` — `purrdf_cli::argv_documents::parse_import_pairs`
@@ -125,7 +115,6 @@ Regenerate this reference with `make write-shared-job-homes`.
 - `sorted-row-set-fingerprint` — `purrdf_hash::multiset::sorted_fingerprint`
 - `splitmix64` — `purrdf_hash::mix`
   Additional entry points are `purrdf_hash::mix::splitmix64_next`, `purrdf_hash::mix::splitmix64_step`, `purrdf_hash::mix::splitmix64_finalize`, `purrdf_hash::mix::GOLDEN_GAMMA`, `purrdf_testkit::rng::splitmix64_next`, `purrdf_testkit::rng::splitmix64_step`, `purrdf_hnsw::level::splitmix64`, `purrdf_bench::splitmix64`.
-- `structured-error-list` — `purrdf_hash::error::visit_list`
 - `xxh64` — `purrdf_hash::xxh64::Xxh64`
   Additional entry points are `purrdf_hash::xxh64::hash`.
 
@@ -183,11 +172,6 @@ Regenerate this reference with `make write-shared-job-homes`.
 - `yaml-document` — `purrdf_lex::yaml::read`
   Additional entry points are `purrdf_lex::yaml::write`, `purrdf_lex::yaml::read_with`.
 
-## `purrdf-org`
-
-- `org-document` — `purrdf_org::analyze`
-  Additional entry points are `purrdf_org::Document`, `purrdf_org::project`, `purrdf_org::author`, `purrdf_org::decode_document`.
-
 ## `purrdf-par`
 
 - `structured-parallelism` — `purrdf_par::Pool`
@@ -232,11 +216,6 @@ Regenerate this reference with `make write-shared-job-homes`.
   Additional entry points are `purrdf_testkit::paths::collect_rs`.
 - `xorshift64` — `purrdf_testkit::rng::xorshift64_next`
 
-## `purrdf-toml`
-
-- `toml-document` — `purrdf_toml::analyze`
-  Additional entry points are `purrdf_toml::Document`, `purrdf_toml::project`, `purrdf_toml::encode`, `purrdf_toml::decode_document`.
-
 ## `purrdf-validate`
 
 - `query-host-plumbing` — `purrdf_validate::governors::from_parts`
@@ -266,3 +245,17 @@ Regenerate this reference with `make write-shared-job-homes`.
 
 - `zstd-codec` — `purrdf_zstd::decoding::FrameDecoder`
   Additional entry points are `purrdf_zstd::encoding::compress_slice_to_vec`, `purrdf_zstd::dictionary::create_fastcover_dict_from_source`.
+
+## `thin-rust-alloc-probe`
+
+- `counting-allocator` — `thin_rust_alloc_probe::CountingAllocator`
+  Additional entry points are `thin_rust_alloc_probe::CurrentThreadWindow`, `thin_rust_alloc_probe::WholeProcessWindow`, `thin_rust_alloc_probe::Measurement`.
+
+## `thin-rust-args`
+
+- `command-line-arguments` — `thin_rust_args::parse`
+  Additional entry points are `purrdf_cli::check_command_line`.
+
+## `thin-rust-error`
+
+- `structured-error-list` — `thin_rust_error::visit_list`

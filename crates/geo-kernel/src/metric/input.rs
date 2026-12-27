@@ -118,8 +118,8 @@ mod tests {
 
     #[test]
     fn radius_refusals_preserve_original_rdf_terms_and_native_xsd_causes() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         for (value, reason) in [
             (
@@ -153,7 +153,7 @@ mod tests {
                 ));
             } else {
                 assert!(
-                    matches!(fields.child("value").field("datatype"), ErrorValue::Iri(value) if value == purrdf_xsd::datatype::XSD_STRING)
+                    matches!(fields.child("value").field("datatype"), ErrorValue::Identifier(value) if value == purrdf_xsd::datatype::XSD_STRING)
                 );
             }
             assert!(last.is_expression_error());
@@ -169,7 +169,7 @@ mod tests {
             let mut context = MetricContext::wgs84().unwrap();
             let error = numeric_radius(&value, &Rat::one(), &mut context).unwrap_err();
             drop(value);
-            let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let last = error.clone();
             assert_eq!(allocations.close().allocations, 0);
             drop(error);
@@ -189,7 +189,7 @@ mod tests {
                 cause
             } else {
                 assert!(
-                    matches!(fields.field("datatype"), ErrorValue::Iri(value) if value == datatype.iri())
+                    matches!(fields.field("datatype"), ErrorValue::Identifier(value) if value == datatype.iri())
                 );
                 fields
             };

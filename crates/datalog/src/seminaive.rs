@@ -430,8 +430,8 @@ struct Limits {
     term_arena_bytes: u64,
 }
 
-impl purrdf_hash::error::StructuredError for Limits {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Limits {
+    thin_rust_error::error_visit! {
         @record self { join_steps, stored_facts, term_generating_rounds, generated_terms, term_arena_bytes } => "datalog-limits" {
             "join_steps" => Unsigned(u128::from(self.join_steps)), "stored_facts" => Unsigned(u128::from(self.stored_facts)),
             "term_generating_rounds" => Unsigned(u128::from(self.term_generating_rounds)), "generated_terms" => Unsigned(u128::from(self.generated_terms)),
@@ -501,15 +501,15 @@ pub struct BudgetReport {
     limits: Limits,
 }
 
-impl purrdf_hash::error::StructuredError for BudgetReport {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BudgetReport {
+    thin_rust_error::error_visit! {
         @record self { join_steps, stored_facts, flags, term_arena_bytes, guard_rounds_or_refused_arena, generated_terms, input_terms, limits } => "datalog-budget-report" {
             "join_steps" => Unsigned(u128::from(self.join_steps)), "stored_facts" => Unsigned(self.stored_facts as u128),
             "stored_fact_refused" => Boolean(self.flags & REFUSED_STORED_FACT != 0),
             "stated_limits" => Unsigned(u128::from(self.flags & !(REFUSED_STORED_FACT | REFUSED_CHASE_TERM_ARENA))),
             "refused_term_arena_bytes" => Value(self.refused_term_arena_bytes().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |bytes| purrdf_hash::error::ErrorValue::ByteCount(u128::from(bytes)))),
+                thin_rust_error::ErrorValue::Absent,
+                |bytes| thin_rust_error::ErrorValue::ByteCount(u128::from(bytes)))),
             "term_arena_bytes" => ByteCount(self.term_arena_bytes as u128), "term_generating_rounds" => Unsigned(u128::from(self.term_generating_rounds())),
             "generated_terms" => Unsigned(u128::from(self.generated_terms)), "input_terms" => Unsigned(u128::from(self.input_terms)),
             "limits" => Record(&self.limits)
@@ -747,8 +747,8 @@ pub enum BudgetResource {
     GeneratedTerms,
 }
 
-impl purrdf_hash::error::StructuredError for BudgetResource {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BudgetResource {
+    thin_rust_error::error_visit! {
         JoinSteps => "datalog-budget-join-steps" {},
         StoredFacts => "datalog-budget-stored-facts" {},
         TermArenaBytes => "datalog-budget-term-arena-bytes" {},
@@ -1291,8 +1291,8 @@ impl<E> EvalError<E> {
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for EvalError<E> {
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for EvalError<E> {
+    thin_rust_error::error_visit! {
         Source(cause) => "datalog-eval-source" { "cause" => Cause(cause) },
         DemandInput { reason } => "datalog-eval-demand-input" { "reason" => Text(reason) },
         DemandScope { rule, reason } => "datalog-eval-demand-scope" { "rule" => Unsigned(*rule as u128), "reason" => Text(reason) },
@@ -1302,18 +1302,18 @@ impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
         Evidence(cause) => "datalog-eval-evidence" { "cause" => Cause(cause) },
         NeverDerive(cause) => "datalog-eval-never-derive" { "cause" => Cause(cause) },
         NonDatalogHead { rule, form } => "datalog-eval-non-datalog-head" { "rule" => Unsigned(*rule as u128), "form" => Record(form) },
-        NonStratifiable { head, negated, cycle } => "datalog-eval-non-stratifiable" { "head" => Text(head), "negated" => Text(negated), "cycle" => List(cycle.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))) },
+        NonStratifiable { head, negated, cycle } => "datalog-eval-non-stratifiable" { "head" => Text(head), "negated" => Text(negated), "cycle" => List(cycle.iter().map(|value| thin_rust_error::ErrorValue::Text(value))) },
         UnboundHeadVariable { rule, variable } => "datalog-eval-unbound-head-variable" { "rule" => Unsigned(*rule as u128), "variable" => Text(variable) },
         BudgetExhausted { resource, report } => "datalog-eval-budget-exhausted" { "resource" => Record(resource), "report" => Record(report) },
-        TermLimitExceeded { resource, rules, report } => "datalog-eval-term-limit-exceeded" { "resource" => Record(resource), "rules" => List(rules.iter().map(|value| purrdf_hash::error::ErrorValue::Unsigned(*value as u128))), "report" => Record(report) },
+        TermLimitExceeded { resource, rules, report } => "datalog-eval-term-limit-exceeded" { "resource" => Record(resource), "rules" => List(rules.iter().map(|value| thin_rust_error::ErrorValue::Unsigned(*value as u128))), "report" => Record(report) },
         Stopped { report } => "datalog-eval-stopped" { "report" => Record(report) },
         Guard { rule, site, guard, message } => "datalog-eval-guard" { "rule" => Unsigned(*rule as u128), "site" => Record(site), "guard" => Text(guard), "message" => Cause(message) },
         ComparisonUndetermined { rule, site, evidence } => "datalog-eval-comparison-undetermined" { "rule" => Unsigned(*rule as u128), "site" => Record(site), "evidence" => Record(evidence.as_ref()) },
         ComparisonDictionaryUnavailable { rule, site } => "datalog-eval-comparison-dictionary-unavailable" { "rule" => Unsigned(*rule as u128), "site" => Record(site) },
         ModelReadingGuard { rule } => "datalog-eval-model-reading-guard" { "rule" => Unsigned(*rule as u128) },
-        NonStratifiableRules { rule, depends_on, cycle } => "datalog-eval-non-stratifiable-rules" { "rule" => Unsigned(*rule as u128), "depends_on" => Unsigned(*depends_on as u128), "cycle" => List(cycle.iter().map(|value| purrdf_hash::error::ErrorValue::Unsigned(*value as u128))) },
+        NonStratifiableRules { rule, depends_on, cycle } => "datalog-eval-non-stratifiable-rules" { "rule" => Unsigned(*rule as u128), "depends_on" => Unsigned(*depends_on as u128), "cycle" => List(cycle.iter().map(|value| thin_rust_error::ErrorValue::Unsigned(*value as u128))) },
         MalformedSchedule { detail } => "datalog-eval-malformed-schedule" { "detail" => Cause(detail) },
-        LayerHook { layer, message } => "datalog-eval-layer-hook" { "layer" => Value(layer.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(value as u128))), "message" => Cause(message) },
+        LayerHook { layer, message } => "datalog-eval-layer-hook" { "layer" => Value(layer.map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Unsigned(value as u128))), "message" => Cause(message) },
     }
 }
 
@@ -1581,7 +1581,7 @@ impl<E: std::error::Error + 'static> std::error::Error for EvalError<E> {
     }
 }
 
-purrdf_lex::variant_from!(impl<E> EvalError<E> {
+thin_rust_error::variant_from!(impl<E> EvalError<E> {
     Storage(StorageError),
     Evidence(purrdf_core::evidence::EvidenceWorkspaceError),
 });

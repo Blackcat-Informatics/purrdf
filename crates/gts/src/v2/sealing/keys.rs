@@ -66,7 +66,7 @@ pub enum InputError {
     /// The host refused storage for supplied keys.
     Allocation(TryReserveError),
 }
-purrdf_lex::variant_from!(InputError {Allocation(TryReserveError)});
+thin_rust_error::variant_from!(InputError {Allocation(TryReserveError)});
 
 impl InputRefusal {
     const fn code(self) -> &'static str {
@@ -95,8 +95,8 @@ impl std::error::Error for InputError {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for InputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for InputError {
+    thin_rust_error::error_visit! {
         Refused { reason, index } => "gts-v2-sealing-input-refused" {
             "reason" => Code(reason.code()), "index" => Unsigned(*index as u128),
         },

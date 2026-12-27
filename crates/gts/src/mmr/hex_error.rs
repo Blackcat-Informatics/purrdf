@@ -29,8 +29,8 @@ impl fmt::Display for Hex32Error {
 
 purrdf_lex::error_source!(Hex32Error { Digits });
 
-impl purrdf_hash::error::StructuredError for Hex32Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Hex32Error {
+    thin_rust_error::error_visit! {
         Length { actual } => "gts-hex32-length" { "actual" => ByteCount(*actual as u128), "expected" => ByteCount(64) },
         Digits(cause) => "gts-hex32-digits" { "cause" => Cause(cause) },
     }

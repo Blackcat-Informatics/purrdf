@@ -802,7 +802,7 @@ impl<D: DatasetView> DatasetView for ResidueView<'_, D> {
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
         D::visit_read_error(error, visitor);
     }
@@ -2079,8 +2079,8 @@ fn try_graph_digest_view<D: DatasetView>(
     graph_digest32(view, graph, control).map(|digest| ContentDigest::from_raw(digest.into_bytes()))
 }
 
-impl purrdf_hash::error::StructuredError for GraphLayer {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GraphLayer {
+    thin_rust_error::error_visit! {
         Quad => "pipeline-layer-quad" {},
         Reifier => "pipeline-layer-reifier" {},
         Annotation => "pipeline-layer-annotation" {},
@@ -2088,16 +2088,16 @@ impl purrdf_hash::error::StructuredError for GraphLayer {
     }
 }
 
-impl purrdf_hash::error::StructuredError for CanonScopeName {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CanonScopeName {
+    thin_rust_error::error_visit! {
         Carrier => "pipeline-scope-carrier" {},
         Graph(graph) => "pipeline-scope-graph" { "graph" => Text(graph) },
         Residue => "pipeline-scope-residue" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for PipelineBundleError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PipelineBundleError {
+    thin_rust_error::error_visit! {
         HandleDigestMismatch { graph, pinned, actual } => "pipeline-handle-digest-mismatch" {
             "graph" => Text(graph),
             "pinned" => Record(pinned),
@@ -2107,8 +2107,8 @@ impl purrdf_hash::error::StructuredError for PipelineBundleError {
             "graph" => Text(graph),
             "layer" => Record(layer),
             "found" => Value(found.as_ref().map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |term| purrdf_hash::error::ErrorValue::Term(term),
+                thin_rust_error::ErrorValue::Absent,
+                |term| thin_rust_error::ErrorValue::Record(term),
             )),
         },
         Canonicalization { scope, source } => "pipeline-canonicalization" {

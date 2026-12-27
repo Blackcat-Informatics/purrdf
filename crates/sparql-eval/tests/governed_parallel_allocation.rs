@@ -7,12 +7,12 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::{ResourceDimension, SparqlRequest, SparqlResult, TermValue, TrippedGovernor};
 use purrdf_sparql_eval::{
     Arity, ExtensionEnv, GovernedOutcome, NativeSparqlEngine, QueryGovernors, QueryOptions,
     UserFunctionRegistry, Volatility,
 };
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -51,7 +51,7 @@ fn high_cost_query() -> String {
 fn high_cost_calibration(
     request: SparqlRequest<'_>,
     options: &QueryOptions<'_, '_>,
-) -> (u64, u64, purrdf_alloc_probe::Measurement) {
+) -> (u64, u64, thin_rust_alloc_probe::Measurement) {
     let pool = purrdf_par::Pool::builder()
         .threads(1)
         .build()

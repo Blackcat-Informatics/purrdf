@@ -341,7 +341,7 @@ fn walk_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>, FileError> {
             let path = entry.path();
             let ftype = entry.file_type()?;
             if ftype.is_symlink() {
-                return Err(purrdf_hash::error::io_error(
+                return Err(thin_rust_error::io_error(
                     std::io::ErrorKind::InvalidInput,
                     FsRefusal::Symlink { path },
                 ));
@@ -499,7 +499,7 @@ fn copy_counted_and_hash<R: Read, W: Write>(
         written += n as u64;
     }
     if written != expected_size {
-        return Err(purrdf_hash::error::io_error(
+        return Err(thin_rust_error::io_error(
             std::io::ErrorKind::UnexpectedEof,
             FileError::BlobSize {
                 expected: expected_size,
@@ -535,7 +535,7 @@ impl<R: Read> Read for DigestCheck<'_, R> {
         }
         let observed = digest_label(self.hasher.finalize().as_bytes());
         if observed != self.expected {
-            return Err(purrdf_hash::error::io_error(
+            return Err(thin_rust_error::io_error(
                 std::io::ErrorKind::InvalidData,
                 FileError::BlobChangedDigest {
                     expected: self.expected.to_owned(),
@@ -553,7 +553,7 @@ fn stream_failure(
     operation: &'static str,
     path: Option<&Path>,
 ) -> FileError {
-    let cause: purrdf_hash::error::IoFailure = match error {
+    let cause: thin_rust_error::IoFailure = match error {
         StreamError::Frame(cause) => return FileError::Writer(cause),
         StreamError::Sink {
             acknowledged_bytes,
@@ -570,7 +570,7 @@ fn stream_failure(
         }
         StreamError::Payload(PayloadError::Read(cause)) => cause,
         StreamError::Payload(PayloadError::Length { declared, observed }) => {
-            purrdf_hash::error::io_error(
+            thin_rust_error::io_error(
                 std::io::ErrorKind::UnexpectedEof,
                 FileError::BlobSize {
                     expected: declared,

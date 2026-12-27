@@ -23,8 +23,8 @@ pub enum Rounding {
     Up,
 }
 
-impl purrdf_hash::error::StructuredError for Rounding {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Rounding {
+    thin_rust_error::error_visit! {
         NearestEven => "rounding-nearest-even" {},
         Down => "rounding-down" {},
         Up => "rounding-up" {},
@@ -715,7 +715,7 @@ mod tests {
                 }
             }
         }
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         for (value, key) in values.iter().zip(&expected) {
             assert_eq!(
                 super::binary64_order_key_in(
@@ -764,7 +764,7 @@ mod tests {
                 }
             }
         }
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         for (n, d, rounding, expected) in &cases {
             assert_eq!(
                 super::to_binary64_in(n, d, *rounding, &scratch)
@@ -811,7 +811,7 @@ mod tests {
                 expected.push((source, bits, pair));
             }
         }
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         for (source, bits, expected) in &expected {
             assert_eq!(
                 &super::dyadic_ratio_in(source, *bits, &scratch).unwrap(),

@@ -147,8 +147,8 @@ const MAX_PREALLOCATED_ROWS: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TopK(usize);
 
-impl purrdf_hash::error::StructuredError for TopK {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TopK {
+    thin_rust_error::error_visit! {
         @tuple self (rows) => "retrieval-top-k" { "rows" => Unsigned(*rows as u128) }
     }
 }

@@ -13,8 +13,8 @@
 
 use std::ffi::OsString;
 
-use purrdf_args::{Arg, Kind, Node, Occurrence, Parsed, Spec, parse_spec};
 use purrdf_testkit::prop::prelude::*;
+use thin_rust_args::{Arg, Kind, Node, Occurrence, Parsed, Spec, parse_spec};
 
 use crate::cli::{Cli, META};
 
@@ -215,7 +215,7 @@ fn invocation(tree: &Parsed) -> Vec<(usize, &'static str, Option<OsString>)> {
     let mut depth = 0;
     let mut node = Some(tree);
     while let Some(parsed) = node {
-        for Occurrence { id, value } in parsed.matches.occurrences() {
+        for Occurrence { id, value, .. } in parsed.matches.occurrences() {
             out.push((depth, *id, value.clone()));
         }
         depth += 1;
@@ -242,7 +242,7 @@ fn render(root: &Spec, tree: &Parsed) -> Vec<OsString> {
         if depth > 0 {
             args.push(OsString::from(parsed.name));
         }
-        for Occurrence { id, value } in parsed.matches.occurrences() {
+        for Occurrence { id, value, .. } in parsed.matches.occurrences() {
             let Some(arg) = spec.args.iter().find(|arg| arg.id == *id) else {
                 continue;
             };

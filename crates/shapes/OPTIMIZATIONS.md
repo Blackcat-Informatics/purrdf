@@ -418,8 +418,7 @@ capacity until the result is dropped. SPARQL result conversion moves
 owned lexical buffers and preserves the scope of blank nodes.
 
 The Rust generator writes field declarations directly into the admitted
-source buffer. Use the `document_counts` bench in `purrdf` to measure
-generation with a prepared schema request.
+source buffer. No bench measures generation.
 
 ## Resource validation
 

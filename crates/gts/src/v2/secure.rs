@@ -246,32 +246,32 @@ pub struct Acceptance {
     pub findings: Vec<Finding>,
 }
 
-impl purrdf_hash::error::StructuredError for Decision {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Decision {
+    thin_rust_error::error_visit! {
         Accepted => "gts-p7-decision-accepted" {},
         Rejected => "gts-p7-decision-rejected" {},
         Refused => "gts-p7-decision-refused" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for Dimension {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Dimension {
+    thin_rust_error::error_visit! {
         Meets => "gts-p7-dimension-meets" {},
         DoesNotMeet => "gts-p7-dimension-does-not-meet" {},
         NotEvaluated => "gts-p7-dimension-not-evaluated" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for Checkpoint {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Checkpoint {
+    thin_rust_error::error_visit! {
         Matches => "gts-p7-checkpoint-matches" {},
         Differs => "gts-p7-checkpoint-differs" {},
         NotEvaluated => "gts-p7-checkpoint-not-evaluated" {},
     }
 }
 
-impl purrdf_hash::error::StructuredError for Code {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Code {
+    thin_rust_error::error_visit! {
         SegmentRequired => "gts-p7-code-segment-required" {},
         SegmentNotIntact => "gts-p7-code-segment-not-intact" {},
         CommittedHistoryDetached => "gts-p7-code-committed-history-detached" {},
@@ -295,18 +295,18 @@ impl purrdf_hash::error::StructuredError for Code {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Finding {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Finding {
+    thin_rust_error::error_visit! {
         @record self {code,segment,key_id} => "gts-p7-finding" {
             "code"=>Record(&self.code),
-            "segment"=>Value(self.segment.map_or(purrdf_hash::error::ErrorValue::Absent,|segment|purrdf_hash::error::ErrorValue::Unsigned(u128::from(segment)))),
-            "key_id"=>Value(self.key_id.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,|key|purrdf_hash::error::ErrorValue::Bytes(key))),
+            "segment"=>Value(self.segment.map_or(thin_rust_error::ErrorValue::Absent,|segment|thin_rust_error::ErrorValue::Unsigned(u128::from(segment)))),
+            "key_id"=>Value(self.key_id.as_ref().map_or(thin_rust_error::ErrorValue::Absent,|key|thin_rust_error::ErrorValue::Bytes(key))),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for Acceptance {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Acceptance {
+    thin_rust_error::error_visit! {
         @record self {decision, integrity, cryptographic_validity, deployment_trust, visibility, sealed_content, checkpoint, findings} => "gts-p7-acceptance" {
             "decision"=>Record(&self.decision),
             "integrity"=>Record(&self.integrity),
@@ -315,7 +315,7 @@ impl purrdf_hash::error::StructuredError for Acceptance {
             "visibility"=>Record(&self.visibility),
             "sealed_content"=>Record(&self.sealed_content),
             "checkpoint"=>Record(&self.checkpoint),
-            "findings"=>List(self.findings.iter().map(|finding|purrdf_hash::error::ErrorValue::Record(finding))),
+            "findings"=>List(self.findings.iter().map(|finding|thin_rust_error::ErrorValue::Record(finding))),
         }
     }
 }

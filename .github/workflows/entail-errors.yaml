@@ -19,7 +19,6 @@ on:
       - crates/rdf-core/src/imports.rs
       - crates/rdf-core/src/ir/import.rs
       - crates/rdf-core/src/ir/pack/certify.rs
-      - crates/hash/src/error.rs
       - crates/lex/src/diagnostic.rs
 
 permissions:

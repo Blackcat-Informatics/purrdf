@@ -36,8 +36,8 @@ pub enum FloatProductBackend {
     Simd128,
 }
 
-impl purrdf_hash::error::StructuredError for FloatProductBackend {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FloatProductBackend {
+    thin_rust_error::error_visit! {
         Portable => "float-product-portable" {},
         Sse2 => "float-product-sse2" {},
         Avx2 => "float-product-avx2" {},

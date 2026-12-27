@@ -20,8 +20,8 @@ pub enum ZstdReason {
     FrameHeader(ReadFrameHeaderError),
 }
 
-impl purrdf_hash::error::StructuredError for ZstdReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ZstdReason {
+    thin_rust_error::error_visit! {
         PageDecode(cause) => "columnar-zstd-page-decode" { "cause" => Cause(cause) },
         FrameExtent(cause) => "columnar-zstd-frame-extent" { "cause" => Cause(cause) },
         FrameHeader(cause) => "columnar-zstd-frame-header" { "cause" => Cause(cause) },

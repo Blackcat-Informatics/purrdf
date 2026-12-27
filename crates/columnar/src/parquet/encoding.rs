@@ -99,8 +99,8 @@ pub enum EncodingReason {
     },
 }
 
-impl purrdf_hash::error::StructuredError for EncodingReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EncodingReason {
+    thin_rust_error::error_visit! {
         Packed(cause) => "columnar-value-packed" { "cause" => Cause(cause) },
         DeltaLayout { block, miniblocks } => "columnar-delta-layout" {
             "block" => Unsigned(u128::from(*block)), "miniblocks" => Unsigned(u128::from(*miniblocks))
@@ -171,7 +171,7 @@ impl fmt::Display for EncodingReason {
         }
     }
 }
-purrdf_hash::error_sources!(EncodingReason, Packed);
+thin_rust_error::error_sources!(EncodingReason, Packed);
 
 fn refusal(reason: EncodingReason) -> ColumnarError {
     ColumnarError::value_body("physical value encoding", ValueBodyReason::Encoding(reason))

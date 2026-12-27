@@ -374,4 +374,4 @@ pub(crate) enum SelectionError {
 }
 
 #[cfg(test)]
-purrdf_lex::variant_from!(SelectionError { Storage(StorageError) });
+thin_rust_error::variant_from!(SelectionError { Storage(StorageError) });

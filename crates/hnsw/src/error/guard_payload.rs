@@ -47,8 +47,8 @@ pub enum GuardPayloadRefusal {
     },
 }
 
-impl purrdf_hash::error::StructuredError for GuardPayloadRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GuardPayloadRefusal {
+    thin_rust_error::error_visit! {
         InlineMissing { guard } => "hnsw-payload-inline-missing" { "guard" => Record(guard) },
         Detached { guard } => "hnsw-payload-detached" { "guard" => Record(guard) },
         LengthPlatform { guard, actual, maximum } => "hnsw-payload-length-platform" {

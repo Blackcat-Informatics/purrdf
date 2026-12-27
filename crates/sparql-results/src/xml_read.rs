@@ -424,8 +424,8 @@ fn component<'d, 'a>(triple: Node<'d, 'a>, role: &'static str) -> Result<Node<'d
 mod tests {
     #[test]
     fn native_xml_parse_refusals_keep_source_coordinates_and_utf8_fields() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let input = String::from("<sparql>");
         let error = from_xml(input.as_bytes()).unwrap_err();
         let original = std::error::Error::source(&error)
@@ -1140,7 +1140,7 @@ mod tests {
             };
             let fields = purrdf_testkit::error_capture::Capture::read(&error);
             assert!(
-                matches!(fields.field("language"), purrdf_hash::error::ErrorValue::Text(value) if value == *tag)
+                matches!(fields.field("language"), thin_rust_error::ErrorValue::Text(value) if value == *tag)
             );
             assert_eq!(fields.child("cause").code, cause.diagnostic_code());
             assert_eq!(language, tag);

@@ -243,8 +243,8 @@ pub enum PackCheckpoint {
     AfterRows,
 }
 
-impl purrdf_hash::error::StructuredError for PackCheckpoint {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PackCheckpoint {
+    thin_rust_error::error_visit! {
         BeforeRows => "pack-before-rows" {},
         AfterRows => "pack-after-rows" {},
     }
@@ -355,8 +355,8 @@ pub enum PackError<E = core::convert::Infallible> {
     Side(PackSideError),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for PackError<E> {
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for PackError<E> {
+    thin_rust_error::error_visit! {
         Storage(cause) => "pack-storage" { "cause" => Cause(cause) },
         InvalidPosition { term, cause } => "pack-invalid-position" {
             "term" => Unsigned(u128::from(*term)),
@@ -453,7 +453,7 @@ impl<E: std::error::Error + 'static> std::error::Error for PackError<E> {
     }
 }
 
-purrdf_lex::variant_from!(impl<E> PackError<E> { Dict(PackDictError), Storage(StorageError) });
+thin_rust_error::variant_from!(impl<E> PackError<E> { Dict(PackDictError), Storage(StorageError) });
 
 // ---------------------------------------------------------------------------
 // PackBuilder — the offline factory writer.

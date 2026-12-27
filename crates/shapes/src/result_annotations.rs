@@ -115,28 +115,28 @@ impl AnnotationError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for AnnotationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AnnotationError {
+    thin_rust_error::error_visit! {
         @record self { executable, node, issue } => "shacl-result-annotation" {
-            "executable" => Term(&self.executable),
-            "node" => Term(&self.node),
+            "executable" => Record(&self.executable),
+            "node" => Record(&self.node),
             "issue" => Record(&self.issue),
         }
     }
 }
 
-impl purrdf_hash::error::StructuredError for AnnotationIssue {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AnnotationIssue {
+    thin_rust_error::error_visit! {
         NodeKind => "shacl-result-annotation-node-kind" {},
-        UnknownPredicate(predicate) => "shacl-result-annotation-predicate" { "predicate" => Iri(predicate.as_str()) },
+        UnknownPredicate(predicate) => "shacl-result-annotation-predicate" { "predicate" => Identifier(predicate.as_str()) },
         Property(values) => "shacl-result-annotation-property" {
             "count" => Unsigned(values.len() as u128),
-            "values" => List(values.iter().map(|value|purrdf_hash::error::ErrorValue::Term(value))),
+            "values" => List(values.iter().map(|value|thin_rust_error::ErrorValue::Record(value))),
         },
-        ReportProperty(property) => "shacl-result-annotation-report-property" { "property" => Iri(property.as_str()) },
+        ReportProperty(property) => "shacl-result-annotation-report-property" { "property" => Identifier(property.as_str()) },
         Variable(values) => "shacl-result-annotation-variable" {
             "count" => Unsigned(values.len() as u128),
-            "values" => List(values.iter().map(|value|purrdf_hash::error::ErrorValue::Term(value))),
+            "values" => List(values.iter().map(|value|thin_rust_error::ErrorValue::Record(value))),
         },
     }
 }

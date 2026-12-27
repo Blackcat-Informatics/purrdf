@@ -14,10 +14,10 @@ use super::{
     SCRATCH_FAILURE_DIAGNOSTIC, StreamingSink, cbor, check_sequence_envelope, merge_envelope_shape,
     read_to_sink_limited_with_envelope,
 };
-use purrdf_hash::error::IoFailure;
 use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::rc::Rc;
+use thin_rust_error::IoFailure;
 
 /// A scratch failure that stopped admission.
 #[derive(Debug)]
@@ -75,7 +75,7 @@ fn record_failure(failure: &Failure, error: std::io::Error) -> std::io::Error {
         .borrow_mut()
         .get_or_insert_with(|| IoFailure::from(error))
         .clone();
-    purrdf_hash::error::io_error(kind, shared)
+    thin_rust_error::io_error(kind, shared)
 }
 
 /// Scratch that records the first failure of any operation.

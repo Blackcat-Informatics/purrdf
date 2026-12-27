@@ -1716,7 +1716,7 @@ fn a_supplied_basis_the_registry_does_not_declare_fails_its_own_stratum() {
         assert_eq!(failure.code, "retrieval-lookup-alternative");
         assert!(matches!(
             failure.field("ordinal"),
-            purrdf_hash::error::ErrorValue::Unsigned(1)
+            thin_rust_error::ErrorValue::Unsigned(1)
         ));
         let causes = failure.records("failures");
         assert_eq!(causes.len(), 1);

@@ -114,8 +114,8 @@ impl std::error::Error for SegmentSetError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SegmentSetError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SegmentSetError {
+    thin_rust_error::error_visit! {
         Read(cause) => "gts-segment-set-read" { "cause" => Cause(&**cause) },
         Seal(cause) => "gts-segment-set-seal" { "cause" => Cause(cause) },
         Codec(cause) => "gts-segment-set-codec" { "cause" => Cause(cause) },
@@ -133,7 +133,7 @@ impl From<GtsV2DatasetError> for SegmentSetError {
     }
 }
 
-purrdf_lex::variant_from!(SegmentSetError {
+thin_rust_error::variant_from!(SegmentSetError {
     Seal(PagedFreezeError),
     Codec(PartsCodecError),
     Storage(StorageError),
@@ -640,8 +640,8 @@ impl fmt::Display for SegmentMismatch {
 }
 
 impl std::error::Error for SegmentMismatch {}
-impl purrdf_hash::error::StructuredError for SegmentMismatch {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SegmentMismatch {
+    thin_rust_error::error_visit! {
         Length { expected, actual } => "gts-segment-length" {
             "expected" => ByteCount(u128::from(*expected)), "actual" => ByteCount(u128::from(*actual)),
         },

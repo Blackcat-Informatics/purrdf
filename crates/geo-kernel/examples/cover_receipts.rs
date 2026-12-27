@@ -10,7 +10,7 @@ use purrdf_geo_kernel::{
 use std::time::Instant;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn main() {
     let mut arguments = std::env::args().skip(1);
@@ -40,7 +40,7 @@ fn main() {
     println!("center_longitude_degrees={longitude} center_latitude_degrees={latitude}");
     for metres in radii.into_iter().flatten() {
         let radius = Metres::new(Rat::from_i64(metres));
-        let allocations = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let allocations = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let start = Instant::now();
         let output = grid.cover_disk_mixed(
             &center,

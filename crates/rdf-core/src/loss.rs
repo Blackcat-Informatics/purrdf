@@ -130,8 +130,8 @@ pub struct LossEntry {
     pub detail: Vec<LossDetail>,
 }
 
-impl purrdf_hash::error::StructuredError for LossEntry {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LossEntry {
+    thin_rust_error::error_visit! {
         @record self { code, from, to, note, site, subject, detail } => "loss-entry" {
             "code" => Code(self.code.as_ref()),
             "from" => Code(self.from.as_ref()),
@@ -139,7 +139,7 @@ impl purrdf_hash::error::StructuredError for LossEntry {
             "note" => Text(self.note.as_ref()),
             "site" => Record(&self.site),
             "subject" => Record(&self.subject),
-            "detail" => List(self.detail.iter().map(|detail| purrdf_hash::error::ErrorValue::Record(detail))),
+            "detail" => List(self.detail.iter().map(|detail| thin_rust_error::ErrorValue::Record(detail))),
         }
     }
 }
@@ -3362,7 +3362,7 @@ mod tests {
     /// its subject and details as nested records.
     #[test]
     fn a_loss_entry_is_inspectable_as_structured_data() {
-        use purrdf_hash::error::ErrorValue;
+        use thin_rust_error::ErrorValue;
         let entry = LossEntry {
             code: Cow::Borrowed("c"),
             from: Cow::Borrowed("f"),
@@ -3632,8 +3632,8 @@ mod tests {
 
     #[test]
     fn check_ledger_complete_flags_missing_code() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::{Capture, Event};
+        use thin_rust_error::ErrorValue;
         let mut ledger = LossLedger::new();
         ledger.record(owned_entry("a", "x", "y"));
         let err = check_ledger_complete(&ledger, &["c", "a", "b", "b"])
@@ -3664,8 +3664,8 @@ mod tests {
 
     #[test]
     fn check_ledger_complete_flags_unexpected_extra_code() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::{Capture, Event};
+        use thin_rust_error::ErrorValue;
         // The other incompleteness direction: `ledger` recorded a real code
         // that the caller's `expected_codes` never declared — a silently
         // drifted contract, not merely a silently dropped construct.

@@ -60,8 +60,8 @@ pub struct BindingPattern {
     bound: u64,
 }
 
-impl purrdf_hash::error::StructuredError for BindingPattern {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BindingPattern {
+    thin_rust_error::error_visit! {
         @record self { arity, bound } => "binding-pattern" {
             "arity" => Unsigned(u128::from(self.arity)), "bound" => Unsigned(u128::from(self.bound))
         }

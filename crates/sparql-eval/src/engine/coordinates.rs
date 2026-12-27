@@ -154,8 +154,8 @@ impl std::fmt::Display for ReceiptError {
 
 impl std::error::Error for ReceiptError {}
 
-impl purrdf_hash::error::StructuredError for ReceiptError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReceiptError {
+    thin_rust_error::error_visit! {
         NotStarted => "query-receipt-not-started" {},
         OpaqueImplementation => "query-receipt-opaque-implementation" {},
         FocusGraphIdentityMissing => "query-receipt-focus-graph-identity-missing" {},
@@ -163,21 +163,21 @@ impl purrdf_hash::error::StructuredError for ReceiptError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for QueryCoordinates {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for QueryCoordinates {
+    thin_rust_error::error_visit! {
         NotStarted => "query-coordinates-not-started" {},
         Started(value) => "query-coordinates-started" { "value" => Record(value) },
     }
 }
 
-impl purrdf_hash::error::StructuredError for SuppliedQueryCoordinates {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SuppliedQueryCoordinates {
+    thin_rust_error::error_visit! {
         @record self { now, entropy_seed, supplied_now, supplied_seed, run, focus_graph }
         => "query-coordinates" {
             "now" => Record(&self.now), "entropy_seed" => Unsigned(u128::from(self.entropy_seed)),
             "supplied_now" => Boolean(self.supplied_now), "supplied_seed" => Boolean(self.supplied_seed),
-            "run" => Value(self.run.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,
-                |value| purrdf_hash::error::ErrorValue::Record(value))),
+            "run" => Value(self.run.as_ref().map_or(thin_rust_error::ErrorValue::Absent,
+                |value| thin_rust_error::ErrorValue::Record(value))),
             "focus_graph" => Boolean(self.focus_graph),
         }
     }
@@ -875,7 +875,7 @@ mod tests {
             .unwrap();
             let charged = ledger.live.load(Ordering::Relaxed);
             assert!(charged > baseline);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let coordinates = receipt.coordinates().clone();
             let measured = window.close();
             assert_eq!(measured.allocations, 0);

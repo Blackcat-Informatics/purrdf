@@ -68,8 +68,8 @@ pub enum Resource {
     Work,
 }
 
-impl purrdf_hash::error::StructuredError for Resource {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Resource {
+    thin_rust_error::error_visit! {
         Input => "gts-state-input" {},
         Decoded => "gts-state-decoded" {},
         Pages => "gts-state-pages" {},

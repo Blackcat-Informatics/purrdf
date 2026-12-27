@@ -136,8 +136,8 @@ impl std::error::Error for BundleWriteProblem {
     }
 }
 
-impl purrdf_hash::error::StructuredError for BundleWriteProblem {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for BundleWriteProblem {
+    thin_rust_error::error_visit! {
         Check { check, count } => "gts-v2-bundle-write-check" {
             "check" => Unsigned(*check as u128),
             "count" => Unsigned(u128::from(*count)),

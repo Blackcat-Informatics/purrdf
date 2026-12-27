@@ -176,7 +176,7 @@ pub(super) enum StatisticsMergeError {
     Storage(StorageError),
     Encoding(super::pack::bits::PackBitsError),
 }
-purrdf_lex::variant_from!(StatisticsMergeError {
+thin_rust_error::variant_from!(StatisticsMergeError {
     Storage(StorageError), Encoding(super::pack::bits::PackBitsError)
 });
 

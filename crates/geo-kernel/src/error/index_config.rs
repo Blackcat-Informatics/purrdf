@@ -30,14 +30,14 @@ pub enum IndexConfigError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for IndexConfigError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IndexConfigError {
+    thin_rust_error::error_visit! {
         NoSerializations => "geo-index-no-serializations" {},
         Property { position, property } => "geo-index-non-iri-property" {
-            "position" => Unsigned(*position as u128), "property" => Term(property)
+            "position" => Unsigned(*position as u128), "property" => Record(property)
         },
-        Graph { name } => "geo-index-non-iri-graph" { "name" => Term(name) },
-        RepeatedProperty { property } => "geo-index-repeated-property" { "property" => Term(property) },
+        Graph { name } => "geo-index-non-iri-graph" { "name" => Record(name) },
+        RepeatedProperty { property } => "geo-index-repeated-property" { "property" => Record(property) },
     }
 }
 
@@ -63,10 +63,10 @@ pub struct IndexSerializationError {
     owned_bytes: usize,
 }
 
-impl purrdf_hash::error::StructuredError for IndexSerializationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IndexSerializationError {
+    thin_rust_error::error_visit! {
         @record self { property, object, owned_bytes } => "geo-index-serialization-object" {
-            "property" => Term(&self.property), "object" => Term(&self.object),
+            "property" => Record(&self.property), "object" => Record(&self.object),
             "owned_bytes" => ByteCount(self.owned_bytes as u128)
         }
     }
@@ -148,8 +148,8 @@ pub enum IndexBindingError {
     ForeignTermId,
 }
 
-impl purrdf_hash::error::StructuredError for IndexBindingError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IndexBindingError {
+    thin_rust_error::error_visit! {
         Configuration { expected, actual } => "geo-index-binding-configuration" { "expected" => Record(expected), "actual" => Record(actual) },
         Source { expected, actual } => "geo-index-binding-source" { "expected" => Record(expected), "actual" => Record(actual) },
         ForeignTermId => "geo-index-foreign-term-id" {},

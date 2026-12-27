@@ -140,8 +140,8 @@ pub struct NonMonotoneBarrier {
     operator: &'static str,
 }
 
-impl purrdf_hash::error::StructuredError for NonMonotoneBarrier {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NonMonotoneBarrier {
+    thin_rust_error::error_visit! {
         @record self { operator } => "sparql-non-monotone-barrier" {
             "operator" => Code(self.operator),
         }
@@ -269,12 +269,12 @@ impl Certificate {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Certificate {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Certificate {
+    thin_rust_error::error_visit! {
         @record self { path, tripped, barrier } => "governor-lift-certificate" {
-            "path" => List(self.path.iter().map(|edge| purrdf_hash::error::ErrorValue::Record(edge))),
+            "path" => List(self.path.iter().map(|edge| thin_rust_error::ErrorValue::Record(edge))),
             "tripped" => Record(&self.tripped),
-            "barrier" => Value(self.barrier.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |barrier| purrdf_hash::error::ErrorValue::Record(barrier))),
+            "barrier" => Value(self.barrier.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |barrier| thin_rust_error::ErrorValue::Record(barrier))),
         }
     }
 }
@@ -346,10 +346,10 @@ struct CompletionRefusal {
     _allocation: Option<crate::WorkspaceAllocation>,
 }
 
-impl purrdf_hash::error::StructuredError for CompletionRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CompletionRefusal {
+    thin_rust_error::error_visit! {
         @record self { form, rows, certificate, _allocation } => "eval-invariant-completion-required" {
-            "form" => Value(self.form.map_or(purrdf_hash::error::ErrorValue::Absent, |form| purrdf_hash::error::ErrorValue::Code(form.query))),
+            "form" => Value(self.form.map_or(thin_rust_error::ErrorValue::Absent, |form| thin_rust_error::ErrorValue::Code(form.query))),
             "rows" => Unsigned(self.rows as u128),
             "certificate" => Record(&self.certificate),
         }
@@ -1024,8 +1024,8 @@ mod tests {
         // A caller handling a complete-only refusal must be able to read what the
         // refused partial bound without parsing the message: the query form, how many
         // rows were held, the governor, and the edges the truncation crossed.
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let plan = GraphPattern::Minus {
             left: boxed(bgp()),
@@ -1074,9 +1074,9 @@ mod tests {
         // The structured form is the query's keyword, so CONSTRUCT and DESCRIBE, which
         // return the same result kind, stay distinguishable; the message keeps the
         // result kind. The same query without a ceiling answers.
-        use purrdf_hash::error::ErrorValue;
         use purrdf_sparql_algebra::SparqlParser;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let mut builder = purrdf_core::RdfDatasetBuilder::new();
         let predicate = builder.intern_iri("https://example.org/p").expect("iri");

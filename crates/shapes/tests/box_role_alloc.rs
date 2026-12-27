@@ -78,7 +78,7 @@
 //! Identical to `tests/change_path_alloc.rs`, and for the same reasons:
 //!
 //! * SHACL validation fans focus nodes over the pool above its parallel
-//!   threshold, so a [`purrdf_alloc_probe::CurrentThreadWindow`] would miss every
+//!   threshold, so a [`thin_rust_alloc_probe::CurrentThreadWindow`] would miss every
 //!   worker and report a stable figure that measured almost nothing. Every
 //!   measurement here uses a [`WholeProcessWindow`].
 //! * The shared serial runner executes cases and reporting synchronously on
@@ -125,12 +125,12 @@ use std::sync::Arc;
 use measured::{assert_parallel_path_is_reachable, measure, warm_every_worker};
 use roles::role_iris;
 
-use purrdf_alloc_probe::CountingAllocator;
 use purrdf_rdf::{RdfDataset, RdfDatasetBuilder, RdfLiteral};
 use purrdf_shapes::engine::{FocusId, PreparedShapes, PreparedValidator, parse_shapes_with_config};
 use purrdf_shapes::model::BoxRoleVocab;
 use purrdf_shapes::report::{ValidationReport, ValidationResult};
 use purrdf_shapes::term::NamedNode;
+use thin_rust_alloc_probe::CountingAllocator;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

@@ -26,7 +26,7 @@ pub(crate) fn canonical_string_bounded<T: ToJson + ?Sized>(
     limits: ProjectionLimits,
     description: &str,
 ) -> Result<String, ProjectionError> {
-    purrdf_model::json::write_record(value, limits.max_artifact_bytes())
+    purrdf_lex::json::record::write_record(value, limits.max_artifact_bytes())
         .map_err(|cause| ProjectionError::json_write(description, cause))
 }
 
@@ -259,7 +259,7 @@ macro_rules! iri_role_group {
             }
         }
 
-        purrdf_model::json_record!($name as $expecting {
+        purrdf_lex::json_record!($name as $expecting {
             $(stringify!($field) => $field: required::<String>,)+
         } => $name::new);
     };

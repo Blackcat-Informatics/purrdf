@@ -241,8 +241,8 @@ impl ChaseTermination {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ChaseTermination {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ChaseTermination {
+    thin_rust_error::error_visit! {
         WeaklyAcyclic { positions, existential_edges } => "chase-weakly-acyclic" {
             "positions" => Unsigned(*positions as u128), "existential_edges" => Unsigned(*existential_edges as u128)
         },
@@ -688,8 +688,8 @@ pub enum ChaseError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ChaseError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ChaseError {
+    thin_rust_error::error_visit! {
         BaseReadClause { clause } => "chase-base-read-clause" { "clause" => Unsigned(*clause as u128) },
         NoOutputClause { clause } => "chase-no-output-clause" { "clause" => Unsigned(*clause as u128) },
         Storage(cause) => "chase-storage" { "cause" => Cause(cause) },
@@ -795,7 +795,7 @@ purrdf_lex::error_source!(ChaseError {
     Termination
 });
 
-purrdf_lex::variant_from!(ChaseError { Storage(StorageError), Termination(TerminationError) });
+thin_rust_error::variant_from!(ChaseError { Storage(StorageError), Termination(TerminationError) });
 
 // ── The chase ───────────────────────────────────────────────────────────────────
 
@@ -1550,7 +1550,7 @@ pub enum ChaseProofError {
     Storage(StorageError),
 }
 
-purrdf_lex::variant_from!(ChaseProofError { Storage(StorageError) });
+thin_rust_error::variant_from!(ChaseProofError { Storage(StorageError) });
 
 impl fmt::Display for ChaseProofError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1567,10 +1567,10 @@ impl fmt::Display for ChaseProofError {
     }
 }
 
-purrdf_hash::error_sources!(ChaseProofError, Storage);
+thin_rust_error::error_sources!(ChaseProofError, Storage);
 
-impl purrdf_hash::error::StructuredError for ChaseProofError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ChaseProofError {
+    thin_rust_error::error_visit! {
         NotRecorded => "datalog-chase-proof-not-recorded" {},
         IncompletePrefix => "datalog-chase-proof-incomplete-prefix" {},
         InvalidFiring(index) => "datalog-chase-proof-invalid-firing" {

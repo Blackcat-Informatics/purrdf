@@ -65,8 +65,8 @@ impl std::fmt::Display for Encrypt0Error {
 
 impl std::error::Error for Encrypt0Error {}
 
-impl purrdf_hash::error::StructuredError for Encrypt0Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Encrypt0Error {
+    thin_rust_error::error_visit! {
         Malformed => "gts-encrypt0-malformed" {},
         MissingKey => "gts-encrypt0-missing-key" {},
         AuthFailed => "gts-encrypt0-auth-failed" {},

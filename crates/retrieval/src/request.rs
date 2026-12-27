@@ -64,8 +64,8 @@ pub enum Metric {
     Euclidean,
 }
 
-impl purrdf_hash::error::StructuredError for Metric {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Metric {
+    thin_rust_error::error_visit! {
         Cosine => "retrieval-metric-cosine" {},
         Dot => "retrieval-metric-dot" {},
         Euclidean => "retrieval-metric-euclidean" {},
@@ -238,33 +238,33 @@ pub enum RequestTerm {
     },
 }
 
-impl purrdf_hash::error::StructuredError for RequestTerm {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RequestTerm {
+    thin_rust_error::error_visit! {
         Lexical { text, language, predicate } => "retrieval-request-lexical" {
             "text" => Text(text),
-            "language" => Value(language.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
-            "predicate" => Value(predicate.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |iri| purrdf_hash::error::ErrorValue::Iri(iri.as_str())))
+            "language" => Value(language.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
+            "predicate" => Value(predicate.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |iri| thin_rust_error::ErrorValue::Identifier(iri.as_str())))
         },
         Vector { embedding, metric, index_hint } => "retrieval-request-vector" {
-            "embedding" => List(embedding.iter().map(|value| purrdf_hash::error::ErrorValue::Float32Bits(value.to_bits()))),
+            "embedding" => List(embedding.iter().map(|value| thin_rust_error::ErrorValue::Float32Bits(value.to_bits()))),
             "metric" => Record(metric),
-            "index_hint" => Value(index_hint.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text))
+            "index_hint" => Value(index_hint.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text))
         },
         Spatial { geometry, predicate, max_distance } => "retrieval-request-spatial" {
-            "geometry" => Text(geometry), "predicate" => Iri(predicate.as_str()),
-            "max_distance" => Value(max_distance.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value)))
+            "geometry" => Text(geometry), "predicate" => Identifier(predicate.as_str()),
+            "max_distance" => Value(max_distance.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value)))
         },
         Temporal { predicate, lower, upper } => "retrieval-request-temporal" {
-            "predicate" => Iri(predicate.as_str()),
-            "lower" => Value(lower.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
-            "upper" => Value(upper.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text))
+            "predicate" => Identifier(predicate.as_str()),
+            "lower" => Value(lower.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
+            "upper" => Value(upper.as_deref().map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text))
         },
         NumericRange { predicate, lower, upper } => "retrieval-request-numeric-range" {
-            "predicate" => Iri(predicate.as_str()),
-            "lower" => Value(lower.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value))),
-            "upper" => Value(upper.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Record(value)))
+            "predicate" => Identifier(predicate.as_str()),
+            "lower" => Value(lower.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value))),
+            "upper" => Value(upper.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Record(value)))
         },
-        EntitySeed { entity } => "retrieval-request-entity-seed" { "entity" => Term(entity) },
+        EntitySeed { entity } => "retrieval-request-entity-seed" { "entity" => Record(entity) },
     }
 }
 

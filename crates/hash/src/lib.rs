@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! `purrdf-hash` — PurRDF's native, zero-dependency digests and table hasher.
+//! `purrdf-hash` — PurRDF's native digests and table hasher.
 //!
 //! | Module | Algorithm | Specification | Output |
 //! |---|---|---|---|
@@ -86,7 +86,8 @@
 //! `PURRDF_REQUIRE_SIMD_PATHS` environment variable and Linux
 //! `/proc/cpuinfo`.
 //!
-//! The crate has zero dependencies and is the root of the workspace's crate
+//! The crate depends on `thin-rust-error`, which has no dependency, and on
+//! nothing else. It is the root of the workspace's crate
 //! layering: every crate may depend on it. Besides the digests it holds the
 //! small specified kernels shared across the workspace ([`fnv`], [`mix`],
 //! [`frame`]) and the [`Backend`] trait every family of named execution paths implements. MD5 and SHA-1 are provided because protocols
@@ -114,7 +115,6 @@ pub mod blake3;
 pub mod crc32;
 pub mod dispatch;
 mod domain;
-pub mod error;
 pub mod fixed;
 pub mod fnv;
 pub mod frame;

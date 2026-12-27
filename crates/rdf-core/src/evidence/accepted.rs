@@ -256,8 +256,8 @@ where
     }
 }
 
-impl purrdf_hash::error::StructuredError for AcceptedMergeError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AcceptedMergeError {
+    thin_rust_error::error_visit! {
         NonCanonicalReasons => "accepted-merge-non-canonical-reasons" {},
         UnknownReason(reason) => "accepted-merge-unknown-reason" { "reason" => Record(reason) },
         InvalidOrder => "accepted-merge-invalid-order" {},

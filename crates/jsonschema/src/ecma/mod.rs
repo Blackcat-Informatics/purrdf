@@ -90,8 +90,8 @@ impl From<purrdf_regex::MatchLimit> for PatternError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PatternError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PatternError {
+    thin_rust_error::error_visit! {
         Syntax { offset, reason } => "ecma-pattern-syntax" { "offset" => Unsigned(*offset as u128), "reason" => Cause(reason) },
         Unsupported { offset, construct } => "ecma-pattern-unsupported" { "offset" => Unsigned(*offset as u128), "construct" => Code(construct) },
         Resource { offset, reason } => "ecma-pattern-resource" { "offset" => Unsigned(*offset as u128), "reason" => Cause(reason) },

@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
   </a>
 </p>
 
-# `purrdf-hash` — Zero-Dependency BLAKE3, MD5, SHA-1, SHA-2, SHA-3, SHAKE, CRC-32 and a Fixed-Key Table Hasher
+# `purrdf-hash` — BLAKE3, MD5, SHA-1, SHA-2, SHA-3, SHAKE, CRC-32 and a Fixed-Key Table Hasher
 
 [![crates.io](https://img.shields.io/crates/v/purrdf-hash.svg)](https://crates.io/crates/purrdf-hash)
 [![docs.rs](https://docs.rs/purrdf-hash/badge.svg)](https://docs.rs/purrdf-hash)
@@ -19,8 +19,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 `purrdf-hash` is the PurRDF toolkit's digest leaf: the SPARQL `MD5()`,
 `SHA1()`, `SHA256()`, `SHA384()`, `SHA512()` and `SHA3-*()` built-ins, OpenPGP v4 key fingerprints and Datalog
 derivation identities all compute through it, and `fixed::FixedHasher` is
-the workspace's in-memory table hasher. It has **no runtime dependencies**.
-Its hashing paths allocate nothing, and it builds for `wasm32-unknown-unknown`.
+the workspace's in-memory table hasher. Its one runtime dependency is
+[`thin-rust-error`](https://crates.io/crates/thin-rust-error), first-party
+code with no dependency of its own. Its hashing paths allocate nothing, and it builds for `wasm32-unknown-unknown`.
 
 | Module | Algorithm | Specification | Output |
 |---|---|---|---|
@@ -577,7 +578,6 @@ source on every run.
 | `b"COMPSIG-MLDSA65-Ed25519-SHA512"` | `LABEL` | `crates/gts/src/cose/composite.rs` |
 | `b"CompositeAlgorithmSignatures2025"` | `PREFIX` | `crates/gts/src/cose/composite.rs` |
 | `b"assertion"` | `ASSERTION_KIND` | `crates/gts/src/examples/agent_memory.rs` |
-| `b"citation"` | `CITATION_KIND` | `crates/markdown/src/identity.rs` |
 | `b"exact-symbolic-operation-image-points/v1"` | `SYMBOLIC_POINTS_DOMAIN` | `crates/geo-kernel/src/prepared.rs` |
 | `b"five-full-baselines-minimum-collision-cost-v1"` | `BASELINE_LAW` | `crates/text/src/profile.rs` |
 | `b"gts-mmr-leaf-v1"` | `LEAF_DOMAIN` | `crates/gts/src/mmr.rs` |
@@ -681,14 +681,8 @@ source on every run.
 | `b"purrdf-geo/index-source/v2"` | `DIGEST_DOMAIN` | `crates/geo-kernel/src/index.rs` |
 | `b"purrdf-glob/compiled-description/v1"` | `DOMAIN` | `crates/glob/src/rdf/description.rs` |
 | `b"purrdf-hnsw/space-generation-v1"` | `SPACE_GENERATION_DOMAIN` | `crates/hnsw/src/relation.rs` |
-| `b"purrdf-json-document-v1"` | `DOCUMENT_DOMAIN` | `crates/json/src/profile.rs` |
-| `b"purrdf-json-profile-v1"` | `PROFILE_DOMAIN` | `crates/json/src/profile.rs` |
-| `b"purrdf-mime/document/v1"` | `DOCUMENT_DOMAIN` | `crates/mime/src/profile.rs` |
-| `b"purrdf-mime/profile/v1"` | `PROFILE_DOMAIN` | `crates/mime/src/profile.rs` |
-| `b"purrdf-model/layout-physical/v1"` | `PHYSICAL_DOMAIN` | `crates/model/src/layout/compile.rs` |
-| `b"purrdf-model/layout-schema/v1"` | `SCHEMA_DOMAIN` | `crates/model/src/layout/compile.rs` |
-| `b"purrdf-org-document-v1"` | `DOCUMENT_DOMAIN` | `crates/org/src/lib.rs` |
-| `b"purrdf-org-profile-v1"` | `PROFILE_DOMAIN` | `crates/org/src/lib.rs` |
+| `b"purrdf-model/layout-physical/v1"` | `PHYSICAL_DOMAIN` | `crates/layout/src/compile.rs` |
+| `b"purrdf-model/layout-schema/v1"` | `SCHEMA_DOMAIN` | `crates/layout/src/compile.rs` |
 | `b"purrdf-owl-dl-contract-v1"` | `CONTRACT_DIGEST_TAG` | `crates/entail/src/owl_dl/proof.rs` |
 | `b"purrdf-owl-dl-proof-v3"` | `PROOF_ENCODING_TAG` | `crates/entail/src/owl_dl/proof.rs` |
 | `b"purrdf-owl-dl-proof-v4"` | `SCHEMA_PROOF_ENCODING_TAG` | `crates/entail/src/owl_dl/proof.rs` |
@@ -737,8 +731,6 @@ source on every run.
 | `b"purrdf-text/triples/index/v3"` | `TRIPLE_INDEX_DIGEST_DOMAIN` | `crates/text/src/index.rs` |
 | `b"purrdf-text/triples/source/v2"` | `TRIPLE_SOURCE_DIGEST_DOMAIN` | `crates/text/src/index.rs` |
 | `b"purrdf-text/triples/source/v3"` | `TRIPLE_SOURCE_IDENTITY_DOMAIN` | `crates/text/src/index.rs` |
-| `b"purrdf-toml-document-v1"` | `DOCUMENT_DOMAIN` | `crates/toml/src/profile.rs` |
-| `b"purrdf-toml-profile-v1"` | `PROFILE_DOMAIN` | `crates/toml/src/profile.rs` |
 | `b"purrdf-xsd/date-time-representation/v1"` | `(inline)` | `crates/xsd/src/temporal.rs` |
 | `b"purrdf-yaml-profile-v1"` | `PROFILE_DOMAIN` | `crates/yaml/src/profile.rs` |
 | `b"purrdf-yaml-stream-v1"` | `STREAM_DOMAIN` | `crates/yaml/src/profile.rs` |
@@ -772,11 +764,8 @@ source on every run.
 | `b"purrdf:order-catalog:v1"` | `(inline)` | `crates/retrieval/src/ordering.rs` |
 | `b"purrdf:plan:v1"` | `PLAN_ID_DOMAIN` | `crates/retrieval/src/id.rs` |
 | `b"references-once-emoji-protect-caseless-scoped-accents-v3"` | `ORDERED_LAW` | `crates/text/src/profile.rs` |
-| `b"section"` | `SECTION_KIND` | `crates/markdown/src/identity.rs` |
 | `b"stem-then-whole-egc-prefix-first-oversized-intact-v1"` | `BOUNDING_LAW` | `crates/text/src/profile.rs` |
-| `b"structure"` | `STRUCTURE_KIND` | `crates/markdown/src/identity.rs` |
 | `b"toolcall"` | `TOOLCALL_KIND` | `crates/gts/src/examples/agent_memory.rs` |
-| `b"unit"` | `UNIT_KIND` | `crates/markdown/src/identity.rs` |
 
 <!-- hash-domain-registry:end -->
 

@@ -12,10 +12,11 @@ use purrdf_gts::v2::{
     ValueName,
     snapshot::{HttpObject, HttpRead, HttpReply},
 };
-use purrdf_hash::{error::ErrorValue, sha2::Sha256};
+use purrdf_hash::sha2::Sha256;
 use purrdf_shapes::shapes::Shapes;
 use std::collections::TryReserveError;
 use std::io;
+use thin_rust_error::ErrorValue;
 
 /// Caller-selected application predicates in the release default graph.
 #[derive(Debug)]
@@ -120,8 +121,8 @@ pub struct Unopened {
     /// Separate refusal to inspect a recovery opener.
     pub recovery: Option<v2::FileFinding>,
 }
-impl purrdf_hash::error::StructuredError for Unopened {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Unopened {
+    thin_rust_error::error_visit! {
         @record self {finding,preceding,recovery}=>"site-unopened"{
             "finding"=>Record(&self.finding),
             "preceding"=>Value(self.preceding.as_ref().map_or(ErrorValue::Absent,|v|ErrorValue::Record(v))),
@@ -152,8 +153,8 @@ pub enum PinField {
     /// SHA-256 of a snapshot source.
     Source,
 }
-impl purrdf_hash::error::StructuredError for PinField {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PinField {
+    thin_rust_error::error_visit! {
         Publisher=>"publisher"{},Archive=>"archive"{},Commit=>"commit"{},Dataset=>"dataset"{},
         Asset=>"asset"{},Binding=>"binding"{},Rete=>"rete"{},Dump=>"dump"{},Source=>"source"{},
     }
@@ -288,7 +289,7 @@ impl From<v2::ReadError> for Refusal {
         purrdf_lex::allocation::try_boxed(error).map_or_else(Self::Capacity, Self::Read)
     }
 }
-purrdf_lex::variant_from!(Refusal {
+thin_rust_error::variant_from!(Refusal {
     Publication(v2::snapshot::SnapshotError), Rete(purrdf_rdf::rete_export::ReteExportError),
     Order(v2::SegmentWriteError), Evidence(io::Error), Capacity(TryReserveError),
     Record(purrdf_lex::allocation::StorageError),
@@ -372,8 +373,8 @@ impl std::error::Error for Refusal {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Refusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Refusal {
+    thin_rust_error::error_visit! {
         Publication(e) => "site-publication" { "cause" => Cause(e) },
         Rete(e) => "site-rete" { "cause" => Cause(e) },
         Read(e) => "site-read" { "cause" => Cause(e.as_ref()) },

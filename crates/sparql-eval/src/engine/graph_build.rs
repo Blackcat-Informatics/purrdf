@@ -67,8 +67,8 @@ impl std::fmt::Display for GraphBuildError {
 
 impl std::error::Error for GraphBuildError {}
 
-impl purrdf_hash::error::StructuredError for GraphBuildError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GraphBuildError {
+    thin_rust_error::error_visit! {
         Query(diagnostic) => "sparql-graph-build-query" { "cause" => Cause(diagnostic) },
         Evaluation(error) => "sparql-graph-build-evaluation" { "cause" => Cause(error) },
         BudgetExhausted { tripped, evidence } => "sparql-graph-build-budget-exhausted" {
@@ -77,7 +77,7 @@ impl purrdf_hash::error::StructuredError for GraphBuildError {
     }
 }
 
-purrdf_lex::variant_from!(GraphBuildError {
+thin_rust_error::variant_from!(GraphBuildError {
     Query(RdfDiagnostic),
 });
 

@@ -9,7 +9,7 @@ use super::{
 };
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 const DISTANCE: &str = r#"{"version":1,"operation":"distance","a":{"longitude":"0","latitude":"0"},"b":{"longitude":"1","latitude":"0"}}"#;
 
@@ -81,7 +81,7 @@ fn typed_source_collection_capacity_refuses_before_any_call_allocation() {
         },
     ];
     for request in requests {
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = session.call(&request);
         let allocations = window.close();
         assert!(matches!(
@@ -120,7 +120,7 @@ fn typed_geometry_term_spare_capacity_refuses_before_carrier_allocation() {
             direction: None,
         }],
     };
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = session.call(&request);
     let allocations = window.close();
     assert!(
@@ -150,7 +150,7 @@ fn typed_dispatch_identifier_spare_capacity_is_retained_before_lookup() {
     let request = GeoRequest::Operation {
         name: Crs::new(name).unwrap(),
     };
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = session.call(&request);
     let allocations = window.close();
     assert!(matches!(
@@ -181,7 +181,7 @@ fn typed_invalid_datatype_text_is_admitted_before_error_encoding() {
         function: GeofFunction::Dimension,
         arguments: vec![TermValue::typed_literal("POINT(0 0)", "x".repeat(131_072))],
     };
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = session.call(&request);
     let allocations = window.close();
     assert!(matches!(
@@ -233,7 +233,7 @@ fn typed_unknown_identifiers_refuse_before_lookup_error_copies() {
         },
     ];
     for request in requests {
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = session.call(&request);
         let allocations = window.close();
         assert!(matches!(
@@ -279,7 +279,7 @@ fn transform_batch_admits_original_input_and_output_slots_before_allocating() {
         },
     ] {
         let session = GeoSession::new(similarity_profile().with_limits(limits).unwrap());
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = session.call(&request);
         let allocations = window.close();
         assert!(matches!(
@@ -319,7 +319,7 @@ fn identity_record_members_are_all_in_the_response_admission_schema() {
             })
             .unwrap(),
     );
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = session.call(&GeoRequest::Profile);
     let allocations = window.close();
     assert!(matches!(
@@ -470,7 +470,7 @@ fn explicit_prepared_empty_container_capacity_refuses_before_output_allocation()
             ..ExecutionLimits::GEOMETRY
         })
         .unwrap();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = input.prepare(&profile);
     let allocations = window.close();
     assert!(matches!(
@@ -1304,7 +1304,7 @@ fn decimal_admission_respects_payload_roles_before_strict_decoding() {
     let copy = decode.clone();
     drop(malformed);
     let events = Vec::with_capacity(8);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let native = purrdf_testkit::error_capture::Capture::read_with_buffer(
         copy.native_cause().unwrap(),
         events,
@@ -1960,7 +1960,7 @@ fn immutable_identity_has_distinct_checked_configuration_admission() {
         )
         .unwrap();
     let retained_refusal = GeoSession::new(profile.clone());
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let copied_refusal = retained_refusal.clone();
     let cached_identity = copied_refusal.identity();
     let stats = window.close();
@@ -2036,7 +2036,7 @@ fn profile_exports_share_complete_configuration_admission_and_preserve_bytes() {
         },
     ] {
         let policy = ExecutionPolicy::new(limits).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = super::profile_to_string_with_policy(&profile, policy);
         let stats = window.close();
         assert!(matches!(
@@ -2076,7 +2076,7 @@ fn immutable_profile_snapshots_keep_large_source_ownership_without_copying() {
         )
         .unwrap();
     let session = GeoSession::try_new(profile, generous).unwrap();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let first = session.profile_snapshot();
     let second = session.profile_snapshot();
     let allocations = window.close();
@@ -2121,7 +2121,7 @@ fn borrowed_session_configuration_keeps_copy_and_compile_in_one_budget() {
         },
     ] {
         let policy = ExecutionPolicy::new(limits).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let refused = GeoSession::try_from_profile(&profile, policy);
         let stats = window.close();
         assert!(matches!(

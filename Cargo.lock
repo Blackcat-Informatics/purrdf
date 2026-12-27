@@ -10,9 +10,9 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "capnp"
-version = "0.28.6"
+version = "0.28.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cbf2df5db1760ea8ca173720f3363ae7cf64294f9216faf6f6b0b8aee5f0cefb"
+checksum = "6327aed1a7a5629d43e6851aa54dd8e6753180d78b04e577520eaff375530f3e"
 dependencies = [
  "embedded-io",
 ]
@@ -48,19 +48,18 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "helper-census"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "proc-macro2",
  "purrdf-glob",
  "purrdf-hash",
  "purrdf-jsonschema",
  "purrdf-lex",
- "purrdf-model",
  "purrdf-regex",
  "purrdf-testkit",
- "purrdf-toml",
  "purrdf-xsd",
  "syn",
+ "thin-rust-error",
 ]
 
 [[package]]
@@ -98,9 +97,8 @@ dependencies = [
 
 [[package]]
 name = "purrdf"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-columnar",
  "purrdf-core",
  "purrdf-datalog",
@@ -112,12 +110,8 @@ dependencies = [
  "purrdf-hash",
  "purrdf-hnsw",
  "purrdf-iri",
- "purrdf-json",
+ "purrdf-layout",
  "purrdf-lex",
- "purrdf-markdown",
- "purrdf-mime",
- "purrdf-model",
- "purrdf-org",
  "purrdf-par",
  "purrdf-rdf",
  "purrdf-regex",
@@ -131,36 +125,26 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-text",
- "purrdf-toml",
  "purrdf-validate",
  "purrdf-xsd",
  "purrdf-yaml",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-aes"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-ed25519",
  "purrdf-hash",
  "purrdf-testkit",
-]
-
-[[package]]
-name = "purrdf-alloc-probe"
-version = "5.1.3"
-
-[[package]]
-name = "purrdf-args"
-version = "5.1.3"
-dependencies = [
- "purrdf-hash",
- "purrdf-testkit",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-bench"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf",
  "purrdf-core",
@@ -168,18 +152,18 @@ dependencies = [
  "purrdf-hnsw",
  "purrdf-iri",
  "purrdf-lex",
- "purrdf-model",
  "purrdf-par",
  "purrdf-rdf",
  "purrdf-sparql-eval",
  "purrdf-sparql-results",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-capi"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf",
  "purrdf-core",
@@ -189,44 +173,44 @@ dependencies = [
  "purrdf-sparql-results",
  "purrdf-testkit",
  "purrdf-validate",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-capnp"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "capnp",
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-events",
  "purrdf-hash",
  "purrdf-lex",
  "purrdf-sparql-eval",
  "purrdf-testkit",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-cdt"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-events",
- "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-cli"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "libc",
  "purrdf",
- "purrdf-alloc-probe",
- "purrdf-args",
  "purrdf-core",
  "purrdf-deflate",
  "purrdf-entail",
@@ -242,13 +226,15 @@ dependencies = [
  "purrdf-testkit",
  "purrdf-validate",
  "purrdf-zstd",
+ "thin-rust-alloc-probe",
+ "thin-rust-args",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-columnar"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-deflate",
  "purrdf-hash",
@@ -256,28 +242,29 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-zstd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-conformance-kit"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-cdt",
  "purrdf-core",
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
- "purrdf-model",
  "purrdf-rdf",
  "purrdf-sparql-results",
  "purrdf-testkit",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-core"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-cdt",
  "purrdf-deflate",
  "purrdf-events",
@@ -288,43 +275,47 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-datalog"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-hash",
  "purrdf-lex",
  "purrdf-par",
  "purrdf-testkit",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-deflate"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-hash",
  "purrdf-testkit",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-ed25519"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
  "purrdf-testkit",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-entail"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-datalog",
  "purrdf-hash",
@@ -333,32 +324,34 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-envelope-probe"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-rdf",
  "purrdf-shapes",
  "purrdf-sparql-eval",
+ "thin-rust-alloc-probe",
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "purrdf-events"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-hash",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-geo"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-core",
  "purrdf-geo-kernel",
@@ -373,9 +366,8 @@ dependencies = [
 
 [[package]]
 name = "purrdf-geo-kernel"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-hash",
  "purrdf-iri",
@@ -383,52 +375,57 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-glob"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
  "purrdf-testkit",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-gts"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "getrandom",
  "purrdf-aes",
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-deflate",
  "purrdf-ed25519",
  "purrdf-events",
  "purrdf-hash",
  "purrdf-iri",
+ "purrdf-layout",
  "purrdf-lex",
- "purrdf-model",
  "purrdf-par",
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
  "purrdf-zstd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-hash"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-hash-conformance"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
  "purrdf-testkit",
@@ -437,9 +434,8 @@ dependencies = [
 
 [[package]]
 name = "purrdf-hnsw"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-hash",
  "purrdf-lex",
@@ -447,37 +443,25 @@ dependencies = [
  "purrdf-sparql-eval",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-iri"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-hash",
  "purrdf-lex",
  "purrdf-testkit",
-]
-
-[[package]]
-name = "purrdf-json"
-version = "5.1.3"
-dependencies = [
- "purrdf-alloc-probe",
- "purrdf-core",
- "purrdf-hash",
- "purrdf-lex",
- "purrdf-model",
- "purrdf-rdf",
- "purrdf-sparql-eval",
- "purrdf-testkit",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-jsonschema"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
@@ -485,91 +469,49 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "purrdf-layout"
+version = "6.0.0"
+dependencies = [
+ "purrdf-hash",
+ "purrdf-lex",
+ "purrdf-testkit",
+ "purrdf-xsd",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-lex"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-hash",
  "purrdf-stack",
  "purrdf-testkit",
-]
-
-[[package]]
-name = "purrdf-markdown"
-version = "5.1.3"
-dependencies = [
- "purrdf-alloc-probe",
- "purrdf-core",
- "purrdf-hash",
- "purrdf-lex",
- "purrdf-rdf",
- "purrdf-testkit",
-]
-
-[[package]]
-name = "purrdf-mime"
-version = "5.1.3"
-dependencies = [
- "purrdf-alloc-probe",
- "purrdf-core",
- "purrdf-hash",
- "purrdf-lex",
- "purrdf-rdf",
- "purrdf-sparql-algebra",
- "purrdf-sparql-eval",
- "purrdf-testkit",
- "purrdf-xsd",
-]
-
-[[package]]
-name = "purrdf-model"
-version = "5.1.3"
-dependencies = [
- "purrdf-alloc-probe",
- "purrdf-hash",
- "purrdf-lex",
- "purrdf-model-derive",
- "purrdf-testkit",
- "purrdf-xsd",
-]
-
-[[package]]
-name = "purrdf-model-derive"
-version = "5.1.3"
-dependencies = [
- "purrdf-hash",
-]
-
-[[package]]
-name = "purrdf-org"
-version = "5.1.3"
-dependencies = [
- "purrdf-core",
- "purrdf-hash",
- "purrdf-lex",
- "purrdf-regex",
- "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-par"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-hash",
  "purrdf-testkit",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-python"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf",
  "purrdf-columnar",
  "purrdf-core",
  "purrdf-gts",
+ "purrdf-layout",
  "purrdf-lex",
  "purrdf-shapes",
  "purrdf-shex",
@@ -578,15 +520,15 @@ dependencies = [
  "purrdf-validate",
  "purrdf-xsd",
  "pyo3",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-rdf"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "helper-census",
  "proc-macro2",
- "purrdf-alloc-probe",
  "purrdf-cdt",
  "purrdf-core",
  "purrdf-ed25519",
@@ -596,7 +538,6 @@ dependencies = [
  "purrdf-iri",
  "purrdf-jsonschema",
  "purrdf-lex",
- "purrdf-model",
  "purrdf-par",
  "purrdf-regex",
  "purrdf-sparql-algebra",
@@ -606,36 +547,39 @@ dependencies = [
  "purrdf-testkit",
  "purrdf-xsd",
  "syn",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-regex"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-retrieval"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
- "purrdf-model",
  "purrdf-sparql-algebra",
  "purrdf-sparql-eval",
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-text",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-shacl-conformance"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-core",
  "purrdf-iri",
@@ -647,11 +591,10 @@ dependencies = [
 
 [[package]]
 name = "purrdf-shapes"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "helper-census",
  "proc-macro2",
- "purrdf-alloc-probe",
  "purrdf-conformance-kit",
  "purrdf-core",
  "purrdf-datalog",
@@ -672,26 +615,28 @@ dependencies = [
  "purrdf-testkit",
  "purrdf-xsd",
  "syn",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-shex"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
- "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
  "purrdf-rdf",
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-slice"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-core",
  "purrdf-gts",
@@ -703,13 +648,13 @@ dependencies = [
  "purrdf-regex",
  "purrdf-sparql-algebra",
  "purrdf-testkit",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-sparql-algebra"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-cdt",
  "purrdf-hash",
  "purrdf-iri",
@@ -718,14 +663,15 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-sparql-conformance"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf",
- "purrdf-alloc-probe",
  "purrdf-cdt",
  "purrdf-conformance-kit",
  "purrdf-core",
@@ -742,14 +688,15 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-validate",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-sparql-eval"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "getrandom",
- "purrdf-alloc-probe",
  "purrdf-cdt",
  "purrdf-core",
  "purrdf-geo-kernel",
@@ -762,45 +709,48 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-sparql-results"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
  "purrdf-stack",
  "purrdf-testkit",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-stack"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "libc",
- "purrdf-hash",
  "purrdf-testkit",
+ "thin-rust-error",
  "windows-sys",
 ]
 
 [[package]]
 name = "purrdf-testkit"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
  "purrdf-regex",
+ "thin-rust-error",
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "purrdf-text"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-hash",
  "purrdf-lex",
@@ -810,27 +760,14 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
-]
-
-[[package]]
-name = "purrdf-toml"
-version = "5.1.3"
-dependencies = [
- "purrdf-core",
- "purrdf-hash",
- "purrdf-lex",
- "purrdf-model",
- "purrdf-rdf",
- "purrdf-sparql-eval",
- "purrdf-testkit",
- "purrdf-xsd",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-validate"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-core",
  "purrdf-datalog",
  "purrdf-entail",
@@ -839,7 +776,6 @@ dependencies = [
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
- "purrdf-model",
  "purrdf-rdf",
  "purrdf-shapes",
  "purrdf-sparql-algebra",
@@ -849,16 +785,19 @@ dependencies = [
  "purrdf-testkit",
  "purrdf-xsd",
  "purrdf-yaml",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-wasm"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf",
  "purrdf-core",
  "purrdf-events",
  "purrdf-hash",
+ "purrdf-layout",
  "purrdf-lex",
  "purrdf-shapes",
  "purrdf-sparql-algebra",
@@ -867,37 +806,39 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-validate",
+ "thin-rust-error",
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "purrdf-xsd"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
- "purrdf-alloc-probe",
  "purrdf-hash",
  "purrdf-lex",
  "purrdf-testkit",
+ "thin-rust-alloc-probe",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-yaml"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
  "purrdf-lex",
- "purrdf-model",
  "purrdf-rdf",
  "purrdf-testkit",
+ "thin-rust-error",
 ]
 
 [[package]]
 name = "purrdf-zstd"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
- "purrdf-lex",
+ "thin-rust-error",
 ]
 
 [[package]]
@@ -996,6 +937,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
+name = "thin-rust-alloc-probe"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86d2d6a707e02169284e4df712ce6057b0084454613b61f8707dd89af2954dfe"
+
+[[package]]
+name = "thin-rust-args"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00390f02c2876253581d2320646bc397f1315f441194ed2385131c80b905dcc1"
+dependencies = [
+ "thin-rust-error",
+]
+
+[[package]]
+name = "thin-rust-error"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7799c10efcbe003c7270d5bafcec00140090c136519ce1c25c8d79551200ff11"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1003,9 +965,9 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "wasm-bindgen"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
+checksum = "18e5f814917065b8ddd19846d13f505774b4a5467eecb0bbe8d4b09212855868"
 dependencies = [
  "cfg-if",
  "rustversion",
@@ -1015,9 +977,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
+checksum = "d872aa2e0562d356030319721e531a8ed7d9a5993665fdbec34164f39b91b1a8"
 dependencies = [
  "quote",
  "wasm-bindgen-macro-support",
@@ -1025,9 +987,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro-support"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
+checksum = "7ee02243e690d838d8614750216a99a50c90d06273916bfe0fc863c708b95fe1"
 dependencies = [
  "bumpalo",
  "proc-macro2",
@@ -1038,9 +1000,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-shared"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
+checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
 dependencies = [
  "unicode-ident",
 ]
@@ -1056,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-link"
-version = "5.1.3"
+version = "6.0.0"
 dependencies = [
  "purrdf-hash",
  "wasm-encoder",

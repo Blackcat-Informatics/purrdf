@@ -67,7 +67,7 @@ pub(super) enum Working {
     Later(usize),
 }
 
-purrdf_lex::variant_from!(Working { Malformed(WireError) });
+thin_rust_error::variant_from!(Working { Malformed(WireError) });
 
 /// Judge the content record of a `state_page` against the decoded length
 /// of its frame (P12-4).

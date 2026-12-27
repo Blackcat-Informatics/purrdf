@@ -16,8 +16,8 @@ pub enum EvidenceColumnError {
     RowOutOfBounds,
 }
 
-impl purrdf_hash::error::StructuredError for EvidenceColumnError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EvidenceColumnError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "evidence-column-storage" { "cause" => Cause(cause) },
         RowOutOfBounds => "evidence-column-row-out-of-bounds" {},
     }
@@ -34,7 +34,7 @@ impl core::fmt::Display for EvidenceColumnError {
 
 impl std::error::Error for EvidenceColumnError {}
 
-purrdf_lex::variant_from!(EvidenceColumnError { Storage(StorageError) });
+thin_rust_error::variant_from!(EvidenceColumnError { Storage(StorageError) });
 
 /// One id per row, with allocation-free uniform default representation.
 ///

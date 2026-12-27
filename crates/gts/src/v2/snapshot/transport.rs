@@ -43,8 +43,8 @@ pub struct SnapshotLocation {
     pub decoded: u64,
 }
 
-impl purrdf_hash::error::StructuredError for SnapshotLocation {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SnapshotLocation {
+    thin_rust_error::error_visit! {
         @record self { digest, start, encoded, decoded } => "gts-snapshot-location" {
             "digest" => Bytes(&self.digest),
             "start" => Unsigned(u128::from(self.start)),
@@ -318,8 +318,8 @@ purrdf_lex::error_source!(SnapshotError => {
     Self::Allocation(e) => e,
 });
 
-impl purrdf_hash::error::StructuredError for SnapshotError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SnapshotError {
+    thin_rust_error::error_visit! {
         Storage(e) => "gts-snapshot-storage" { "cause" => Cause(e) },
         NotPublished => "gts-snapshot-not-published" {},
         UnsupportedLayout(revision) => "gts-snapshot-unsupported-layout" { "revision" => Unsigned(u128::from(*revision)) },
@@ -327,7 +327,7 @@ impl purrdf_hash::error::StructuredError for SnapshotError {
         Catalog(problem) => "gts-snapshot-catalog" { "problem" => Record(problem) },
         DescriptorUnsupported { finding, missing } => "gts-descriptor-unsupported" {
             "finding" => Code(finding.code()),
-            "missing" => List(missing.iter().map(|m| purrdf_hash::error::ErrorValue::Record(m)))
+            "missing" => List(missing.iter().map(|m| thin_rust_error::ErrorValue::Record(m)))
         },
         DescriptorWithheld(block) => "gts-descriptor-withheld" { "block" => Record(block) },
         DescriptorCapacity(block) => "gts-descriptor-capacity" { "block" => Record(block) },
@@ -366,7 +366,7 @@ impl purrdf_hash::error::StructuredError for SnapshotError {
         Damaged(cause) => "gts-snapshot-damage" { "cause" => Cause(cause) },
     }
 }
-purrdf_lex::variant_from!(SnapshotError { Write(crate::v2::SegmentWriteError), Io(io::Error), Wire(WireError), Framing(StructuralError), Resource(PayloadResourceError), Allocation(TryReserveError) });
+thin_rust_error::variant_from!(SnapshotError { Write(crate::v2::SegmentWriteError), Io(io::Error), Wire(WireError), Framing(StructuralError), Resource(PayloadResourceError), Allocation(TryReserveError) });
 
 /// An exact encoded native frame and its verified decoded payload.
 ///
@@ -442,17 +442,17 @@ pub struct SnapshotRead {
     pub verified: bool,
 }
 
-impl purrdf_hash::error::StructuredError for SnapshotRead {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SnapshotRead {
+    thin_rust_error::error_visit! {
         @record self {consultation, publication, start, length, objects, requests, served, expected, verified} => "gts-snapshot-read" {
             "consultation" => Unsigned(self.consultation as u128),
             "publication" => Bytes(&self.publication),
             "start" => Unsigned(u128::from(self.start)),
             "length" => ByteCount(u128::from(self.length)),
-            "objects" => List(self.objects.iter().map(|r|purrdf_hash::error::ErrorValue::Record(r))),
+            "objects" => List(self.objects.iter().map(|r|thin_rust_error::ErrorValue::Record(r))),
             "requests" => Unsigned(u128::from(self.requests)),
             "served" => Boolean(self.served),
-            "expected" => Value(self.expected.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |pin| purrdf_hash::error::ErrorValue::Record(pin))),
+            "expected" => Value(self.expected.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |pin| thin_rust_error::ErrorValue::Record(pin))),
             "verified" => Boolean(self.verified)
         }
     }

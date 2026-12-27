@@ -3,14 +3,14 @@
 
 //! Native transform and identifier failures through one generic consumer.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::codec::{
     Codec, EncodeOptions, decode_chain, decode_chain_bounded, encode_chain,
     encode_chain_with_options,
 };
 use purrdf_gts::ulid::{DeterministicUlidGenerator, Ulid, UlidError};
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -61,7 +61,7 @@ fn tar_and_files_public_io_retain_unformattable_original_causes() {
     }];
     let failure = || HeaderFault {
         prefix: std::io::Cursor::new(vec![0; 4]),
-        error: Some(purrdf_hash::error::io_error(
+        error: Some(thin_rust_error::io_error(
             std::io::ErrorKind::Other,
             CallerRefusal { limit: u128::MAX },
         )),
@@ -84,7 +84,7 @@ fn tar_and_files_public_io_retain_unformattable_original_causes() {
     assert!(
         std::error::Error::source(&error)
             .unwrap()
-            .is::<purrdf_hash::error::IoFailure>()
+            .is::<thin_rust_error::IoFailure>()
     );
 
     let packed = files::pack_entries_v2(&entries).unwrap();
@@ -254,7 +254,7 @@ fn transport_retains_native_source_errors_before_foreign_formatting() {
     use purrdf_testkit::error_capture::CallerRefusal;
     let source = HeaderFault {
         prefix: std::io::Cursor::new(vec![0x28, 0xb5, 0x2f, 0xfd]),
-        error: Some(purrdf_hash::error::io_error(
+        error: Some(thin_rust_error::io_error(
             std::io::ErrorKind::Other,
             CallerRefusal { limit: u128::MAX },
         )),
@@ -589,7 +589,7 @@ fn dictionary_io_retains_original_owners_without_rendering() {
     };
     for bridged in [false, true] {
         let cause = if bridged {
-            purrdf_hash::error::io_error(
+            thin_rust_error::io_error(
                 std::io::ErrorKind::Other,
                 CallerRefusal { limit: u128::MAX },
             )
@@ -650,7 +650,7 @@ fn dictionary_io_retains_original_owners_without_rendering() {
     )
     .unwrap();
     purrdf_zstd::decoding::Dictionary::decode_dict(&accepted).unwrap();
-    let cause = purrdf_hash::error::io_error(
+    let cause = thin_rust_error::io_error(
         std::io::ErrorKind::BrokenPipe,
         CallerRefusal { limit: u128::MAX },
     );
@@ -827,7 +827,7 @@ fn reader_preserves_terminal_io_and_sequence_causes() {
     ] {
         let source = HeaderFault {
             prefix: std::io::Cursor::new(prefix),
-            error: Some(purrdf_hash::error::io_error(
+            error: Some(thin_rust_error::io_error(
                 kind,
                 CallerRefusal { limit: u128::MAX },
             )),
@@ -2407,7 +2407,7 @@ fn memory_example_keeps_confidence_bits_and_original_io_cause() {
             "confidence must be finite and in the range [0, 1]"
         );
     }
-    let original = purrdf_hash::error::io_error(
+    let original = thin_rust_error::io_error(
         std::io::ErrorKind::Other,
         CallerRefusal { limit: u128::MAX },
     );
@@ -2985,7 +2985,7 @@ fn policy_findings_keep_native_counts_identifiers_and_vocabulary() {
     );
     assert!(matches!(
         fields.child("reason").field("vocabulary"),
-        ErrorValue::Iri(FILES_NS)
+        ErrorValue::Identifier(FILES_NS)
     ));
     graph.segment_profiles = vec!["files".into()];
     assert_eq!(evaluate_profile_policy(&graph, None, None), []);

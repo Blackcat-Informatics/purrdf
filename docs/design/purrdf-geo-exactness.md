@@ -226,7 +226,7 @@ or guess a transformation.
 
 ### Inspecting the original refusal
 
-`GeoError` implements `purrdf_hash::error::StructuredError`. Its visitor emits
+`GeoError` implements `thin_rust_error::StructuredError`. Its visitor emits
 stable variant codes and typed fields, including nested exact numeric values,
 reference declarations, parser positions and original native causes. Consumers
 can record these fields without formatting `Display` or `Debug`, parsing a

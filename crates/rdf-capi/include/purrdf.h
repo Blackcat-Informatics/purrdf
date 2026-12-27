@@ -8,9 +8,9 @@
 #pragma once
 
 /* ABI contract: keep it in step with crates/rdf-capi/src; `make capi-check` verifies it. */
-#define PURRDF_MAJOR 5
-#define PURRDF_MINOR 1
-#define PURRDF_PATCH 3
+#define PURRDF_MAJOR 6
+#define PURRDF_MINOR 0
+#define PURRDF_PATCH 0
 
 
 #include <stdarg.h>

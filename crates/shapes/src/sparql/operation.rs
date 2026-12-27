@@ -4,8 +4,8 @@
 //! Original native failures of standalone SHACL SPARQL operations.
 
 use purrdf_core::RdfDiagnostic;
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_sparql_eval::EvalError;
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 use crate::error::{FailureClass, ShapesError};
 use crate::shapes::ExpressionField;
@@ -62,20 +62,20 @@ pub(crate) enum QuerySite {
 }
 
 impl StructuredError for QuerySite {
-    purrdf_hash::error_visit! {
-        Function { node } => "shacl-query-function" { "node" => Term(node), "rule" => Code("SPARQLFunction-query") },
-        Validator { component, node, attachment } => "shacl-query-validator" { "component" => Term(component), "node" => Term(node), "attachment" => Iri(attachment) },
-        Constraint { shape, node } => "shacl-query-constraint" { "shape" => Term(shape), "node" => Term(node) },
-        Target { shape, node } => "shacl-query-target" { "shape" => Term(shape), "node" => Term(node) },
-        AskTarget { shape, node } => "shacl-query-target-ask" { "shape" => Term(shape), "node" => Term(node) },
-        TargetType { node } => "shacl-query-target-declaration" { "node" => Term(node) },
-        Instance { shape, node, target_type } => "shacl-query-target-instance" { "shape" => Term(shape), "node" => Term(node), "target_type" => Term(target_type) },
-        Rule { node, has_focus } => "shacl-query-rule" { "node" => Term(node), "has_focus" => Boolean(*has_focus) },
+    thin_rust_error::error_visit! {
+        Function { node } => "shacl-query-function" { "node" => Record(node), "rule" => Code("SPARQLFunction-query") },
+        Validator { component, node, attachment } => "shacl-query-validator" { "component" => Record(component), "node" => Record(node), "attachment" => Identifier(attachment) },
+        Constraint { shape, node } => "shacl-query-constraint" { "shape" => Record(shape), "node" => Record(node) },
+        Target { shape, node } => "shacl-query-target" { "shape" => Record(shape), "node" => Record(node) },
+        AskTarget { shape, node } => "shacl-query-target-ask" { "shape" => Record(shape), "node" => Record(node) },
+        TargetType { node } => "shacl-query-target-declaration" { "node" => Record(node) },
+        Instance { shape, node, target_type } => "shacl-query-target-instance" { "shape" => Record(shape), "node" => Record(node), "target_type" => Record(target_type) },
+        Rule { node, has_focus } => "shacl-query-rule" { "node" => Record(node), "has_focus" => Boolean(*has_focus) },
         Expression { node, key, owner } => "shacl-query-expression" {
-            "node" => Term(node),
+            "node" => Record(node),
             "key" => Code(key),
             "predicate" => Value(owner.as_ref().map_or(ErrorValue::Absent, |(field, _)| ErrorValue::Code(field.key()))),
-            "owner" => Value(owner.as_ref().map_or(ErrorValue::Absent, |(_, term)| ErrorValue::Term(term))),
+            "owner" => Value(owner.as_ref().map_or(ErrorValue::Absent, |(_, term)| ErrorValue::Record(term))),
         },
     }
 }
@@ -110,7 +110,7 @@ impl SyntaxError {
 }
 
 impl StructuredError for SyntaxError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { declaration, query, cause } => "shacl-query-syntax" {
             "declaration" => Record(&self.declaration),
             "query" => Text(&self.query),

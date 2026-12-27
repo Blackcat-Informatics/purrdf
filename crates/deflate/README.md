@@ -18,8 +18,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 `purrdf-deflate` is the PurRDF toolkit's DEFLATE (RFC 1951) and gzip (RFC 1952)
 leaf: the GTS `gzip` transform, gzip tar streams and the `.gz` transport
-decoder all run through it. Its one runtime dependency is `purrdf-hash` (the
-CRC-32 of the gzip trailer), and it builds for `wasm32-unknown-unknown`.
+decoder all run through it. Its runtime dependencies are `purrdf-hash` (the
+CRC-32 of the gzip trailer) and `thin-rust-error` (error inspection), and it builds for `wasm32-unknown-unknown`.
 
 ## Usage
 

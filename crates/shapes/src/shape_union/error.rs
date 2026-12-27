@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, IoFailure, StructuredError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, IoFailure, StructuredError};
 
 use crate::error::{FailureClass, ShapesError};
 

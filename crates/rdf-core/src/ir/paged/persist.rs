@@ -62,8 +62,8 @@ impl std::error::Error for PartsCodecError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PartsCodecError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PartsCodecError {
+    thin_rust_error::error_visit! {
         Truncated => "paged-parts-truncated" {},
         Malformed(reason) => "paged-parts-malformed" { "reason" => Text(reason) },
         Storage(cause) => "paged-parts-storage" { "cause" => Cause(cause) },

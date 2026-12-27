@@ -5,7 +5,6 @@
 //! Run the same example on each revision being compared. Verify complete
 //! output against the resident exact query before using the resource receipt.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{RdfDatasetBuilder, RdfLiteral, TermValue};
 use purrdf_geo_kernel::{
     Crs, ExecutionLimits, ExecutionPolicy, GeoError, GeoVocabBuilder, MetricContext,
@@ -14,6 +13,7 @@ use purrdf_geo_kernel::{
     index::{GeoIndex, GeoIndexConfig, GraphSelector},
 };
 use std::error::Error;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

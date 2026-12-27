@@ -15,6 +15,8 @@
 /// `detail(&self) -> &str` accessor.
 /// Borrowed structured inspection exposes the original text payload; this does
 /// not turn a rendered native cause into structured fields at its producer.
+/// The expansion names `::thin_rust_error`, so the declaring crate depends on
+/// `thin-rust-error`.
 ///
 /// ```rust
 /// purrdf_lex::message_error! {
@@ -64,14 +66,14 @@ macro_rules! message_error {
 
         impl ::core::error::Error for $name {}
 
-        impl $crate::error::StructuredError for $name {
+        impl ::thin_rust_error::StructuredError for $name {
             fn visit<'error>(
                 &'error self,
-                visitor: &mut dyn $crate::error::ErrorVisitor<'error>,
+                visitor: &mut dyn ::thin_rust_error::ErrorVisitor<'error>,
             ) {
                 let Self { detail } = self;
                 visitor.variant(concat!("message-", stringify!($name)));
-                visitor.value(Some("detail"), $crate::error::ErrorValue::Message(detail));
+                visitor.value(Some("detail"), ::thin_rust_error::ErrorValue::Message(detail));
             }
         }
     };

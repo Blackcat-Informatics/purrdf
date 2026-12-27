@@ -70,11 +70,11 @@ impl SetupFailure {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SetupFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SetupFailure {
+    thin_rust_error::error_visit! {
         Embedding { context, cause } => "hnsw-setup-embedding" { "context" => Text(context), "cause" => Cause(cause) },
         Native { context, cause } => "hnsw-setup-native" {
-            "context" => Value(context.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)), "cause" => Cause(cause)
+            "context" => Value(context.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)), "cause" => Cause(cause)
         },
         MissingSpace(id) => "hnsw-setup-missing-space" { "vector_space" => Record(id) },
         MissingSet(id) => "hnsw-setup-missing-set" { "target_set" => Record(id) },

@@ -30,12 +30,12 @@ use purrdf_hash::fixed::hash_one as hash_of;
 use std::fmt::Write as _;
 use std::sync::Mutex;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_sparql_algebra::{
     ArithmeticOperator, Chain, Child, Expression, Function, GraphPattern, GroundTerm, GroundTriple,
     Literal, NamedNodePattern, NonEmpty, PropertyPathExpression, TermPattern, TriplePattern,
     pattern_to_select_query,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

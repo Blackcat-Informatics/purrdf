@@ -1944,8 +1944,8 @@ enum Barrier {
     Apply,
 }
 
-impl purrdf_hash::error::StructuredError for CallReadIssue {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CallReadIssue {
+    thin_rust_error::error_visit! {
         Form(form) => "call-read-form" {"form"=>Code(form)},
         Dropped {column,operator} => "call-read-dropped" {"column"=>Text(column),"operator"=>Code(operator.operator),"detail"=>Text(operator.detail)},
         Unbound(column) => "call-read-unbound" {"column"=>Text(column)},
@@ -1955,8 +1955,8 @@ impl purrdf_hash::error::StructuredError for CallReadIssue {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Barrier {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Barrier {
+    thin_rust_error::error_visit! {
         Dataset {default,named} => "call-read-dataset" {"default"=>Unsigned(*default as u128),"named"=>Unsigned(*named as u128)},
         NoProjection => "call-read-no-projection" {},
         Offset(start) => "call-read-offset" {"start"=>Unsigned(*start as u128)},
@@ -4668,8 +4668,8 @@ fn reaches_with_memory(
     Ok(found)
 }
 
-impl purrdf_hash::error::StructuredError for CallReadRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CallReadRefusal {
+    thin_rust_error::error_visit! {
         @record self { issue } => "call-read-refusal" { "issue"=>Record(&self.issue) }
     }
 }

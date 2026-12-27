@@ -441,8 +441,8 @@ pub struct ContractHash {
     digest: Digest32,
 }
 
-impl purrdf_hash::error::StructuredError for ContractHash {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ContractHash {
+    thin_rust_error::error_visit! {
         @record self { digest } => "datalog-contract-hash" { "digest" => Bytes(self.digest.as_bytes()) }
     }
 }

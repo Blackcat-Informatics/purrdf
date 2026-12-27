@@ -87,8 +87,8 @@ impl fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-impl purrdf_hash::error::StructuredError for FormatError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FormatError {
+    thin_rust_error::error_visit! {
         Nanoseconds { seconds, nanos } => "rfc3339-format-nanoseconds" {
             "seconds" => Signed(i128::from(*seconds)), "nanoseconds" => Unsigned(u128::from(*nanos)),
             "limit" => Unsigned(u128::from(NANOS_PER_SECOND))
@@ -122,8 +122,8 @@ pub enum LeapSecond {
     AnyDay,
 }
 
-impl purrdf_hash::error::StructuredError for LeapSecond {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LeapSecond {
+    thin_rust_error::error_visit! {
         MonthEnd => "rfc3339-leap-month-end" {},
         AnyDay => "rfc3339-leap-any-day" {},
     }
@@ -185,8 +185,8 @@ pub enum ParseErrorKind {
     },
 }
 
-impl purrdf_hash::error::StructuredError for ParseErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ParseErrorKind {
+    thin_rust_error::error_visit! {
         EndOfInput { expected } => "rfc3339-end-of-input" { "expected" => Text(expected) },
         Unexpected { expected, found } => "rfc3339-unexpected" {
             "expected" => Text(expected), "found" => Unsigned(u128::from(*found)),
@@ -200,8 +200,8 @@ impl purrdf_hash::error::StructuredError for ParseErrorKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ParseError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ParseError {
+    thin_rust_error::error_visit! {
         @record self { at, kind } => "rfc3339-parse" {
             "at" => ByteCount(self.at as u128), "kind" => Cause(&self.kind),
         }

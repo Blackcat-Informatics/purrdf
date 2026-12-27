@@ -86,8 +86,8 @@ impl KeyMembershipPhase {
     }
 }
 
-impl purrdf_hash::error::StructuredError for KeyMembershipPhase {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for KeyMembershipPhase {
+    thin_rust_error::error_visit! {
         @record self { contract, equalities, types, roles, concepts, tbox } => "owl-key-membership-phase" {
             "contract" => Bytes(&self.contract),
             "equalities" => Unsigned(self.equalities as u128),
@@ -116,13 +116,13 @@ pub struct KeyMembershipError {
     pub key_concept: Option<u32>,
 }
 
-impl purrdf_hash::error::StructuredError for KeyMembershipError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for KeyMembershipError {
+    thin_rust_error::error_visit! {
         @record self { expected_input, actual_input, expected, actual, key, requested_concept, key_concept } => "owl-key-membership-mismatch" {
             "expected_input" => Bytes(&self.expected_input), "actual_input" => Bytes(&self.actual_input),
             "expected" => Record(&self.expected), "actual" => Record(&self.actual),
             "key" => Unsigned(self.key as u128), "requested_concept" => Unsigned(u128::from(self.requested_concept)),
-            "key_concept" => Value(self.key_concept.map_or(purrdf_hash::error::ErrorValue::Absent, |concept| purrdf_hash::error::ErrorValue::Unsigned(u128::from(concept)))),
+            "key_concept" => Value(self.key_concept.map_or(thin_rust_error::ErrorValue::Absent, |concept| thin_rust_error::ErrorValue::Unsigned(u128::from(concept)))),
         }
     }
 }

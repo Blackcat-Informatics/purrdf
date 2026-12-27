@@ -10,10 +10,10 @@
 use std::hint::black_box;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::{RdfDatasetBuilder, ResourceDimension, SparqlEngine, SparqlRequest};
 use purrdf_sparql_eval::governor::GovernorState;
 use purrdf_sparql_eval::{CacheLimits, NativeSparqlEngine, QueryGovernors, QueryOptions};
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 const QUERY: &str = "SELECT ?s ?value WHERE { ?s <http://example.org/p> ?value } ORDER BY ?s";
 const REPETITIONS: usize = 100;

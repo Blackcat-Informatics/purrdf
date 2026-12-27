@@ -234,11 +234,11 @@ impl std::fmt::Display for ReconstructError {
     }
 }
 
-purrdf_hash::error_sources!(ReconstructError, Storage);
-purrdf_lex::variant_from!(ReconstructError { Storage(StorageError) });
+thin_rust_error::error_sources!(ReconstructError, Storage);
+thin_rust_error::variant_from!(ReconstructError { Storage(StorageError) });
 
-impl purrdf_hash::error::StructuredError for ReconstructError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReconstructError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "cover-storage" { "cause" => Cause(cause) },
         InvertedSpan { byte_start, byte_end } => "cover-inverted-span" { "byte_start" => ByteCount(u128::from(*byte_start)), "byte_end" => ByteCount(u128::from(*byte_end)) },
         SpanOutOfBounds { byte_start, byte_end, byte_length } => "cover-span-out-of-bounds" { "byte_start" => ByteCount(u128::from(*byte_start)), "byte_end" => ByteCount(u128::from(*byte_end)), "byte_length" => ByteCount(u128::from(*byte_length)) },

@@ -1,27 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Rust resource models from SHACL, and SHACL from a Rust resource mapping.
+//! Rust resource models from SHACL.
 //!
-//! Three contracts are held here. The emitted Rust source is byte-stable and
-//! independent of the order of the caller's decisions. Every refusal of the
-//! generator and of the shape emitter fails on the invalid input and succeeds
-//! on its nearest valid neighbour. Refusals are identified through the
+//! Four contracts are held here. The emitted Rust source is byte-stable and
+//! independent of the order of the caller's decisions. It names only the crate
+//! paths the caller supplies. It compiles against a resource module the caller
+//! writes. Every refusal of the generator fails on the invalid input and
+//! succeeds on its nearest valid neighbour. Refusals are identified through the
 //! structured error inspection, never through rendered text.
 
-use purrdf_core::{RdfDataset, RdfDatasetBuilder};
-use purrdf_hash::error::ErrorValue;
-use purrdf_rdf::resource::{Cardinality, Field, Mapping, ValueKind};
+use purrdf_core::RdfDatasetBuilder;
 use purrdf_shapes::engine::parse_shapes;
 use purrdf_shapes::json_schema::{Namespaces, SchemaCompileRequest, SchemaSurfaceMode};
 use purrdf_shapes::rust_model::{
-    ModelChoice, Representation, ResourceShapeBinding, RustModelError, compile_rust_models,
-    emit_resource_shapes,
+    ModelChoice, ModelPaths, Representation, RustModelError, compile_rust_models,
 };
-use purrdf_shapes::shapes::{Constraint, NodeKindValue, Path};
-use purrdf_shapes::term::NamedNode;
 use purrdf_testkit::error_capture::Capture;
-use purrdf_xsd::XsdDatatype;
+use thin_rust_error::ErrorValue;
 
 const BOOK: &str = "https://example.org/Book";
 const PERSON: &str = "https://example.org/Person";
@@ -29,9 +25,6 @@ const RANK: &str = "https://example.org/rank";
 const LIMIT: &str = "https://example.org/limit";
 const AUTHOR: &str = "https://example.org/author";
 const NAME: &str = "https://example.org/name";
-const BOOK_SHAPE: &str = "https://example.org/BookShape";
-const RANK_SHAPE: &str = "https://example.org/RankShape";
-const LIMIT_SHAPE: &str = "https://example.org/LimitShape";
 
 /// The stable code and reason of a refusal, read through error inspection.
 fn refusal(error: &RustModelError) -> (&'static str, Option<&str>) {
@@ -75,278 +68,7 @@ fn code_static(code: &str) -> &'static str {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Emitting SHACL from a Rust mapping
-// ---------------------------------------------------------------------------
-
-/// One-field mapping emitted with the given node shape, shape and constraints.
-fn emit_one(
-    cardinality: Cardinality,
-    value: ValueKind<'_>,
-    node_shape: &str,
-    shape: &str,
-    constraints: &[Constraint],
-) -> Result<std::sync::Arc<RdfDataset>, RustModelError> {
-    let fields = [Field {
-        name: "rank",
-        predicate: RANK,
-        cardinality,
-        value,
-    }];
-    let mapping = Mapping::new(BOOK, &fields).expect("a valid mapping");
-    emit_resource_shapes(
-        &mapping,
-        node_shape,
-        &[ResourceShapeBinding {
-            field: "rank",
-            shape,
-            constraints,
-        }],
-    )
-}
-
-fn integer() -> ValueKind<'static> {
-    Field::literal::<i128>("rank", RANK, Cardinality::Scalar, XsdDatatype::Integer).value
-}
-
-fn reference() -> ValueKind<'static> {
-    ValueKind::Reference { class: PERSON }
-}
-
-fn emit_constrained(
-    cardinality: Cardinality,
-    value: ValueKind<'_>,
-    constraints: &[Constraint],
-) -> Result<std::sync::Arc<RdfDataset>, RustModelError> {
-    emit_one(cardinality, value, BOOK_SHAPE, RANK_SHAPE, constraints)
-}
-
 const BINDING: &str = "binding";
-
-/// Shape identities, field and shape bookkeeping.
-#[test]
-fn emission_refuses_invalid_shape_identities_and_bindings() {
-    let scalar = Cardinality::Scalar;
-    assert_pair(
-        "relative node shape",
-        BINDING,
-        "shape identity must be an absolute IRI",
-        emit_one(scalar, integer(), "BookShape", RANK_SHAPE, &[]),
-        emit_one(scalar, integer(), BOOK_SHAPE, RANK_SHAPE, &[]),
-    );
-    assert_pair(
-        "relative property shape",
-        BINDING,
-        "shape identity must be an absolute IRI",
-        emit_one(scalar, integer(), BOOK_SHAPE, "RankShape", &[]),
-        emit_one(scalar, integer(), BOOK_SHAPE, RANK_SHAPE, &[]),
-    );
-    assert_pair(
-        "property shape reusing the node shape",
-        BINDING,
-        "duplicate field or shape identity",
-        emit_one(scalar, integer(), BOOK_SHAPE, BOOK_SHAPE, &[]),
-        emit_one(scalar, integer(), BOOK_SHAPE, RANK_SHAPE, &[]),
-    );
-
-    let fields = [
-        Field::literal::<i128>("rank", RANK, Cardinality::Scalar, XsdDatatype::Integer),
-        Field::literal::<i128>("limit", LIMIT, Cardinality::Scalar, XsdDatatype::Integer),
-    ];
-    let mapping = Mapping::new(BOOK, &fields).expect("a valid mapping");
-    let bind = |field, shape| ResourceShapeBinding {
-        field,
-        shape,
-        constraints: &[],
-    };
-    let emit = |bindings: &[ResourceShapeBinding<'_>]| {
-        emit_resource_shapes(&mapping, BOOK_SHAPE, bindings)
-    };
-    let complete = || emit(&[bind("rank", RANK_SHAPE), bind("limit", LIMIT_SHAPE)]);
-    assert_pair(
-        "two bindings sharing one shape",
-        BINDING,
-        "duplicate field or shape identity",
-        emit(&[bind("rank", RANK_SHAPE), bind("limit", RANK_SHAPE)]),
-        complete(),
-    );
-    assert_pair(
-        "one field bound twice",
-        BINDING,
-        "duplicate field or shape identity",
-        emit(&[bind("rank", RANK_SHAPE), bind("rank", LIMIT_SHAPE)]),
-        complete(),
-    );
-    assert_pair(
-        "a field without a binding",
-        BINDING,
-        "one shape identity per mapped field is required",
-        emit(&[bind("rank", RANK_SHAPE)]),
-        complete(),
-    );
-    assert_pair(
-        "a binding naming no mapped field",
-        BINDING,
-        "the mapped field has no shape identity",
-        emit(&[bind("rank", RANK_SHAPE), bind("other", LIMIT_SHAPE)]),
-        complete(),
-    );
-}
-
-/// Count bounds are checked against the Rust storage's own cardinality.
-#[test]
-fn emission_refuses_counts_the_storage_cannot_honor() {
-    let integer = integer;
-    let scalar =
-        |constraints: &[Constraint]| emit_constrained(Cardinality::Scalar, integer(), constraints);
-    let optional = |constraints: &[Constraint]| {
-        emit_constrained(Cardinality::Optional, integer(), constraints)
-    };
-    let set =
-        |constraints: &[Constraint]| emit_constrained(Cardinality::Set, integer(), constraints);
-
-    assert_pair(
-        "list cardinality",
-        BINDING,
-        "RDF list validity is not a direct property constraint",
-        emit_constrained(Cardinality::List, integer(), &[]),
-        emit_constrained(Cardinality::Set, integer(), &[]),
-    );
-    assert_pair(
-        "a scalar admitting no value",
-        BINDING,
-        "authored count is wider than storage",
-        scalar(&[Constraint::MinCount(0)]),
-        scalar(&[Constraint::MinCount(1)]),
-    );
-    assert_pair(
-        "an optional admitting two values",
-        BINDING,
-        "authored count is wider than storage",
-        optional(&[Constraint::MaxCount(2)]),
-        optional(&[Constraint::MaxCount(1)]),
-    );
-    assert_pair(
-        "a repeated minimum",
-        BINDING,
-        "duplicate authored count bound",
-        set(&[Constraint::MinCount(1), Constraint::MinCount(1)]),
-        set(&[Constraint::MinCount(1)]),
-    );
-    assert_pair(
-        "a repeated maximum",
-        BINDING,
-        "duplicate authored count bound",
-        set(&[Constraint::MaxCount(2), Constraint::MaxCount(2)]),
-        set(&[Constraint::MaxCount(2)]),
-    );
-    assert_pair(
-        "a minimum above the maximum",
-        BINDING,
-        "inconsistent authored count",
-        set(&[Constraint::MinCount(3), Constraint::MaxCount(2)]),
-        set(&[Constraint::MinCount(2), Constraint::MaxCount(2)]),
-    );
-}
-
-/// Class, node kind and comparison constraints stay on direct, absolute terms.
-#[test]
-fn emission_refuses_constraints_it_cannot_express_directly() {
-    let class = |classes: Vec<NamedNode>| {
-        emit_constrained(Cardinality::Set, reference(), &[Constraint::Class(classes)])
-    };
-    let one_class = || class(vec![NamedNode::new_unchecked(PERSON)]);
-    assert_pair(
-        "two classes in one constraint",
-        BINDING,
-        "expected one class per authored class constraint",
-        class(vec![
-            NamedNode::new_unchecked(PERSON),
-            NamedNode::new_unchecked(BOOK),
-        ]),
-        one_class(),
-    );
-    assert_pair(
-        "an empty class constraint",
-        BINDING,
-        "expected one class per authored class constraint",
-        class(Vec::new()),
-        one_class(),
-    );
-    assert_pair(
-        "a relative class",
-        BINDING,
-        "authored class must be an absolute IRI",
-        class(vec![NamedNode::new_unchecked("Person")]),
-        one_class(),
-    );
-
-    let kind =
-        |constraints: &[Constraint]| emit_constrained(Cardinality::Set, reference(), constraints);
-    let iri = || Constraint::NodeKind(vec![NodeKindValue::Iri]);
-    assert_pair(
-        "two node kinds in one constraint",
-        BINDING,
-        "expected one authored node kind",
-        kind(&[Constraint::NodeKind(vec![
-            NodeKindValue::Iri,
-            NodeKindValue::BlankNode,
-        ])]),
-        kind(&[iri()]),
-    );
-    assert_pair(
-        "two node kind constraints",
-        BINDING,
-        "more than one authored node kind",
-        kind(&[iri(), Constraint::NodeKind(vec![NodeKindValue::BlankNode])]),
-        kind(&[iri()]),
-    );
-    assert_pair(
-        "a literal node kind on a reference",
-        BINDING,
-        "node kind must stay within native resource references",
-        kind(&[Constraint::NodeKind(vec![NodeKindValue::Literal])]),
-        kind(&[iri()]),
-    );
-    assert_pair(
-        "an unsupported graph constraint",
-        BINDING,
-        "unsupported authored graph constraint",
-        emit_constrained(
-            Cardinality::Set,
-            integer(),
-            &[Constraint::Datatype(vec![NamedNode::new_unchecked(
-                "http://www.w3.org/2001/XMLSchema#integer",
-            )])],
-        ),
-        emit_constrained(Cardinality::Set, integer(), &[]),
-    );
-
-    let comparison = |path: Path| {
-        emit_constrained(
-            Cardinality::Scalar,
-            integer(),
-            &[Constraint::LessThan(path)],
-        )
-    };
-    let direct = || comparison(Path::Predicate(NamedNode::new_unchecked(LIMIT)));
-    assert_pair(
-        "a comparison over an inverse path",
-        BINDING,
-        "expected a direct comparison predicate",
-        comparison(Path::Inverse(Box::new(Path::Predicate(
-            NamedNode::new_unchecked(LIMIT),
-        )))),
-        direct(),
-    );
-    assert_pair(
-        "a comparison over a relative predicate",
-        BINDING,
-        "comparison predicate must be an absolute IRI",
-        comparison(Path::Predicate(NamedNode::new_unchecked("limit"))),
-        direct(),
-    );
-}
 
 // ---------------------------------------------------------------------------
 // Generating Rust from SHACL
@@ -364,9 +86,26 @@ fn namespaces() -> Namespaces {
     .expect("the example namespace resolves")
 }
 
+/// The paths the generated golden source names.
+const PATHS: ModelPaths<'static> = ModelPaths {
+    derive: "::example_value::Model",
+    model: "::example_value",
+    resource: "::example_rdf::resource",
+    xsd: "::example_xsd",
+};
+
 fn compile(
     body: &str,
     choices: &[ModelChoice<'_>],
+    check: impl FnOnce(Result<String, RustModelError>),
+) {
+    compile_with(body, choices, &PATHS, check);
+}
+
+fn compile_with(
+    body: &str,
+    choices: &[ModelChoice<'_>],
+    paths: &ModelPaths<'_>,
     check: impl FnOnce(Result<String, RustModelError>),
 ) {
     let shapes = parse_shapes(&format!("{PREFIXES}{body}"), None).expect("valid shapes");
@@ -380,7 +119,7 @@ fn compile(
         &ontology,
         SchemaSurfaceMode::ShapedOnly,
     );
-    check(compile_rust_models(&request, choices).map(|models| models.source().to_owned()));
+    check(compile_rust_models(&request, choices, paths).map(|models| models.source().to_owned()));
 }
 
 fn choose(predicate: &str, representation: Representation) -> ModelChoice<'_> {
@@ -563,6 +302,144 @@ fn compilation_refuses_datatype_sets_that_do_not_reduce_to_one() {
     );
 }
 
+/// The generator has no default path: a missing or malformed path is refused
+/// by its role, and the neighbouring call with every path supplied names only
+/// those paths.
+#[test]
+fn generated_source_names_only_the_caller_paths() {
+    let body = "ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ; sh:property ex:RankShape .\n\
+        ex:RankShape sh:path ex:rank ; sh:datatype xsd:hexBinary ; sh:maxCount 1 .\n";
+    let choices = [choose(RANK, Representation::Binary)];
+    for (role, paths) in [
+        (
+            "derive",
+            ModelPaths {
+                derive: "",
+                ..PATHS
+            },
+        ),
+        (
+            "model",
+            ModelPaths {
+                model: "::",
+                ..PATHS
+            },
+        ),
+        (
+            "resource",
+            ModelPaths {
+                resource: "::a::",
+                ..PATHS
+            },
+        ),
+        (
+            "xsd",
+            ModelPaths {
+                xsd: "a b",
+                ..PATHS
+            },
+        ),
+    ] {
+        compile_with(body, &choices, &paths, |result| {
+            let error = result.expect_err("a missing path is refused");
+            assert!(
+                matches!(&error, RustModelError::Binding { name, .. } if name == role),
+                "{error:?}"
+            );
+        });
+    }
+    let paths = ModelPaths {
+        derive: "::example_value::Model",
+        model: "example_value",
+        resource: "::example_rdf::resource",
+        xsd: "::example_xsd",
+    };
+    compile_with(body, &choices, &paths, |result| {
+        let source = result.expect("every path is supplied");
+        assert!(!source.contains("purrdf"), "{source}");
+        for path in [
+            "#[derive(::example_value::Model)]",
+            "#[model(crate = example_value, resource = ::example_rdf::resource)]",
+            "::example_rdf::resource::ModelLiteral<example_value::Bytes>",
+            "::example_rdf::resource::Field::literal::<example_value::Bytes>(",
+            "::example_xsd::XsdDatatype::HexBinary",
+        ] {
+            assert!(source.contains(path), "{path} in {source}");
+        }
+    });
+}
+
+/// A caller path is a Rust `SimplePath`: a keyword segment is refused by its
+/// role, while a raw identifier and a non-ASCII identifier are accepted and
+/// written verbatim. The derive, written alone, must end in an identifier;
+/// the model path may be `crate` alone.
+#[test]
+fn caller_paths_follow_the_rust_identifier_grammar() {
+    let body = "ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ; sh:property ex:RankShape .\n\
+        ex:RankShape sh:path ex:rank ; sh:datatype xsd:hexBinary ; sh:maxCount 1 .\n";
+    let choices = [choose(RANK, Representation::Binary)];
+    compile_with(
+        body,
+        &choices,
+        &ModelPaths {
+            model: "fn::x",
+            ..PATHS
+        },
+        |result| {
+            let error = result.expect_err("a keyword segment is refused");
+            assert!(
+                matches!(&error, RustModelError::Binding { name, .. } if name == "model"),
+                "{error:?}"
+            );
+        },
+    );
+    compile_with(
+        body,
+        &choices,
+        &ModelPaths {
+            model: "r#fn::x",
+            xsd: "::café_xsd",
+            ..PATHS
+        },
+        |result| {
+            let source = result.expect("raw and non-ASCII identifiers are paths");
+            for path in ["r#fn::x::Bytes", "::café_xsd::XsdDatatype::HexBinary"] {
+                assert!(source.contains(path), "{path} in {source}");
+            }
+        },
+    );
+    compile_with(
+        body,
+        &choices,
+        &ModelPaths {
+            derive: "crate",
+            ..PATHS
+        },
+        |result| {
+            let error = result.expect_err("a lone `crate` names no derive");
+            assert!(
+                matches!(&error, RustModelError::Binding { name, .. } if name == "derive"),
+                "{error:?}"
+            );
+        },
+    );
+    compile_with(
+        body,
+        &choices,
+        &ModelPaths {
+            derive: "crate::x",
+            model: "crate",
+            ..PATHS
+        },
+        |result| {
+            let source = result.expect("a derive under `crate` and a lone `crate` model");
+            for text in ["#[derive(crate::x)]", "#[model(crate = crate,"] {
+                assert!(source.contains(text), "{text} in {source}");
+            }
+        },
+    );
+}
+
 /// The emitted source is the contract of the generator: it is a byte-stable
 /// golden, it does not depend on the order of the caller's decisions, and
 /// local-name collisions get deterministic suffixes.
@@ -598,4 +475,294 @@ fn generated_source_is_stable_and_order_independent() {
     });
     assert_eq!(sources[0], sources[1], "decision order changed the source");
     purrdf_testkit::assert_golden!("rust_model_resources.golden.txt", &sources[0]);
+}
+
+// ---------------------------------------------------------------------------
+// Generated source compiled against a caller's own module
+// ---------------------------------------------------------------------------
+
+/// A complete resource module of the caller, with every item the generated
+/// source names and nothing else from the generator's side.
+#[expect(
+    unreachable_pub,
+    reason = "written as the public module a caller would supply"
+)]
+mod supplied {
+    /// Stands at the derive position; see [`generated_models`].
+    pub trait Model {
+        /// The field names in declaration order.
+        const NAMES: &'static [&'static str];
+    }
+
+    /// The model module's binary scalar.
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Bytes(pub Vec<u8>);
+
+    pub mod resource {
+        use purrdf_xsd::XsdDatatype;
+        use std::marker::PhantomData;
+
+        /// Any RDF term, kept in this module's own spelling.
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct NativeTerm(pub String);
+
+        /// A literal read into `T`.
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct ModelLiteral<T>(pub T);
+
+        /// A link to a separately stored `T`.
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct ResourceRef<T> {
+            pub iri: String,
+            pub class: PhantomData<T>,
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Cardinality {
+            Scalar,
+            Optional,
+            Set,
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ValueKind<'a> {
+            Native,
+            Literal {
+                datatype: XsdDatatype,
+                rust: &'static str,
+            },
+            Reference {
+                class: &'a str,
+            },
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Field<'a> {
+            pub name: &'a str,
+            pub predicate: &'a str,
+            pub cardinality: Cardinality,
+            pub value: ValueKind<'a>,
+        }
+
+        /// The Rust types this module stores a literal in.
+        pub trait Scalar {
+            const RUST: &'static str;
+        }
+
+        macro_rules! scalars {
+            ($($ty:ty),+) => {$(
+                impl Scalar for $ty {
+                    const RUST: &'static str = stringify!($ty);
+                }
+            )+};
+        }
+        scalars!(String, bool, i128, u128, f32, f64);
+        impl Scalar for super::Bytes {
+            const RUST: &'static str = "Bytes";
+        }
+
+        impl<'a> Field<'a> {
+            pub const fn literal<T: Scalar>(
+                name: &'a str,
+                predicate: &'a str,
+                cardinality: Cardinality,
+                datatype: XsdDatatype,
+            ) -> Self {
+                Self {
+                    name,
+                    predicate,
+                    cardinality,
+                    value: ValueKind::Literal {
+                        datatype,
+                        rust: T::RUST,
+                    },
+                }
+            }
+        }
+
+        #[derive(Debug)]
+        pub struct Mapping<'a> {
+            pub class: &'a str,
+            pub fields: &'a [Field<'a>],
+        }
+
+        #[derive(Debug)]
+        pub struct Fault;
+
+        impl<'a> Mapping<'a> {
+            pub fn new(class: &'a str, fields: &'a [Field<'a>]) -> Result<Self, Fault> {
+                if class.is_empty() {
+                    return Err(Fault);
+                }
+                Ok(Self { class, fields })
+            }
+        }
+    }
+}
+
+/// The paths of the module above.
+const SUPPLIED: ModelPaths<'static> = ModelPaths {
+    derive: "crate::supplied::Model",
+    model: "crate::supplied",
+    resource: "crate::supplied::resource",
+    xsd: "::purrdf_xsd",
+};
+
+/// Declare the generated items, with a trait implementation in place of the
+/// derive. Only a procedural macro crate can define a derive and its `model`
+/// attribute, and a test target cannot be one. Every other token of the
+/// generated source reaches the compiler unchanged.
+macro_rules! generated_models {
+    ($(
+        #[doc = $class_doc:literal]
+        #[derive($derive:path)]
+        #[model(crate = $model:path, resource = $resource:path)]
+        pub struct $name:ident {
+            $(#[doc = $field_doc:literal] pub $field:ident: $ty:ty,)*
+        }
+        impl $target:ident { $($body:tt)* }
+    )*) => {$(
+        #[doc = $class_doc]
+        #[derive(Debug)]
+        pub struct $name {
+            $(#[doc = $field_doc] pub $field: $ty,)*
+        }
+        impl $derive for $name {
+            const NAMES: &'static [&'static str] = &[$(stringify!($field)),*];
+        }
+        impl $target { $($body)* }
+    )*};
+}
+
+#[expect(
+    unreachable_pub,
+    clippy::struct_field_names,
+    reason = "the generator writes public items and names every field `field_*`"
+)]
+mod generated {
+    include!("golden/rust_model_supplied.golden.txt");
+}
+
+/// Shapes that use every representation and every cardinality.
+const EVERY_FORM: &str = "ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ; sh:property\n\
+        [ sh:path ex:author ; sh:class ex:Person ; sh:minCount 1 ; sh:maxCount 1 ],\n\
+        [ sh:path ex:editor ; sh:class ex:Person ],\n\
+        [ sh:path ex:binary ; sh:datatype xsd:hexBinary ; sh:maxCount 1 ],\n\
+        [ sh:path ex:digest ; sh:datatype xsd:base64Binary ; sh:minCount 1 ; sh:maxCount 1 ],\n\
+        [ sh:path ex:flag ; sh:datatype xsd:boolean ; sh:maxCount 1 ],\n\
+        [ sh:path ex:limit ; sh:datatype xsd:nonNegativeInteger ; sh:maxCount 1 ],\n\
+        [ sh:path ex:note ],\n\
+        [ sh:path ex:rank ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 ],\n\
+        [ sh:path ex:ratio ; sh:datatype xsd:float ; sh:maxCount 1 ],\n\
+        [ sh:path ex:title ; sh:datatype xsd:string ],\n\
+        [ sh:path ex:weight ; sh:datatype xsd:double ; sh:maxCount 1 ] .\n\
+    ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person .\n";
+
+/// The caller supplies the resource module: generated source that uses every
+/// representation and cardinality compiles against a module written here, and
+/// each generated mapping reaches that module's own constructor.
+#[test]
+fn generated_source_compiles_against_a_module_the_caller_supplies() {
+    use supplied::Model;
+    use supplied::resource::{Cardinality, ModelLiteral, NativeTerm, ResourceRef, ValueKind};
+
+    let choices = [
+        choose(AUTHOR, Representation::Reference),
+        choose("https://example.org/editor", Representation::Reference),
+        choose("https://example.org/binary", Representation::Binary),
+        choose("https://example.org/digest", Representation::Binary),
+        choose("https://example.org/flag", Representation::Boolean),
+        choose(LIMIT, Representation::UnsignedInteger),
+        choose(RANK, Representation::SignedInteger),
+        choose("https://example.org/ratio", Representation::Float),
+        choose("https://example.org/title", Representation::Text),
+        choose("https://example.org/weight", Representation::Double),
+    ];
+    // The file compiled above is exactly what the generator writes today.
+    compile_with(EVERY_FORM, &choices, &SUPPLIED, |result| {
+        let source = result.expect("the shapes compile");
+        purrdf_testkit::assert_golden!(
+            "rust_model_supplied.golden.txt",
+            &format!("generated_models! {{\n{source}}}\n")
+        );
+    });
+
+    let generated::ModelBook {
+        field_author,
+        field_binary,
+        field_digest,
+        field_editor,
+        field_flag,
+        field_limit,
+        field_note,
+        field_rank,
+        field_ratio,
+        field_title,
+        field_weight,
+    } = generated::ModelBook {
+        field_author: ResourceRef {
+            iri: "https://example.org/ada".to_owned(),
+            class: std::marker::PhantomData::<generated::ModelPerson>,
+        },
+        field_binary: Some(ModelLiteral(supplied::Bytes(vec![0, 255]))),
+        field_digest: ModelLiteral(supplied::Bytes(vec![7])),
+        field_editor: Vec::new(),
+        field_flag: Some(ModelLiteral(true)),
+        field_limit: Some(ModelLiteral(u128::MAX)),
+        field_note: vec![NativeTerm("_:0".to_owned())],
+        field_rank: ModelLiteral(i128::MIN),
+        field_ratio: Some(ModelLiteral(0.5_f32)),
+        field_title: vec![ModelLiteral("Notes".to_owned())],
+        field_weight: Some(ModelLiteral(0.5_f64)),
+    };
+    assert_eq!(field_author.iri, "https://example.org/ada");
+    assert_eq!(field_author.class, std::marker::PhantomData);
+    assert_eq!(
+        field_binary,
+        Some(ModelLiteral(supplied::Bytes(vec![0, 255])))
+    );
+    assert_eq!(field_digest, ModelLiteral(supplied::Bytes(vec![7])));
+    assert!(field_editor.is_empty());
+    assert_eq!(field_flag, Some(ModelLiteral(true)));
+    assert_eq!(field_limit, Some(ModelLiteral(u128::MAX)));
+    assert_eq!(field_note, [NativeTerm("_:0".to_owned())]);
+    assert_eq!(field_rank, ModelLiteral(i128::MIN));
+    assert_eq!(field_ratio, Some(ModelLiteral(0.5_f32)));
+    assert_eq!(field_title, [ModelLiteral("Notes".to_owned())]);
+    assert_eq!(field_weight, Some(ModelLiteral(0.5_f64)));
+
+    let mapping = generated::ModelBook::mapping().expect("the module accepts the mapping");
+    assert_eq!(mapping.class, BOOK);
+    let names: Vec<&str> = mapping.fields.iter().map(|field| field.name).collect();
+    assert_eq!(names, generated::ModelBook::NAMES);
+    let seen: Vec<_> = mapping
+        .fields
+        .iter()
+        .map(|field| {
+            let kind = match field.value {
+                ValueKind::Native => "native",
+                ValueKind::Literal { rust, .. } => rust,
+                ValueKind::Reference { class } => class,
+            };
+            (field.predicate, field.cardinality, kind)
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (AUTHOR, Cardinality::Scalar, PERSON),
+            ("https://example.org/binary", Cardinality::Optional, "Bytes"),
+            ("https://example.org/digest", Cardinality::Scalar, "Bytes"),
+            ("https://example.org/editor", Cardinality::Set, PERSON),
+            ("https://example.org/flag", Cardinality::Optional, "bool"),
+            (LIMIT, Cardinality::Optional, "u128"),
+            ("https://example.org/note", Cardinality::Set, "native"),
+            (RANK, Cardinality::Scalar, "i128"),
+            ("https://example.org/ratio", Cardinality::Optional, "f32"),
+            ("https://example.org/title", Cardinality::Set, "String"),
+            ("https://example.org/weight", Cardinality::Optional, "f64"),
+        ]
+    );
+    let person = generated::ModelPerson::mapping().expect("the module accepts the mapping");
+    assert_eq!((person.class, person.fields.len()), (PERSON, 0));
 }

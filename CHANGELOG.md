@@ -6,7 +6,82 @@ uses major bumps for breaking changes, minor bumps for additive changes, and
 patch bumps for bug fixes. Each release section documents any migration its
 changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
-## [Unreleased]
+## [6.0.0] - not released
+
+### Removed
+
+- Breaking: the crate `purrdf-alloc-probe`, the unpublished crate `purrdf-args` and the
+  error inspection of `purrdf-hash` leave the suite. The published crates
+  [`thin-rust-alloc-probe`](https://crates.io/crates/thin-rust-alloc-probe),
+  [`thin-rust-args`](https://crates.io/crates/thin-rust-args) and
+  [`thin-rust-error`](https://crates.io/crates/thin-rust-error) take their
+  place, and PurRDF re-exports none of them. Migration: depend on the new crate and
+  change the path.
+
+  | Removed | Use |
+  |---|---|
+  | crate `purrdf-alloc-probe` | crate `thin-rust-alloc-probe` |
+  | `purrdf_alloc_probe::report_peak`, which printed | `thin_rust_alloc_probe::peak_report`, which returns the `String` |
+  | every other item of `purrdf_alloc_probe` | the same name in `thin_rust_alloc_probe` |
+  | crate `purrdf-args`, which was never published | crate `thin-rust-args`, same item names |
+  | module `purrdf_hash::error` | crate `thin_rust_error`, same item names |
+  | modules `purrdf_lex::error`, `purrdf_model::error`, `purrdf::error` and `purrdf::model::error` | crate `thin_rust_error`, same item names |
+  | `purrdf_hash::error_visit!` and `purrdf_hash::error_sources!` | `thin_rust_error::error_visit!` and `thin_rust_error::error_sources!` |
+  | `purrdf_lex::variant_from!` | `thin_rust_error::variant_from!` |
+
+- Breaking: the document crates leave PurRDF for isotrip, each with its
+  umbrella module. `purrdf-json` and `purrdf::json` move to `isotrip-json`,
+  `purrdf-toml` and `purrdf::toml` to `isotrip-toml`, `purrdf-org` and
+  `purrdf::org` to `isotrip-org`, `purrdf-markdown` and `purrdf::markdown` to
+  `isotrip-markdown`, and `purrdf-mime` and `purrdf::mime` to `isotrip-mime`.
+  PurRDF keeps no shim, re-export or copy of them.
+- Breaking: the typed model leaves PurRDF. `purrdf-model` and the typed-model
+  items of `purrdf::model` move to `isotrip-value` (`isotrip_value`), and
+  `purrdf-model-derive` with `#[derive(Model)]` moves to `isotrip-derive`. The
+  path `purrdf::model` remains and now holds the RDF value types alone:
+  `purrdf::model::{RdfTerm, RdfLiteral, RdfTriple, RdfQuad}` and the other
+  items of `purrdf_core::model` resolve as before. Its JSON record helpers stay
+  in PurRDF: `purrdf_model::json_record!` is `purrdf_lex::json_record!`, and
+  `purrdf_model::json::{index, tagged, Index, record_string, write_record}`
+  are `purrdf_lex::json::record::{index, tagged, Index, record_string,
+  write_record}`. Its fixed-width state layouts stay too:
+  `purrdf_model::layout` is `purrdf_layout`, and `purrdf::model::layout` is
+  `purrdf::layout`.
+- Breaking: the typed resources `purrdf_rdf::resource` and `purrdf::resource`
+  are removed, and so are
+  `purrdf_shapes::rust_model::emit_resource_shapes` and
+  `ResourceShapeBinding`. No published crate replaces them.
+- Breaking: `purrdf_yaml::Document::edit` is removed, because it edits through
+  the typed model. `isotrip_yaml::Document::edit` is its home once code that
+  uses PurRDF 6 can depend on that crate. The YAML source conversion stays with
+  its command, its Python, JavaScript and C functions and the C ABI 0.24.0.
+  PurRDF's YAML source conversion will be backed by isotrip from the release that follows the kernel's.
+- Breaking: the `purrdf-conformance-kit` records `inventory::{Input,
+  ServiceInput, ExpectedSpec, Suite}`, `outcome::{Observation, Record}` and
+  `reviews::{Artifact, Case, Index}` no longer derive the typed model's
+  `Model`, and `outcome::OutcomeKind` no longer implements `Encode`, `Decode`
+  and `Describe`. They read and write JSON through `purrdf_lex::json::record`'s
+  `FromJson` and `ToJson`.
+- Breaking: the `code` of a refused JavaScript `FixedState` declaration
+  changes:
+  - empty, truncated or with an invalid token: `json-document` (was
+    `model.malformed`);
+  - trailing text or a second document after the declaration: `json-document`
+    (was `model.malformed`);
+  - a duplicate member: `json-document` (was `model.malformed`);
+  - nested past the JSON nesting limit: `json-document` (was `model.mismatch`);
+  - a missing or unknown member, a member of the wrong type, or an array in
+    place of the declaration object: `json-record-decode` (was
+    `model.mismatch`);
+  - a negative or out-of-range integer: `json-record-decode` (was
+    `model.malformed`);
+  - over the 1 MiB declaration limit: `purrdf-wasm-fixed-state-declaration`
+    (was `model.input-limit`).
+
+  An integer written `-0` was refused with `model.malformed` and is now read
+  as zero.
+- Breaking: `purrdf_shapes::rust_model::RustModelError::GraphSelector` carries
+  its reason as `reason: &'static str` in place of a boxed resource fault.
 
 ### Added
 
@@ -14,6 +89,23 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   implementation: `ranking_estimate` and `ranking_cost`, which order joins for
   an execution with no caller ceiling, and `join_domain_size`, the term count a
   join's size is divided by.
+- `purrdf-layout` holds the fixed-width state layouts that `purrdf_model::layout`
+  held, with the same layout identities, hash domains and frozen images, and the
+  umbrella crate exposes it as `purrdf::layout`.
+- `purrdf-lex` holds the JSON record helpers: `json_record!` and
+  `json::record::{index, tagged, Index, record_string, write_record}`. The macro
+  decodes through the declared-order index; on a ten-field record it makes
+  16,384 allocations where a per-field member scan makes 24,576, and requests
+  122,880 bytes where the scan requests 1,695,744, over 8192 rows.
+- Breaking: `purrdf_shapes::rust_model::compile_rust_models` takes the crate
+  paths of the generated source's derive macro, typed model, resource mapping
+  and XSD types in `ModelPaths`, with no default; an empty or malformed path is
+  refused as `RustModelError::Binding`. PurRDF provides no resource module, so
+  the caller supplies one.
+- Breaking: `purrdf_lex::json_record!` decodes every record through the
+  declared-order index, and its field names are constant expressions. An
+  unsigned field reads the JSON number `-0` as zero.
+
 - The loss registry lists the `itp` archive codec and the exports of a logical
   unit. `itp` is a syntax codec that carries named graphs, triple terms and
   declared empty graphs, and it adds 29 rows to
@@ -82,6 +174,45 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   query by at most 336 bytes plus 4 bytes for each distinct bound node on a 64-bit target,
   so a live-byte limit within that amount of the former peak can refuse such a query. A
   path with no bound end needs no more live bytes than before.
+- Breaking: the help text and the usage errors of the `purrdf` command have new
+  wording. Command names, options, exit statuses and the stream each text goes to are
+  the same. Migration: a script that compares the text of a usage error reads
+  the exit status instead.
+- Breaking: two `kind` tags of the native records that errors and query answers
+  carry have new names. `"term"` is `"record"` and `"iri"` is `"identifier"`.
+  Codes, field names and values are the same. The affected surfaces are:
+
+  - The native cause of an error: `purrdf_error_native_cause_json` in C,
+    `nativeCause` and `nativeCauseJson` in JavaScript, `native_cause` and
+    `native_cause_json` in Python, and `purrdf_validate::native_error::to_json`
+    in Rust.
+  - The rows of a successful `SELECT` answer: `queryGtsAttachments`,
+    `GtsShardSet.queryJson` and `GtsShardSet.queryGovernedJson` in JavaScript,
+    and `query_gts_attachments`, `GtsShardSet.query` and
+    `GtsShardSet.query_governed` in Python. Each bound cell, and each part of a
+    triple term, has the tag `"record"`. The `iri` of an IRI and the `datatype` of
+    a literal have the tag `"identifier"`. The evidence of a governed answer
+    can also hold the native cause of a silenced `SERVICE` call.
+  - The `cause` of a geographic refusal with the code `invalid-record`, in the
+    response JSON of `purrdf_geo_session_call` and `purrdf_geo_point_index_call`
+    in C and of the geographic session and point index in JavaScript and Python.
+
+  The answers of `queryEvidenceJson`, `query_evidence`,
+  `purrdf_gts_shard_query_v1` and the shard query of the command line have
+  neither value, so they are the same as before. Migration: compare `kind`
+  with the new tags. `"record"` was already the tag of every other nested
+  record, so read the `code` inside the record to tell them apart: an RDF term
+  has `rdf-term-iri`, `rdf-term-blank`, `rdf-term-literal` or
+  `rdf-term-triple`.
+- Breaking: `ErrorValue::Term` is `ErrorValue::Record` and `ErrorValue::Iri`
+  is `ErrorValue::Identifier`. Migration: match the new variants.
+- `ErrorVisitor` has the method `is_stopped`, which returns `false` unless a
+  visitor defines it. `error_visit!` and `visit_list` stop before the next
+  field or entry once it returns `true`.
+- Breaking: `purrdf_lex::message_error!` expands to paths in `thin_rust_error`.
+  Migration: a crate that calls the macro depends on `thin-rust-error`.
+- `purrdf-hash` depends on `thin-rust-error`, which has no dependency, and on
+  nothing else. `purrdf-events` depends on `thin-rust-error` in its place.
 - Validation under `sh:entailment sh:RulesEntailment` no longer copies the data graph to
   read it with the inferred triples: it reads the data graph itself with those triples as
   a delta over it. While rules run, a SHACL rule reads the growing graph the same way,
@@ -128,6 +259,29 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Fixed
 
+- `purrdf-capnp` requires `capnp` 0.28.8, and the lock file holds it. The
+  requirement was 0.28.6. Release 0.28.7 prevents a type confusion on an
+  ill-formed list of lists, and 0.28.8 corrects the answer of `is_canonical` for
+  an upgraded list. `purrdf-capnp` reads messages that another process wrote, so
+  a build of it must not resolve a release without those corrections.
+- The workspace requires exactly `wasm-bindgen` 0.2.131 where it required
+  0.2.130, and the WebAssembly lanes use the `wasm-bindgen` command of that
+  release. `purrdf-testkit` passes the requirement to every workspace that
+  uses it for the `wasm32` target, and such a workspace was held at 0.2.130.
+- A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
+  first release whose named graphs hold reifiers, the default graph that `FROM` builds
+  held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an
+  annotation gave no row and no error. The merge of several graphs now holds each
+  reifier and annotation once, as it holds each triple. The same graphs come from
+  `USING` and `WITH` in an update and from the `default-graph-uri` and
+  `using-graph-uri` parameters of the protocol, and they are corrected with it. A
+  governed query is charged one candidate for each such row in each graph, as under
+  `GRAPH`. Run again any query with `FROM`, and any update with `USING` or `WITH`,
+  whose pattern can match a reifier or an annotation. An update that found too few
+  solutions left its data unchanged where it should have changed it, and a pattern
+  under `NOT EXISTS`, `MINUS` or `OPTIONAL` could give a wrong row. An update whose
+  `WHERE` holds such a pattern could therefore have written or deleted data it
+  should not have: check the data such an update produced.
 - A query with several `EXISTS` or `NOT EXISTS` answers each of them for its own
   pattern on every run of a prepared execution. Since 3.0.0, where a pattern
   names a pre-bound variable, the second and later runs with a value of one term

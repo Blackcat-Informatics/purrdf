@@ -52,8 +52,8 @@ struct ArgumentCountRefusal {
     actual: usize,
 }
 
-impl purrdf_hash::error::StructuredError for ArgumentCountRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArgumentCountRefusal {
+    thin_rust_error::error_visit! {
         @record self { function, expected, actual } => "geo-function-arity" {
             "function" => Code(self.function.local_name()),
             "expected" => Record(&self.expected),
@@ -84,8 +84,8 @@ enum UnsupportedFunctionRefusal {
         function: GeofFunction,
     },
 }
-impl purrdf_hash::error::StructuredError for UnsupportedFunctionRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnsupportedFunctionRefusal {
+    thin_rust_error::error_visit! {
         Declared { function, reason } => "geo-function-unimplemented" {
             "function" => Code(function.local_name()), "reason" => Text(reason)
         },
@@ -2332,8 +2332,8 @@ mod tests {
 
     #[test]
     fn integer_argument_refusal_retains_original_term_and_parser_kind() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let value =
             TermValue::typed_literal("9223372036854775808", purrdf_xsd::datatype::XSD_INTEGER);
         let error = super::integer_arg_metered(&value, None).unwrap_err();
@@ -2358,8 +2358,8 @@ mod tests {
 
     #[test]
     fn empty_distance_preserves_original_support_order_and_valid_neighbour() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::{Capture, Event};
+        use thin_rust_error::ErrorValue;
         let vocab = vocab();
         let registry = registry_of(&vocab);
         for (first, second, expected) in [
@@ -3234,7 +3234,7 @@ mod tests {
                 .child("cause");
             assert_eq!(fields.code, "geo-function-unimplemented");
             assert!(
-                matches!(fields.field("function"), purrdf_hash::error::ErrorValue::Code(value) if value == function.local_name())
+                matches!(fields.field("function"), thin_rust_error::ErrorValue::Code(value) if value == function.local_name())
             );
             let rendered = err.to_string();
             assert!(
@@ -3476,8 +3476,8 @@ mod tests {
     /// geometry it answers.
     #[test]
     fn min_z_is_refused_on_a_planar_geometry_and_answered_on_a_three_dimensional_one() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let vocab = vocab();
         let registry = registry_of(&vocab);
@@ -3540,8 +3540,8 @@ mod tests {
     /// populated one it answers.
     #[test]
     fn min_x_is_refused_on_an_empty_geometry_and_answered_on_a_populated_one() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let vocab = vocab();
         let registry = registry_of(&vocab);
@@ -3591,8 +3591,8 @@ mod tests {
     /// geometry; an in-range one answers with the member.
     #[test]
     fn geometry_n_out_of_range_is_refused_and_an_in_range_index_is_not() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let vocab = vocab();
         let registry = registry_of(&vocab);

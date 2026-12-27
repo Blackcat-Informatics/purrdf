@@ -109,8 +109,8 @@ impl ArithmeticRefusal {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ArithmeticRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ArithmeticRefusal {
+    thin_rust_error::error_visit! {
         FromInteger { value } => "text-fixed-from-integer-overflow" { "value" => Signed(i128::from(*value)) },
         Add { left, right } => "text-fixed-add-overflow" { "left_raw" => Signed(*left), "right_raw" => Signed(*right) },
         Subtract { left, right } => "text-fixed-subtract-overflow" { "left_raw" => Signed(*left), "right_raw" => Signed(*right) },
@@ -121,8 +121,8 @@ impl purrdf_hash::error::StructuredError for ArithmeticRefusal {
         LogDomain { raw } => "text-fixed-log-domain" { "raw" => Signed(*raw) },
         RangeReduction { raw, numerator, denominator, mantissa, cause } => "text-fixed-range-reduction" {
             "raw" => Unsigned(*raw), "numerator" => Unsigned(*numerator), "denominator" => Unsigned(*denominator),
-            "mantissa" => Value(mantissa.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Unsigned)),
-            "cause" => Value(cause.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Cause(value))),
+            "mantissa" => Value(mantissa.map_or(thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Unsigned)),
+            "cause" => Value(cause.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |value| thin_rust_error::ErrorValue::Cause(value))),
         },
         LogOverflow { raw, exponent, ln_mantissa } => "text-fixed-log-overflow" {
             "raw" => Signed(*raw), "exponent" => Signed(i128::from(*exponent)), "ln_mantissa" => Signed(*ln_mantissa),

@@ -10,8 +10,8 @@ use crate::profile::PreparedEllipsoid;
 #[test]
 fn invalid_point_index_policies_keep_original_full_width_limits_before_allocation() {
     use crate::cells::{PointCellIndex, PointIndexLimits};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     for limits in [
         PointIndexLimits {
@@ -32,7 +32,7 @@ fn invalid_point_index_policies_keep_original_full_width_limits_before_allocatio
     ] {
         let grid = CubeHilbertQ62V1::new(NativeGridProfile::Wgs84);
         let reference = crate::GeographicReference::wgs84();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = PointCellIndex::new(grid, 0, reference, None, Vec::new(), limits).unwrap_err();
         let allocations = window.close();
         assert_eq!(allocations.allocations, 0);

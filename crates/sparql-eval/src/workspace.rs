@@ -1326,8 +1326,8 @@ impl std::ops::Deref for WorkspaceInteger {
         &self.value
     }
 }
-impl purrdf_hash::error::StructuredError for WorkspaceInteger {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WorkspaceInteger {
+    thin_rust_error::error_visit! {
         @record self { value, _frame } => "workspace-integer" {
             "value" => Record(&self.value),
         }
@@ -2781,8 +2781,8 @@ pub(crate) mod owned_row_regressions {
     }
     impl std::error::Error for Refusal {}
 
-    impl purrdf_hash::error::StructuredError for Refusal {
-        purrdf_hash::error_visit! {
+    impl thin_rust_error::StructuredError for Refusal {
+        thin_rust_error::error_visit! {
             @record self { identity, clones } => "test-workspace-refusal" {
                 "identity" => Unsigned(u128::from(self.identity)),
             }
@@ -4024,8 +4024,8 @@ pub(crate) mod owned_row_regressions {
 
     impl std::error::Error for PointReadRefusal {}
 
-    impl purrdf_hash::error::StructuredError for PointReadRefusal {
-        fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+    impl thin_rust_error::StructuredError for PointReadRefusal {
+        fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
             self.cause.visit(visitor);
         }
     }
@@ -4040,16 +4040,16 @@ pub(crate) mod owned_row_regressions {
 
     impl<E, F> purrdf_core::DatasetView for GroundFaultView<'_, F>
     where
-        E: std::error::Error + Clone + Send + Sync + 'static + purrdf_hash::error::StructuredError,
+        E: std::error::Error + Clone + Send + Sync + 'static + thin_rust_error::StructuredError,
         F: Fn() -> E,
     {
         type Id = TermId;
         type ReadError = E;
         fn visit_read_error<'error>(
             error: &'error Self::ReadError,
-            visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+            visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
         ) {
-            purrdf_hash::error::StructuredError::visit(error, visitor);
+            thin_rust_error::StructuredError::visit(error, visitor);
         }
         type TermGuard<'a>
             = purrdf_core::TermRef<'a>
@@ -4270,8 +4270,8 @@ pub(crate) mod owned_row_regressions {
                         .try_cell_owned_typed(row, 1, &full_capability)
                         .expect_err("a full account does not hide the original point fault");
                     for failure in [&value_failure, &owned_failure] {
-                        use purrdf_hash::error::ErrorValue;
                         use purrdf_testkit::error_capture::Capture;
+                        use thin_rust_error::ErrorValue;
                         let capture = Capture::read(failure);
                         assert_eq!(capture.code, "sparql-point-read-lookup");
                         let lookup = capture.child("cause");

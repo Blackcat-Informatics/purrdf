@@ -45,13 +45,13 @@ name = "turtle_chains"
 harness = false
 
 [dependencies]
+thin-rust-error = { workspace = true, default-features = true }
 # The ring-fenced kernel: owns the IR, value
 # model, diagnostics, store traits, loss ledger, provenance, FnO/SSSOM codecs,
 # the content store, and the GTS reader path. Non-optional:
 # purrdf always re-exports its shipped modules.
 # Shared native tables retain explicit fixed hashes and store each value once.
 purrdf-core = { workspace = true }
-purrdf-model = { workspace = true }
 # The native, zero-dependency XSD value space: non-optional, so purrdf's
 # always-on native codec path can reach W3C-canonical literal canonicalization
 # without any feature gate (carrier-purity — `.goals` forbids optional
@@ -132,10 +132,9 @@ purrdf-sparql-results = { workspace = true }
 # natively, the running stack under a fresh floor on wasm32.
 purrdf-stack = { workspace = true }
 # The workspace's shared counting allocator, for the `stream_parse_alloc`,
-# `jsonld_alloc` and `projections` bench probes. Path-only and unpublished, so it
-# is stripped from the packaged manifest; std-only and dependency-free, so it is
-# wasm32-clean and needs no target gate.
-purrdf-alloc-probe = { workspace = true }
+# `jsonld_alloc` and `projections` bench probes. It has no dependency and is
+# wasm32-clean, so it needs no target gate.
+thin-rust-alloc-probe = { workspace = true }
 # Parse Rust scopes and token bodies for the closed GTS authorship census.
 syn = { workspace = true }
 proc-macro2 = { workspace = true }

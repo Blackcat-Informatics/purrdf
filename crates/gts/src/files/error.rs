@@ -4,8 +4,8 @@
 //! Native files-profile metadata admission failures.
 
 use core::fmt;
-use purrdf_hash::error::{ErrorValue, IoFailure};
 use std::path::PathBuf;
+use thin_rust_error::{ErrorValue, IoFailure};
 
 /// A malformed files-profile entry or metadata graph.
 #[derive(Debug)]
@@ -312,8 +312,8 @@ purrdf_lex::error_source!(FileError => {
     Self::Sink {cause,..} => cause,
 });
 
-impl purrdf_hash::error::StructuredError for FileError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FileError {
+    thin_rust_error::error_visit! {
         Filesystem(cause) => "gts-files-filesystem" { "cause" => Cause(cause) },
         Writer(cause) => "gts-files-writer" { "cause" => Cause(cause) },
         EmptyEntries => "gts-files-empty-entries" {},
@@ -372,4 +372,4 @@ impl purrdf_hash::error::StructuredError for FileError {
     }
 }
 
-purrdf_lex::variant_from!(FileError { Filesystem(super::FsRefusal) });
+thin_rust_error::variant_from!(FileError { Filesystem(super::FsRefusal) });

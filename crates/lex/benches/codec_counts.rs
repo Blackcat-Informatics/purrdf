@@ -10,7 +10,8 @@ use purrdf_lex::{json, json_escape, percent, unicode, xml};
 use purrdf_testkit::bench::counter::{CountRows, CountWindow, run_prepared_count_rows};
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 const ROWS: &[&str] = &[
     "json_read",
@@ -33,6 +34,10 @@ const ROWS: &[&str] = &[
     "nfc_cjk",
     "xml_single",
     "xml_prefixed",
+    "record_narrow_scan",
+    "record_narrow_indexed",
+    "record_wide_scan",
+    "record_wide_indexed",
 ];
 
 fn json_work(row: &str, count: usize) -> u64 {
@@ -62,6 +67,129 @@ fn json_work(row: &str, count: usize) -> u64 {
         };
         reader.finish().expect("one document");
         witness + black_box(width) as u64
+    })
+}
+
+/// A three-member record read by the member scan of `Record::new`.
+struct Narrow {
+    id: u64,
+    label: Option<String>,
+    flag: bool,
+}
+
+impl json::record::FromJson for Narrow {
+    fn from_json(value: &json::Value) -> Result<Self, json::record::DecodeError> {
+        let mut record = json::record::Record::new(value, "struct Narrow")?;
+        let narrow = Self {
+            id: record.required("id")?,
+            label: record.optional("label")?,
+            flag: record.required("flag")?,
+        };
+        record.deny_unknown()?;
+        Ok(narrow)
+    }
+}
+
+/// The same members, read through the declared-order index of `json_record!`.
+struct NarrowIndexed {
+    id: u64,
+    label: Option<String>,
+    flag: bool,
+}
+
+purrdf_lex::json_record!(impl FromJson for NarrowIndexed as "struct Narrow" {
+    "id" => id: required,
+    "label" => label: optional,
+    "flag" => flag: required,
+});
+
+/// Ten members, past the six names the member scan keeps inline.
+struct Wide {
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+    e: u64,
+    f: Option<String>,
+    g: Option<String>,
+    h: bool,
+    i: bool,
+    j: Vec<u32>,
+}
+
+impl json::record::FromJson for Wide {
+    fn from_json(value: &json::Value) -> Result<Self, json::record::DecodeError> {
+        let mut record = json::record::Record::new(value, "struct Wide")?;
+        let wide = Self {
+            a: record.required("a")?,
+            b: record.required("b")?,
+            c: record.required("c")?,
+            d: record.required("d")?,
+            e: record.required("e")?,
+            f: record.optional("f")?,
+            g: record.optional("g")?,
+            h: record.required("h")?,
+            i: record.required("i")?,
+            j: record.required("j")?,
+        };
+        record.deny_unknown()?;
+        Ok(wide)
+    }
+}
+
+/// The same members, read through the declared-order index of `json_record!`.
+struct WideIndexed {
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+    e: u64,
+    f: Option<String>,
+    g: Option<String>,
+    h: bool,
+    i: bool,
+    j: Vec<u32>,
+}
+
+purrdf_lex::json_record!(impl FromJson for WideIndexed as "struct Wide" {
+    "a" => a: required,
+    "b" => b: required,
+    "c" => c: required,
+    "d" => d: required,
+    "e" => e: required,
+    "f" => f: optional,
+    "g" => g: optional,
+    "h" => h: required,
+    "i" => i: required,
+    "j" => j: required,
+});
+
+fn record_work(row: &str, count: usize, narrow: &json::Value, wide: &json::Value) -> u64 {
+    use json::record::FromJson;
+    (0..count).fold(0, |witness, _| {
+        let width = match row {
+            "record_narrow_scan" => {
+                let record = Narrow::from_json(black_box(narrow)).expect("valid record");
+                black_box((&record.label, record.flag));
+                record.id
+            }
+            "record_narrow_indexed" => {
+                let record = NarrowIndexed::from_json(black_box(narrow)).expect("valid record");
+                black_box((&record.label, record.flag));
+                record.id
+            }
+            "record_wide_scan" => {
+                let record = Wide::from_json(black_box(wide)).expect("valid record");
+                black_box((&record.f, &record.g, record.h, record.i, &record.j));
+                record.a + record.b + record.c + record.d + record.e
+            }
+            _ => {
+                let record = WideIndexed::from_json(black_box(wide)).expect("valid record");
+                black_box((&record.f, &record.g, record.h, record.i, &record.j));
+                record.a + record.b + record.c + record.d + record.e
+            }
+        };
+        witness + width
     })
 }
 
@@ -101,6 +229,15 @@ fn run_row(row: &str, count: usize, measure: &CountWindow<'_>) -> (u64, String) 
             r#"<s xmlns:p="urn:p" xmlns:q="urn:q" p:id="a" q:id="b" p:class="c" body="d"/>"#.into(),
             xml_reader,
         ),
+        _ if row.starts_with("record_") => {
+            let narrow =
+                json::read(r#"{"id":7,"label":"seven","flag":true}"#).expect("valid record");
+            let wide = json::read(
+                r#"{"a":1,"b":2,"c":3,"d":4,"e":5,"f":"six","g":null,"h":true,"i":false,"j":[1,2,3]}"#,
+            )
+            .expect("valid record");
+            return measure(Box::new(|| record_work(row, count, &narrow, &wide)));
+        }
         _ => return measure(Box::new(|| json_work(row, count))),
     };
     measure(Box::new(|| {
@@ -144,6 +281,6 @@ fn main() {
         samples: "PURRDF_LEX_COUNT_SAMPLES",
     };
     run_prepared_count_rows(&spec, &run_row, &|work| {
-        purrdf_alloc_probe::whole_process_report(work)
+        thin_rust_alloc_probe::whole_process_report(work)
     });
 }

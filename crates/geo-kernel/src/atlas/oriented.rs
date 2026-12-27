@@ -1107,7 +1107,7 @@ mod tests {
                     MetricContext::new(cold, crate::ExecutionPolicy::new(limits).unwrap()).unwrap();
                 let owned = ring.curve().clone();
                 let mut receipt = RingReceipt::default();
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let result = match entry {
                     0 => OrientedRing::new_metered(owned, &mut context, &mut receipt).map(|_| ()),
                     1 => ring

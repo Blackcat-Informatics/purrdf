@@ -141,7 +141,7 @@ macro_rules! role_set {
         }
 
         // The four role groups, read without cross-checking: [`SkosConfig`] does that.
-        purrdf_model::json_record!($name as $expecting {
+        purrdf_lex::json_record!($name as $expecting {
             "classes" => classes: required,
             "labels" => labels: required,
             "documentation" => documentation: required,
@@ -286,7 +286,7 @@ impl SkosConfig {
 
 impl FromJson for SkosConfig {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let index = purrdf_model::json::index(
+        let index = purrdf_lex::json::record::index(
             value,
             "struct SkosConfig",
             &[
@@ -335,7 +335,7 @@ const GRAPH_SELECTION_MODES: &[&str] = &["default-graph", "named-graph", "union"
 
 impl FromJson for SkosGraphSelection {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum SkosGraphSelection",
             "mode",

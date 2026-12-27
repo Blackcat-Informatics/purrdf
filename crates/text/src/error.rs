@@ -159,8 +159,8 @@ impl std::error::Error for TextDeltaError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for TextDeltaError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TextDeltaError {
+    thin_rust_error::error_visit! {
         SourceObservationUnavailable => "text-delta-source-observation-unavailable" {},
         MissingAddition { ordinal } => "text-delta-missing-addition" {
             "ordinal" => Unsigned(*ordinal as u128),
@@ -170,7 +170,7 @@ impl purrdf_hash::error::StructuredError for TextDeltaError {
         },
         SourceAccounting(cause) => "text-delta-source-accounting" { "cause" => Cause(cause) },
         CoverageMismatch { predicate, before, added, removed, observed } => "text-delta-coverage-mismatch" {
-            "predicate" => Term(&**predicate),
+            "predicate" => Record(&**predicate),
             "before" => Unsigned(*before), "added" => Unsigned(*added),
             "removed" => Unsigned(*removed), "observed" => Unsigned(*observed),
         },
@@ -191,7 +191,7 @@ impl purrdf_hash::error::StructuredError for TextDeltaError {
     }
 }
 
-purrdf_lex::variant_from!(TextDeltaError {
+thin_rust_error::variant_from!(TextDeltaError {
     Indexing(TextError),
     SourceAccounting(purrdf_hash::multiset::MultisetError),
 });
@@ -234,8 +234,8 @@ impl core::error::Error for ForeignSourceTerm {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ForeignSourceTerm {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ForeignSourceTerm {
+    thin_rust_error::error_visit! {
         Object => "text-source-object-lookup" { "cause" => Cause(&FOREIGN_ID) },
         Graph => "text-source-graph-lookup" { "cause" => Cause(&FOREIGN_ID) },
         Subject => "text-source-subject-lookup" { "cause" => Cause(&FOREIGN_ID) },
@@ -244,7 +244,7 @@ impl purrdf_hash::error::StructuredError for ForeignSourceTerm {
 
 /// A failure raised by the text index.
 ///
-/// [`purrdf_hash::error::StructuredError`] exposes every retained field without
+/// [`thin_rust_error::StructuredError`] exposes every retained field without
 /// rendering. Native causes, typed data refusals and ordered HTML diagnostics
 /// remain borrowed; only caller-supplied configuration text is text.
 /// Retained causes compare by their shared owner, not by presentation.
@@ -315,7 +315,7 @@ impl TextError {
     /// Retain a provider's original typed read failure under the query owner.
     /// Admission refusal is preserved as a capacity failure.
     pub fn source_read_owned(
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
         workspace: &purrdf_sparql_eval::WorkspaceCapability,
     ) -> Self {
         crate::query_workspace::source_error_with(cause, workspace)
@@ -362,7 +362,7 @@ impl TextError {
     /// Retain an original dataset read failure without rendering or cloning it.
     /// Construction APIs have no query workspace; the resident native owner
     /// preserves any allocation ownership already carried by the provider error.
-    pub fn source_read(cause: impl purrdf_hash::error::NativeError + 'static) -> Self {
+    pub fn source_read(cause: impl thin_rust_error::NativeError + 'static) -> Self {
         crate::query_workspace::source_error(cause)
     }
 }
@@ -390,7 +390,7 @@ impl core::fmt::Display for TextError {
     }
 }
 
-purrdf_hash::error_sources!(
+thin_rust_error::error_sources!(
     TextError,
     Capacity,
     RetainedDiagnostic,
@@ -405,8 +405,8 @@ purrdf_hash::error_sources!(
     Domain
 );
 
-impl purrdf_hash::error::StructuredError for TextError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TextError {
+    thin_rust_error::error_visit! {
         Capacity(cause) => "text-capacity" { "cause" => Cause(cause) },
         RetainedDiagnostic(cause) => "text-retained-diagnostic" { "cause" => Cause(cause) },
         Substring(cause) => "text-substring" { "cause" => Cause(cause) },
@@ -421,7 +421,7 @@ impl purrdf_hash::error::StructuredError for TextError {
     }
 }
 
-purrdf_lex::variant_from!(TextError {
+thin_rust_error::variant_from!(TextError {
     Substring(crate::surface::SubstringRefusal),
     Phonetic(crate::phonetic::PhoneticRefusal),
 });
@@ -466,7 +466,7 @@ impl From<TextError> for purrdf_sparql_eval::EvalError {
 /// Retain a native refusal with the evaluator's Data classification under the
 /// resident owner, without rendering it.
 fn retained_data(
-    cause: impl purrdf_hash::error::NativeError + 'static,
+    cause: impl thin_rust_error::NativeError + 'static,
 ) -> purrdf_sparql_eval::EvalError {
     purrdf_sparql_eval::RetainedNativeFailure::error(
         purrdf_sparql_eval::NativeDiagnosticKind::Data,
@@ -490,10 +490,10 @@ impl core::fmt::Display for HtmlFailure {
 
 impl std::error::Error for HtmlFailure {}
 
-impl purrdf_hash::error::StructuredError for HtmlFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HtmlFailure {
+    thin_rust_error::error_visit! {
         @record self { diagnostics, _allocation } => "text-html-diagnostics" {
-            "diagnostics" => List(self.diagnostics.iter().map(|value| purrdf_hash::error::ErrorValue::Cause(value))),
+            "diagnostics" => List(self.diagnostics.iter().map(|value| thin_rust_error::ErrorValue::Cause(value))),
         }
     }
 }
@@ -505,7 +505,8 @@ mod tests {
     use super::TextError;
 
     #[global_allocator]
-    static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+    static GLOBAL: thin_rust_alloc_probe::CountingAllocator =
+        thin_rust_alloc_probe::CountingAllocator;
 
     #[test]
     fn bounded_html_failure_retains_diagnostics_and_refunds_original_grants() {
@@ -609,7 +610,7 @@ mod tests {
                     .unwrap(),
                 "e"
             );
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let error = analyzer.terms_owned(&input, &capability).unwrap_err();
             let retained_bytes = window.close().retained_bytes;
             drop(input);
@@ -630,7 +631,7 @@ mod tests {
                     .to_string();
             assert_eq!(error.to_string(), expected);
             let buffer = Vec::with_capacity(4);
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let copy = error.clone();
             let converted: EvalError = error.into();
             let EvalError::RetainedNativeFailure(retained) = &converted else {
@@ -664,16 +665,16 @@ mod tests {
 
     #[test]
     fn native_workspace_layout_refusal_is_inspectable_without_allocation() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
         use std::error::Error;
+        use thin_rust_error::ErrorValue;
 
         let workspace = purrdf_sparql_eval::WorkspaceCapability::resident();
         let mut values = Vec::<u64>::new();
         let mut allocation = None;
         let root = Vec::with_capacity(1);
         let fields = Vec::new();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let error = crate::query_workspace::admitted(workspace.reserve_vec(
             &mut values,
             &mut allocation,
@@ -706,13 +707,13 @@ mod tests {
 
     #[test]
     fn dictionary_population_refusal_keeps_widened_count_and_original_cause() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
         use std::error::Error;
+        use thin_rust_error::ErrorValue;
 
         let error = super::term_ordinal(u32::MAX as usize).unwrap_err();
         let buffer = Vec::with_capacity(3);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let fields = Capture::read_with_buffer(&error, buffer);
         let measured = window.close();
         assert_eq!(measured.allocations, 0);
@@ -750,7 +751,7 @@ mod tests {
         assert_eq!(captured.code, "text-config-caller-message");
         assert!(matches!(
             captured.field("message"),
-            purrdf_hash::error::ErrorValue::Message("caller text")
+            thin_rust_error::ErrorValue::Message("caller text")
         ));
     }
 
@@ -820,7 +821,7 @@ mod tests {
         assert_eq!(fields.code, "text-phonetic-surface-word-count");
         assert!(matches!(
             fields.field("observed"),
-            purrdf_hash::error::ErrorValue::Unsigned(3)
+            thin_rust_error::ErrorValue::Unsigned(3)
         ));
         assert_eq!(converted.to_string(), expected.to_string());
     }

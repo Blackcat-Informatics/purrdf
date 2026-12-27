@@ -20,8 +20,8 @@ pub enum PatternInputError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for PatternInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PatternInputError {
+    thin_rust_error::error_visit! {
         Character { character } => "geo-pattern-character" { "character" => Character(*character) },
         Length { input, count } => "geo-pattern-length" {
             "input" => Text(input), "count" => Unsigned(*count as u128), "expected" => Unsigned(9)

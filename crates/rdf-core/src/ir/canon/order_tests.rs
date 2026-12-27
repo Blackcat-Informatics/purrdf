@@ -136,8 +136,8 @@ impl std::fmt::Display for TableFault {
 
 impl std::error::Error for TableFault {}
 
-impl purrdf_hash::error::StructuredError for TableFault {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for TableFault {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant("table-fault");
     }
 }

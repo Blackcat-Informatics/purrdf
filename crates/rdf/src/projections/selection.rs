@@ -93,7 +93,7 @@ impl FromJson for GraphSelection {
     /// `{"kind": "all"}` or `{"kind": "include", "default_graph",
     /// "named_graphs"}`, validated as [`GraphSelection::include`] validates.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let (tag, mut fields) = purrdf_model::json::tagged(
+        let (tag, mut fields) = purrdf_lex::json::record::tagged(
             value,
             "internally tagged enum GraphSelection",
             "kind",
@@ -219,7 +219,7 @@ impl SubjectSelector {
     }
 }
 
-purrdf_model::json_record!(SubjectSelector as "struct SubjectSelector" {
+purrdf_lex::json_record!(SubjectSelector as "struct SubjectSelector" {
     "type_predicate" => type_predicate: optional,
     "any_types" => any_types: required,
     "all_types" => all_types: required,

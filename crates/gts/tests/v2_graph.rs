@@ -1917,7 +1917,7 @@ fn a_complete_opaque_item_puts_the_dictionary_in_doubt_after_the_scan() {
     let refusal = graph.into_complete_rdf().unwrap_err();
     assert_eq!(refusal.offset, row_offset + 1);
     let fields = purrdf_testkit::error_capture::Capture::read(&refusal).child("failure");
-    use purrdf_hash::error::ErrorValue;
+    use thin_rust_error::ErrorValue;
     assert_eq!(fields.code, "gts-v2-read-item-capacity");
     assert!(matches!(fields.field("limit"), ErrorValue::Unsigned(3)));
     assert!(
@@ -3624,7 +3624,7 @@ fn refused_value_remains_a_candidate_for_later_terms() {
     for (rebuild, count) in [(refused, 11), (latched, 7)] {
         let state = purrdf_testkit::error_capture::Capture::read(rebuild).child("state");
         assert!(
-            matches!(state.field("count"), purrdf_hash::error::ErrorValue::ByteCount(actual) if actual == count)
+            matches!(state.field("count"), thin_rust_error::ErrorValue::ByteCount(actual) if actual == count)
         );
     }
 }

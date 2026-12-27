@@ -3154,11 +3154,11 @@ mod tests {
         let fields = purrdf_testkit::error_capture::Capture::read(&error).child("cause");
         assert!(matches!(
             fields.field("path"),
-            purrdf_hash::error::ErrorValue::Text("b.py")
+            thin_rust_error::ErrorValue::Text("b.py")
         ));
         for (field, expected) in [("current", 4), ("attempted", 3), ("total", 7), ("limit", 6)] {
             assert!(
-                matches!(fields.field(field),purrdf_hash::error::ErrorValue::ByteCount(value) if value==expected)
+                matches!(fields.field(field),thin_rust_error::ErrorValue::ByteCount(value) if value==expected)
             );
         }
         assert!(matches!(

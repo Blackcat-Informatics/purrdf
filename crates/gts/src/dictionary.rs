@@ -9,8 +9,8 @@
 
 use core::fmt;
 use core::ops::Deref;
-use purrdf_hash::error::IoFailure;
 use purrdf_lex::allocation::{SharedOwned, StorageError};
+use thin_rust_error::IoFailure;
 
 use crate::model::{Term, Triple3};
 use crate::wire::TornAppendError;
@@ -131,8 +131,8 @@ impl std::error::Error for DictionaryError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for DictionaryError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DictionaryError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "gts-dictionary-storage" { "cause" => Cause(cause) },
         Io(cause) => "gts-dictionary-io" { "cause" => Cause(cause) },
         Replay(cause) => "gts-dictionary-replay" { "cause" => Cause(cause) },
@@ -152,7 +152,7 @@ impl purrdf_hash::error::StructuredError for DictionaryError {
     }
 }
 
-purrdf_lex::variant_from!(DictionaryError {
+thin_rust_error::variant_from!(DictionaryError {
     Storage(StorageError),
     Io(IoFailure),
 });

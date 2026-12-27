@@ -47,8 +47,8 @@ pub enum IriComponent {
     Fragment,
 }
 
-impl purrdf_hash::error::StructuredError for IriComponent {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for IriComponent {
+    thin_rust_error::error_visit! {
         Lexical => "glob-iri-lexical" {}, Scheme => "glob-iri-scheme" {},
         Authority => "glob-iri-authority" {}, Path => "glob-iri-path" {},
         Query => "glob-iri-query" {}, Fragment => "glob-iri-fragment" {},
@@ -74,8 +74,8 @@ pub enum SyntaxReason {
     NamedClass,
 }
 
-impl purrdf_hash::error::StructuredError for SyntaxReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SyntaxReason {
+    thin_rust_error::error_visit! {
         TrailingEscape => "glob-trailing-escape" {}, UnclosedClass => "glob-unclosed-class" {},
         EmptyClass => "glob-empty-class" {}, ReversedRange => "glob-reversed-range" {},
         BraceAlternative => "glob-brace-alternative" {},
@@ -107,10 +107,10 @@ impl std::fmt::Display for CompileError {
         }
     }
 }
-purrdf_hash::error_sources!(CompileError, Storage);
-purrdf_lex::variant_from!(CompileError { Storage(StorageError) });
-impl purrdf_hash::error::StructuredError for CompileError {
-    purrdf_hash::error_visit! {
+thin_rust_error::error_sources!(CompileError, Storage);
+thin_rust_error::variant_from!(CompileError { Storage(StorageError) });
+impl thin_rust_error::StructuredError for CompileError {
+    thin_rust_error::error_visit! {
         Syntax { offset, reason } => "glob-syntax" {
             "offset" => ByteCount(*offset as u128), "reason" => Cause(reason)
         },
@@ -156,8 +156,8 @@ impl std::fmt::Display for MatchError {
     }
 }
 impl std::error::Error for MatchError {}
-impl purrdf_hash::error::StructuredError for MatchError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MatchError {
+    thin_rust_error::error_visit! {
         WorkExceeded { consumed, limit, offset } => "glob-work-exceeded" {
             "consumed" => Unsigned(u128::from(*consumed)),
             "attempted" => Unsigned(u128::from(*consumed) + 1),

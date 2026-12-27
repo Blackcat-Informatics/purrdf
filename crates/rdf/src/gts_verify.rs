@@ -534,15 +534,15 @@ mod tests {
             assert_eq!(missing.len(), 1);
             assert!(matches!(
                 missing[0].field("term_id"),
-                purrdf_hash::error::ErrorValue::Unsigned(0)
+                thin_rust_error::ErrorValue::Unsigned(0)
             ));
             assert!(
-                matches!(missing[0].field("digest"), purrdf_hash::error::ErrorValue::Bytes(value) if value == [0xab; 32])
+                matches!(missing[0].field("digest"), thin_rust_error::ErrorValue::Bytes(value) if value == [0xab; 32])
             );
             let proof = missing[0].child("cause");
             assert_eq!(proof.code, "gts-proof-not-covered");
             assert!(
-                matches!(proof.field("target"), purrdf_hash::error::ErrorValue::Bytes(value) if value == [0xab; 32])
+                matches!(proof.field("target"), thin_rust_error::ErrorValue::Bytes(value) if value == [0xab; 32])
             );
         }
         let detail = err.detail.unwrap_or_default();

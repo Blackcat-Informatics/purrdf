@@ -19,8 +19,8 @@ pub enum TaylorScratchError {
     /// Checked native layout, physical allocator or original admission refusal.
     Storage(StorageError),
 }
-impl purrdf_hash::error::StructuredError for TaylorScratchError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TaylorScratchError {
+    thin_rust_error::error_visit! {
         InUse => "taylor-scratch-in-use" {},
         InvalidInitializer => "taylor-scratch-invalid-initializer" {},
         Storage(error) => "taylor-scratch-storage" { "cause" => Cause(error) },
@@ -215,12 +215,12 @@ mod native_owner_tests {
     use super::{TaylorScratch, TaylorScratchError};
     use crate::bigint::scratch::native_owner_tests::Storage;
     use crate::math::{CoordinateMath, FixedInterval, MathLimits};
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_lex::allocation::StorageError;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     fn zero() -> FixedInterval {
         let mut math = CoordinateMath::new(MathLimits {

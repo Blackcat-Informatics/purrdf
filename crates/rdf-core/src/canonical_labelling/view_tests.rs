@@ -734,7 +734,7 @@ fn a_payload_shared_by_records_is_admitted_once() {
 /// its engine figures.
 #[test]
 fn a_limit_refusal_exposes_its_fields_to_structured_inspection() {
-    use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+    use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
     #[derive(Default)]
     struct Fields {
         variants: Vec<&'static str>,

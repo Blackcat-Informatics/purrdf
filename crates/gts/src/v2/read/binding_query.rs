@@ -12,7 +12,7 @@ use crate::v2::{
     SourceDecision, SourceIndexEntry, SourceIndexFamily, Suppression, TermId,
 };
 use purrdf_core::gallop::run_end;
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError, visit_list};
 
 /// Exact blob referent and inclusive limits for each reference index.
 #[derive(Clone, Copy, Debug)]
@@ -38,7 +38,7 @@ pub struct SourceRestriction {
 }
 
 impl StructuredError for crate::v2::SummaryClaim {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Verified=>"gts-summary-verified"{},
         Unverified=>"gts-summary-unverified"{},
         Contradicted=>"gts-summary-contradicted"{},
@@ -46,14 +46,14 @@ impl StructuredError for crate::v2::SummaryClaim {
 }
 
 impl StructuredError for crate::v2::SummaryLaw {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Candidate=>"gts-summary-candidate"{},
         ExclusionAttested=>"gts-summary-exclusion-attested"{},
     }
 }
 
 impl StructuredError for SourceRestriction {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { index, signer, locations } => "gts-source-restriction" {
             "segment" => Unsigned(u128::from(self.index.segment)),
             "position" => Unsigned(u128::from(self.index.position)),

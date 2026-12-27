@@ -3,8 +3,6 @@
 
 //! Borrowed native TEXT refusals remain complete after their inputs disappear.
 
-use purrdf_alloc_probe::CurrentThreadWindow;
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_sparql_eval::EvalError;
 use purrdf_testkit::error_capture::{Capture, Event};
 use purrdf_text::phonetic::DoubleMetaphone;
@@ -12,9 +10,11 @@ use purrdf_text::{
     Analyzer, AnalyzerProfile, InputMode, SubstringLimits, SurfaceIndex, TextDeltaError, TextError,
 };
 use std::error::Error;
+use thin_rust_alloc_probe::CurrentThreadWindow;
+use thin_rust_error::{ErrorValue, StructuredError};
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn cause<'a>(fields: &Capture<'a>) -> &'a dyn StructuredError {
     let ErrorValue::Cause(cause) = fields.field("cause") else {
@@ -225,13 +225,15 @@ fn delta_coverage_keeps_original_term_and_full_width_populations() {
     ] {
         assert!(matches!(fields.field(name), ErrorValue::Unsigned(value) if value == expected));
     }
-    let ErrorValue::Term(value) = fields.field("predicate") else {
+    let ErrorValue::Record(value) = fields.field("predicate") else {
         panic!("the predicate remains a borrowed RDF term");
     };
     let predicate = Capture::read(value);
     assert_eq!(predicate.code, "rdf-term-iri");
-    assert!(matches!(predicate.field("iri"), ErrorValue::Iri(value)
-        if value == "https://example.org/original/predicate"));
+    assert!(
+        matches!(predicate.field("iri"), ErrorValue::Identifier(value)
+        if value == "https://example.org/original/predicate")
+    );
     assert!(error.source().is_none());
 }
 
@@ -401,7 +403,7 @@ fn configuration_predicates_keep_terms_and_original_iri_causes() {
     .into();
     let cause = Capture::read(&error).child("cause").child("cause");
     assert_eq!(cause.code, "text-config-named-graph");
-    assert!(matches!(cause.field("graph"), ErrorValue::Term(_)));
+    assert!(matches!(cause.field("graph"), ErrorValue::Record(_)));
     let error: EvalError = RankingProfile::single_field()
         .field_for(&TermValue::iri("https://example.org/a b"))
         .unwrap_err()
@@ -410,7 +412,7 @@ fn configuration_predicates_keep_terms_and_original_iri_causes() {
     assert_eq!(cause.code, "text-config-ranking-iri");
     assert!(matches!(
         cause.field("iri"),
-        ErrorValue::Iri("https://example.org/a b")
+        ErrorValue::Identifier("https://example.org/a b")
     ));
     assert!(matches!(cause.field("cause"), ErrorValue::Cause(_)));
 }
@@ -588,7 +590,7 @@ fn current_registration_and_surface_guards_retain_original_coordinates() {
     drop(predicate);
     let fields = Capture::read(&cloned).child("cause").child("cause");
     assert_eq!(fields.code, "text-config-phrase-predicate");
-    assert!(matches!(fields.field("predicate"), ErrorValue::Term(_)));
+    assert!(matches!(fields.field("predicate"), ErrorValue::Record(_)));
     let surface = index.surface_index().unwrap();
     let generation = surface.generation();
     // Empty additions remain a no-op even when the coordinate owners differ.

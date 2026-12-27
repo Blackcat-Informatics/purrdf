@@ -799,8 +799,8 @@ pub enum RuleLimit {
     JoinSteps,
 }
 
-impl purrdf_hash::error::StructuredError for RuleLimit {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RuleLimit {
+    thin_rust_error::error_visit! {
         TermGeneratingRounds => "rule-limit-term-generating-rounds" {},
         GeneratedTerms => "rule-limit-generated-terms" {},
         StoredFacts => "rule-limit-stored-facts" {},
@@ -831,15 +831,15 @@ pub struct RuleLimitExceeded {
     knob: String,
 }
 
-impl purrdf_hash::error::StructuredError for RuleLimitExceeded {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RuleLimitExceeded {
+    thin_rust_error::error_visit! {
         @record self { usage, limit, observed, permitted, stated, input_terms, rules, indices, knob }
         => "shacl-rule-limit-exceeded" {
             "usage" => Record(&self.usage), "limit" => Record(&self.limit),
             "observed" => Unsigned(u128::from(self.observed)), "permitted" => Unsigned(u128::from(self.permitted)),
             "stated" => Boolean(self.stated), "input_terms" => Unsigned(u128::from(self.input_terms)),
-            "rules" => List(self.rules.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
-            "indices" => List(self.indices.iter().map(|value| purrdf_hash::error::ErrorValue::Unsigned(*value as u128))),
+            "rules" => List(self.rules.iter().map(|value| thin_rust_error::ErrorValue::Text(value))),
+            "indices" => List(self.indices.iter().map(|value| thin_rust_error::ErrorValue::Unsigned(*value as u128))),
             "knob" => Text(&self.knob),
         }
     }
@@ -995,8 +995,8 @@ pub struct RuleExecutionError {
     pub coordinates: RuleCoordinates,
 }
 
-impl purrdf_hash::error::StructuredError for RuleExecutionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RuleExecutionError {
+    thin_rust_error::error_visit! {
         @record self { cause, coordinates } => "shacl-rule-execution" {
             "cause" => Cause(self.cause.as_ref()), "coordinates" => Record(&self.coordinates),
         }
@@ -1074,8 +1074,8 @@ pub enum RulesError {
     Failed(String),
 }
 
-impl purrdf_hash::error::StructuredError for RulesError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RulesError {
+    thin_rust_error::error_visit! {
         Execution(cause) => "shacl-rules-execution" { "cause" => Cause(cause.as_ref()) },
         Shapes(cause) => "shacl-rules-shapes" { "cause" => Cause(cause) },
         LimitExceeded(cause) => "shacl-rules-limit-exceeded" { "cause" => Cause(cause.as_ref()) },
@@ -1164,7 +1164,7 @@ impl std::error::Error for RulesError {
     }
 }
 
-purrdf_lex::variant_from!(RulesError {
+thin_rust_error::variant_from!(RulesError {
     Shapes(crate::error::ShapesError),
     Failed(String),
 });

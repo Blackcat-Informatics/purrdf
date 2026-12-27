@@ -248,6 +248,90 @@ fn usage_errors_are_frozen_and_exit_two() {
     purrdf_testkit::assert_golden!("command_line_usage_errors.txt", &out);
 }
 
+/// The values an option accepts, read from the refusal of a value outside its set.
+fn allowed(command: &str, option: &str) -> Vec<String> {
+    let exit = ends(&[command, option, "no-such-value"]);
+    let Some((_, listed)) = exit.stderr.split_once("allowed: ") else {
+        panic!("{command} {option} lists no values: {}", exit.stderr);
+    };
+    let listed = listed.lines().next().unwrap_or_default();
+    listed.split(", ").map(str::to_owned).collect()
+}
+
+/// The conversions the command offers are a contract: a script names these formats and
+/// profiles, so a set that shrinks or grows is a change of the interface.
+#[test]
+fn the_offered_conversions_are_the_complete_set() {
+    const RDF: [&str; 9] = [
+        "turtle",
+        "trig",
+        "ntriples",
+        "nquads",
+        "rdfxml",
+        "trix",
+        "hextuples",
+        "jsonld",
+        "yamlld",
+    ];
+    const LIFT: [&str; 10] = [
+        "lpg-csv",
+        "neo4j-csv",
+        "open-cypher",
+        "graphml",
+        "csvw-exact",
+        "croissant-1.1",
+        "ro-crate-1.3",
+        "datacite-4.6",
+        "dcat-3",
+        "frictionless-data-package-1",
+    ];
+    // These profiles are written only; no lift reads them.
+    const WRITE_ONLY: [&str; 6] = [
+        "csvw-terms",
+        "okf-terms",
+        "obo-graphs",
+        "skos",
+        "dcat-rdf",
+        "void",
+    ];
+    let set = |parts: &[&[&str]]| {
+        let mut names: Vec<String> = parts.concat().into_iter().map(str::to_owned).collect();
+        names.sort_unstable();
+        names
+    };
+    let carriers = set(&[&RDF, &["pack", "gts"]]);
+    for (command, option, expected) in [
+        ("convert", "--from", carriers.clone()),
+        ("convert", "--to", carriers.clone()),
+        (
+            "query",
+            "--results-format",
+            set(&[&["json", "xml", "csv", "tsv"], &RDF]),
+        ),
+        ("validate", "--from", carriers.clone()),
+        ("validate", "--format", set(&[&RDF, &["sarif"]])),
+        ("project", "--from", carriers),
+        ("project", "--profile", set(&[&LIFT, &WRITE_ONLY])),
+        ("lift", "--profile", set(&[&LIFT])),
+        ("lift", "--to", set(&[&RDF])),
+    ] {
+        let mut offered = allowed(command, option);
+        offered.sort_unstable();
+        assert_eq!(offered, expected, "{command} {option}");
+    }
+    let yaml_source: Vec<Vec<String>> = command_paths()
+        .into_iter()
+        .filter(|path| path.len() == 2 && path[0] == "yaml-source")
+        .collect();
+    assert_eq!(
+        yaml_source,
+        [
+            ["yaml-source", "export"].map(str::to_owned),
+            ["yaml-source", "reconstruct"].map(str::to_owned),
+        ]
+    );
+}
+
 /// One refusal and the neighbouring valid input that must still be accepted.
 struct Pair {
     refusal: &'static str,
@@ -261,13 +345,13 @@ const PAIRS: &[Pair] = &[
     Pair {
         refusal: "an unknown option",
         invalid: &["convert", "--nonexistent-flag"],
-        names: &["unexpected argument '--nonexistent-flag' found"],
+        names: &["unknown argument '--nonexistent-flag'"],
         valid: &["convert", "--canonical"],
     },
     Pair {
         refusal: "a missing required option",
         invalid: &["query", "ASK {}"],
-        names: &["required arguments were not provided", "--data <DATA>"],
+        names: &["missing required arguments", "--data <DATA>"],
         valid: &["query", "--data", "d.ttl", "ASK {}"],
     },
     Pair {
@@ -283,7 +367,7 @@ const PAIRS: &[Pair] = &[
             "--pattern",
             "q.ttl",
         ],
-        names: &["cannot be used with", "--pattern <FILE>"],
+        names: &["cannot be used together", "--pattern <FILE>"],
         valid: &[
             "entails",
             "--regime",
@@ -297,22 +381,19 @@ const PAIRS: &[Pair] = &[
     Pair {
         refusal: "an out-of-set enum value",
         invalid: &["convert", "--to", "nope"],
-        names: &[
-            "invalid value 'nope' for '--to <TO>'",
-            "[possible values: turtle, trig,",
-        ],
+        names: &["the value 'nope' for --to <TO>", "allowed: turtle, trig,"],
         valid: &["convert", "--to", "turtle"],
     },
     Pair {
         refusal: "an alias of an enum value",
         invalid: &["convert", "--to", "TTL"],
-        names: &["invalid value 'TTL' for '--to <TO>'"],
+        names: &["the value 'TTL' for --to <TO>"],
         valid: &["convert", "--to", "ttl"],
     },
     Pair {
         refusal: "a repeated single-valued option",
         invalid: &["convert", "--from", "turtle", "--from", "trig"],
-        names: &["the argument '--from <FROM>' cannot be used multiple times"],
+        names: &["the option --from <FROM> may be given only once"],
         valid: &["convert", "--from", "turtle"],
     },
     Pair {
@@ -324,66 +405,63 @@ const PAIRS: &[Pair] = &[
             "--report=a",
             "--report=b",
         ],
-        names: &["the argument '--report[=<PATH>]' cannot be used multiple times"],
+        names: &["the option --report[=<PATH>] may be given only once"],
         valid: &["convert", "--entailment", "rdfs", "--report=a"],
     },
     Pair {
         refusal: "a missing value after an option",
         invalid: &["query", "--data"],
-        names: &["a value is required for '--data <DATA>' but none was supplied"],
+        names: &["no value was given for --data <DATA>"],
         valid: &["query", "--data", "d.ttl", "ASK {}"],
     },
     Pair {
         refusal: "a missing value before the next option",
         invalid: &["convert", "--from", "--canonical"],
-        names: &[
-            "a value is required for '--from <FROM>'",
-            "[possible values:",
-        ],
+        names: &["no value was given for --from <FROM>", "allowed:"],
         valid: &["convert", "--from", "turtle", "--canonical"],
     },
     Pair {
         refusal: "a value attached to a switch",
         invalid: &["convert", "--canonical=yes"],
-        names: &["unexpected value 'yes' for '--canonical'"],
+        names: &["the option --canonical takes no value, but 'yes' was given"],
         valid: &["convert", "--canonical"],
     },
     Pair {
         refusal: "an optional value taking the next word",
         invalid: &["--loss-ledger", "out.txt", "convert"],
-        names: &["unrecognized subcommand 'out.txt'"],
+        names: &["no subcommand is named 'out.txt'"],
         valid: &["--loss-ledger=out.txt", "convert"],
     },
     Pair {
         refusal: "a malformed number",
         invalid: &["query", "--data", "d.ttl", "ASK {}", "--fuel", "many"],
-        names: &["invalid value 'many' for '--fuel <UNITS>'", "invalid digit"],
+        names: &["the value 'many' for --fuel <UNITS>", "invalid digit"],
         valid: &["query", "--data", "d.ttl", "ASK {}", "--fuel", "10"],
     },
     Pair {
         refusal: "a surplus positional argument",
         invalid: &["convert", "a", "b", "c"],
-        names: &["unexpected argument 'c' found"],
+        names: &["unknown argument 'c'"],
         valid: &["convert", "a", "b"],
     },
     Pair {
         refusal: "a dangling option after the terminator is not one",
         invalid: &["query", "--data", "d.ttl", "-q"],
-        names: &["unexpected argument '-q' found"],
+        names: &["unknown argument '-q'"],
         valid: &["query", "--data", "d.ttl", "--", "-q"],
     },
     Pair {
         refusal: "a subcommand that does not exist",
         invalid: &["pack", "bogus"],
-        names: &["unrecognized subcommand 'bogus'"],
+        names: &["no subcommand is named 'bogus'"],
         valid: &["pack", "verify", "p.pack"],
     },
     Pair {
         refusal: "a relation between two options",
         invalid: &["convert", "--canonical-search", "5"],
         names: &[
-            "the argument '--canonical-search <CANONICAL_SEARCH>' requires",
-            "'--canonicalization-receipts <DEST>'",
+            "the option --canonical-search <CANONICAL_SEARCH> needs",
+            "--canonicalization-receipts <DEST>",
         ],
         valid: &[
             "convert",
@@ -442,7 +520,7 @@ fn hyphen_values_and_the_terminator_are_values() {
         }
     }
     let exit = ends(&["convert", "-in.ttl"]);
-    assert!(exit.stderr.contains("unexpected argument '-in.ttl' found"));
+    assert!(exit.stderr.contains("unknown argument '-in.ttl'"));
 }
 
 #[cfg(unix)]
@@ -466,7 +544,7 @@ mod non_utf8 {
         assert_eq!(exit.status, 2);
         assert!(
             exit.stderr
-                .contains("invalid UTF-8 value for '--from <FROM>'"),
+                .contains("the value for --from <FROM> is not valid UTF-8 text"),
             "{}",
             exit.stderr
         );

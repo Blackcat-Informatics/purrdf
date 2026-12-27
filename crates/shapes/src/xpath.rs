@@ -53,8 +53,8 @@ pub enum XPathValidationError {
     CachePoisoned,
 }
 
-impl purrdf_hash::error::StructuredError for XPathValidationError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for XPathValidationError {
+    thin_rust_error::error_visit! {
         RuleExecution { cause, coordinates } => "shacl-xpath-rule-execution" {
             "cause" => Cause(cause.as_ref()), "coordinates" => Record(coordinates.as_ref()),
         },
@@ -68,7 +68,7 @@ impl purrdf_hash::error::StructuredError for XPathValidationError {
     }
 }
 
-purrdf_lex::variant_from!(XPathValidationError {
+thin_rust_error::variant_from!(XPathValidationError {
     Shapes(ShapesError), Pattern(xpath::Error), Query(RdfDiagnostic), Execution(String),
     Preparation(crate::product::ShapesProductError)
 });
@@ -251,7 +251,7 @@ pub(crate) enum Cause {
     CachePoisoned,
 }
 
-purrdf_lex::variant_from!(Cause { Preparation(crate::product::ShapesProductError) });
+thin_rust_error::variant_from!(Cause { Preparation(crate::product::ShapesProductError) });
 
 impl Cause {
     pub(crate) fn into_public(self) -> XPathValidationError {

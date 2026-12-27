@@ -9,7 +9,7 @@ use std::sync::Arc;
 mod text_fixture;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 use purrdf_core::{
     BlankScope, DatasetView, GlobalTermId, GraphMatch, QuadIds, RdfTextDirection,
@@ -100,13 +100,13 @@ fn construction_limits_grow_on_input_instead_of_reserving_their_ceilings() {
         SegmentedBuildLimits::new(u32::MAX - 1, u32::MAX, u32::MAX, 1024, 4).unwrap(),
     ] {
         let limits = limits.with_first_term_index(first).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let mut builder = SegmentedBuilder::new(limits).unwrap();
         let empty = window.close();
         assert_eq!(empty.allocations, 0);
         assert_eq!(empty.retained_bytes, 0);
         let mut ids = Vec::with_capacity(values.len());
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
         for &object in &ids {
             builder
@@ -681,7 +681,7 @@ fn compression_candidates_do_not_allocate_record_count_physical_blocks() {
     .unwrap();
     let mut ids = Vec::new();
     builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let image = builder.seal().unwrap();
     let measured = window.close();
     println!(
@@ -823,7 +823,7 @@ fn compressed_archival_literals_preserve_rdf12_values_and_admitted_workspace() {
     // The five dictionary blocks and packed reverse block fit this warm cache
     // under the original two-MB physical and ten-MB cumulative I/O ceilings.
     let read = session(&certified, 8);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     for (&id, value) in ids.iter().zip(&values) {
         assert_eq!(read.term_value(id).unwrap(), *value);
         assert_eq!(read.term_id_by_value(value).unwrap(), Some(id));
@@ -921,7 +921,7 @@ fn rdf12_references_empty_graphs_and_streamed_lines_survive() {
             })
             .unwrap();
         builder.declare_named_graph(ids[6]).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let count = builder.statement_count();
         let measured = window.close();
         assert_eq!(
@@ -1199,7 +1199,7 @@ fn charged_read_peak_covers_measured_allocations_including_streamed_output() {
     let mut drain = purrdf_core::sink::Measure::default();
     // Provider-owned immutable fixture bytes exist before this window. The read
     // session must charge all of its own cache, index, scratch, sink and evidence.
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let read = SegmentedSession::open(
         provider,
         image.receipt(),

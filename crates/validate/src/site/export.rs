@@ -12,7 +12,7 @@ use purrdf_hash::{
     blake3,
     hex::{self, Digest32},
 };
-use purrdf_model::json::record_string;
+use purrdf_lex::json::record::record_string;
 use purrdf_rdf::{
     gts::dataset_from_gts_v2_snapshot,
     projections::GraphSelection,

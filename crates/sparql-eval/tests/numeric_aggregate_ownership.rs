@@ -6,15 +6,15 @@
 mod support;
 use purrdf_core::DatasetView;
 
-use purrdf_alloc_probe::CurrentThreadWindow;
 use purrdf_core::{SegmentedError, TermValue};
 use purrdf_sparql_eval::{FallibleSparqlError, NativeSparqlEngine, QueryGovernors, QueryOptions};
 use purrdf_xsd::datatype::{XSD_DECIMAL, XSD_DOUBLE, XSD_DURATION, XSD_INTEGER};
 use purrdf_xsd::exact::DivisionPolicy;
 use support::segmented::{CEILING, fixture, open};
+use thin_rust_alloc_probe::CurrentThreadWindow;
 
 #[global_allocator]
-static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static GLOBAL: thin_rust_alloc_probe::CountingAllocator = thin_rust_alloc_probe::CountingAllocator;
 
 fn pair_query(integer: &str) -> String {
     format!(

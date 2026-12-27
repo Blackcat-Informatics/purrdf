@@ -5,13 +5,13 @@
 
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{
     DatasetView, FallibleDatasetView, QuadIds, RdfDataset, RdfDatasetBuilder, SegmentedBuildLimits,
     SegmentedBuilder, SegmentedLayer, SegmentedLayerMetadata, SegmentedReadLimits,
     SegmentedResidentHead, SegmentedStack, TermFactory, TermValue,
 };
 use purrdf_text::{Analyzer, GraphSelector, HanCharacterIndex, TextIndex, TextIndexConfig};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -85,7 +85,7 @@ fn limits() -> SegmentedReadLimits {
 
 fn build<D: DatasetView>(source: &D, config: &TextIndexConfig, han: bool) -> TextIndex
 where
-    D::ReadError: purrdf_hash::error::StructuredError,
+    D::ReadError: thin_rust_error::StructuredError,
 {
     if han {
         HanCharacterIndex::from_dataset(source, config)

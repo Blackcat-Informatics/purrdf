@@ -33,7 +33,7 @@ fn snapshot(
 }
 
 fn refusal(error: Error) -> Json {
-    use purrdf_model::layout::LayoutError;
+    use purrdf_layout::LayoutError;
     Json::from(match error {
         Error::Layout(LayoutError::Overlap { .. }) | Error::Invalid => "invalid",
         Error::Layout(LayoutError::Overflow { .. }) | Error::Overflow => "overflow",

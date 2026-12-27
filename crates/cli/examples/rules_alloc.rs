@@ -5,7 +5,7 @@
 //! `PURRDF_RULES_ALLOC_RECEIPT` names a mandatory separate receipt file. This
 //! instrument is deliberately separate from production latency measurements.
 
-use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
+use thin_rust_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

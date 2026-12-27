@@ -70,8 +70,8 @@ pub(crate) const LATER_NATIVE_ROLES: &[&str] = &{
     ]
 };
 
-impl purrdf_hash::error::StructuredError for ShaclProfile {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+impl thin_rust_error::StructuredError for ShaclProfile {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
         visitor.variant(match self {
             Self(Identity::Legacy) => "shacl-profile-legacy",
             Self(Identity::Recommendation) => "shacl-profile-rec-2017-07-20",
@@ -392,8 +392,8 @@ impl fmt::Display for UnsupportedProfile {
 
 impl std::error::Error for UnsupportedProfile {}
 
-impl purrdf_hash::error::StructuredError for UnsupportedProfile {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnsupportedProfile {
+    thin_rust_error::error_visit! {
         @record self { id } => "shacl-unsupported-profile" { "id" => Text(&self.id) }
     }
 }
@@ -444,8 +444,8 @@ impl fmt::Display for XPathProfileConflict {
 
 impl std::error::Error for XPathProfileConflict {}
 
-impl purrdf_hash::error::StructuredError for XPathProfileConflict {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for XPathProfileConflict {
+    thin_rust_error::error_visit! {
         @record self { profile, required, requested } => "shacl-xpath-profile-conflict" {
             "profile" => Record(&self.profile), "required" => Record(&self.required),
             "requested" => Record(&self.requested),
@@ -615,8 +615,8 @@ pub enum QueryPurpose {
     ScalarExpression,
 }
 
-impl purrdf_hash::error::StructuredError for QueryPurpose {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for QueryPurpose {
+    thin_rust_error::error_visit! {
         SelectConstraint => "shacl-query-select-constraint" {},
         SelectValidator => "shacl-query-select-validator" {},
         AskValidator => "shacl-query-ask-validator" {},
@@ -683,8 +683,8 @@ pub enum AdmissionReason {
     QueryForm,
 }
 
-impl purrdf_hash::error::StructuredError for AdmissionReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AdmissionReason {
+    thin_rust_error::error_visit! {
         ContextualApplication => "shacl-admission-contextual-application" {},
         Minus => "shacl-admission-minus" {},
         Service => "shacl-admission-service" {},
@@ -775,13 +775,13 @@ impl fmt::Display for AdmissionRefusal {
 
 impl std::error::Error for AdmissionRefusal {}
 
-impl purrdf_hash::error::StructuredError for AdmissionRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for AdmissionRefusal {
+    thin_rust_error::error_visit! {
         @record self { profile, purpose, reason, variable } => "shacl-admission-refusal" {
             "profile" => Record(&self.profile), "purpose" => Record(&self.purpose),
             "reason" => Record(&self.reason),
             "variable" => Value(self.variable.as_deref().map_or(
-                purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+                thin_rust_error::ErrorValue::Absent, thin_rust_error::ErrorValue::Text)),
         }
     }
 }

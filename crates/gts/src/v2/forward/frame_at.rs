@@ -185,8 +185,8 @@ impl std::error::Error for FrameAtError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for FrameAtError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FrameAtError {
+    thin_rust_error::error_visit! {
         OutOfRange { offset, length } => "gts-v2-frame-at-range" {
             "offset" => Unsigned(u128::from(*offset)), "length" => ByteCount(u128::from(*length)),
         },
@@ -199,8 +199,8 @@ impl purrdf_hash::error::StructuredError for FrameAtError {
         Malformed(cause) => "gts-v2-frame-at-malformed" { "cause" => Cause(cause) },
         UnknownFrameType(code) => "gts-v2-frame-at-unknown-type" {
             "code" => Value(code.map_or(
-                purrdf_hash::error::ErrorValue::Absent,
-                |code| purrdf_hash::error::ErrorValue::Unsigned(u128::from(code)),
+                thin_rust_error::ErrorValue::Absent,
+                |code| thin_rust_error::ErrorValue::Unsigned(u128::from(code)),
             )),
         },
         StoredCheck => "gts-v2-frame-at-stored-check" {},

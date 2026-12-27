@@ -754,8 +754,8 @@ impl std::fmt::Display for NegativeCeiling {
 }
 
 impl std::error::Error for NegativeCeiling {}
-impl purrdf_hash::error::StructuredError for NegativeCeiling {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for NegativeCeiling {
+    thin_rust_error::error_visit! {
         @record self {name,value} => "governor-negative-ceiling" {
             "name" => Code(self.name), "value" => Signed(i128::from(self.value)),
         }

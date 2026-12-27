@@ -1685,7 +1685,7 @@ fn a_refused_scan_in_the_first_unreadable_opener_belongs_to_segment_zero() {
         })
         .unwrap();
     assert_eq!(settled, Some(expected));
-    use purrdf_hash::error::ErrorValue;
+    use thin_rust_error::ErrorValue;
     let settled = settled.unwrap();
     let fields = purrdf_testkit::error_capture::Capture::read(&settled);
     assert!(matches!(fields.field("count"), ErrorValue::ByteCount(4096)));

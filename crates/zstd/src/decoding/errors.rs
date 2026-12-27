@@ -92,7 +92,7 @@ impl StdError for FrameHeaderError {
     }
 }
 
-purrdf_lex::variant_from!(FrameHeaderError { FrameDescriptorError(FrameDescriptorError) });
+thin_rust_error::variant_from!(FrameHeaderError { FrameDescriptorError(FrameDescriptorError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -148,7 +148,7 @@ impl StdError for ReadFrameHeaderError {
     }
 }
 
-purrdf_lex::variant_from!(ReadFrameHeaderError { InvalidFrameDescriptor(FrameDescriptorError) });
+thin_rust_error::variant_from!(ReadFrameHeaderError { InvalidFrameDescriptor(FrameDescriptorError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -186,11 +186,11 @@ impl ::core::fmt::Display for BlockHeaderReadError {
     }
 }
 
-purrdf_lex::variant_from!(BlockHeaderReadError { ReadError(Error) });
+thin_rust_error::variant_from!(BlockHeaderReadError { ReadError(Error) });
 
-purrdf_lex::variant_from!(BlockHeaderReadError { BlockTypeError(BlockTypeError) });
+thin_rust_error::variant_from!(BlockHeaderReadError { BlockTypeError(BlockTypeError) });
 
-purrdf_lex::variant_from!(BlockHeaderReadError { BlockSizeError(BlockSizeError) });
+thin_rust_error::variant_from!(BlockHeaderReadError { BlockSizeError(BlockSizeError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -289,17 +289,17 @@ impl fmt::Display for DecompressBlockError {
     }
 }
 
-purrdf_lex::variant_from!(DecompressBlockError { BlockContentReadError(Error) });
+thin_rust_error::variant_from!(DecompressBlockError { BlockContentReadError(Error) });
 
-purrdf_lex::variant_from!(DecompressBlockError { DecompressLiteralsError(DecompressLiteralsError) });
+thin_rust_error::variant_from!(DecompressBlockError { DecompressLiteralsError(DecompressLiteralsError) });
 
-purrdf_lex::variant_from!(DecompressBlockError { LiteralsSectionParseError(LiteralsSectionParseError) });
+thin_rust_error::variant_from!(DecompressBlockError { LiteralsSectionParseError(LiteralsSectionParseError) });
 
-purrdf_lex::variant_from!(DecompressBlockError { SequencesHeaderParseError(SequencesHeaderParseError) });
+thin_rust_error::variant_from!(DecompressBlockError { SequencesHeaderParseError(SequencesHeaderParseError) });
 
-purrdf_lex::variant_from!(DecompressBlockError { DecodeSequenceError(DecodeSequenceError) });
+thin_rust_error::variant_from!(DecompressBlockError { DecodeSequenceError(DecodeSequenceError) });
 
-purrdf_lex::variant_from!(DecompressBlockError { ExecuteSequencesError(ExecuteSequencesError) });
+thin_rust_error::variant_from!(DecompressBlockError { ExecuteSequencesError(ExecuteSequencesError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -363,7 +363,7 @@ impl fmt::Display for DecodeBlockContentError {
     }
 }
 
-purrdf_lex::variant_from!(DecodeBlockContentError { DecompressBlockError(DecompressBlockError) });
+thin_rust_error::variant_from!(DecodeBlockContentError { DecompressBlockError(DecompressBlockError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -492,9 +492,9 @@ impl fmt::Display for DictionaryDecodeError {
     }
 }
 
-purrdf_lex::variant_from!(DictionaryDecodeError { FSETableError(FSETableError) });
+thin_rust_error::variant_from!(DictionaryDecodeError { FSETableError(FSETableError) });
 
-purrdf_lex::variant_from!(DictionaryDecodeError { HuffmanTableError(HuffmanTableError) });
+thin_rust_error::variant_from!(DictionaryDecodeError { HuffmanTableError(HuffmanTableError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -684,13 +684,13 @@ impl fmt::Display for FrameDecoderError {
     }
 }
 
-purrdf_lex::variant_from!(FrameDecoderError { DictionaryDecodeError(DictionaryDecodeError) });
+thin_rust_error::variant_from!(FrameDecoderError { DictionaryDecodeError(DictionaryDecodeError) });
 
-purrdf_lex::variant_from!(FrameDecoderError { FailedToReadBlockHeader(BlockHeaderReadError) });
+thin_rust_error::variant_from!(FrameDecoderError { FailedToReadBlockHeader(BlockHeaderReadError) });
 
-purrdf_lex::variant_from!(FrameDecoderError { FrameHeaderError(FrameHeaderError) });
+thin_rust_error::variant_from!(FrameDecoderError { FrameHeaderError(FrameHeaderError) });
 
-purrdf_lex::variant_from!(FrameDecoderError { ReadFrameHeaderError(ReadFrameHeaderError) });
+thin_rust_error::variant_from!(FrameDecoderError { ReadFrameHeaderError(ReadFrameHeaderError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -773,11 +773,11 @@ impl fmt::Display for DecompressLiteralsError {
     }
 }
 
-purrdf_lex::variant_from!(DecompressLiteralsError { HuffmanDecoderError(HuffmanDecoderError) });
+thin_rust_error::variant_from!(DecompressLiteralsError { HuffmanDecoderError(HuffmanDecoderError) });
 
-purrdf_lex::variant_from!(DecompressLiteralsError { GetBitsError(GetBitsError) });
+thin_rust_error::variant_from!(DecompressLiteralsError { GetBitsError(GetBitsError) });
 
-purrdf_lex::variant_from!(DecompressLiteralsError { HuffmanTableError(HuffmanTableError) });
+thin_rust_error::variant_from!(DecompressLiteralsError { HuffmanTableError(HuffmanTableError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -842,7 +842,7 @@ impl std::error::Error for ExecuteSequencesError {
     }
 }
 
-purrdf_lex::variant_from!(ExecuteSequencesError { DecodebufferError(DecodeBufferError) });
+thin_rust_error::variant_from!(ExecuteSequencesError { DecodebufferError(DecodeBufferError) });
 
 impl From<crate::decoding::buffer_backend::BackendOverflow> for ExecuteSequencesError {
     fn from(val: crate::decoding::buffer_backend::BackendOverflow) -> Self {
@@ -968,11 +968,11 @@ impl fmt::Display for DecodeSequenceError {
     }
 }
 
-purrdf_lex::variant_from!(DecodeSequenceError { GetBitsError(GetBitsError) });
+thin_rust_error::variant_from!(DecodeSequenceError { GetBitsError(GetBitsError) });
 
-purrdf_lex::variant_from!(DecodeSequenceError { FSETableError(FSETableError) });
+thin_rust_error::variant_from!(DecodeSequenceError { FSETableError(FSETableError) });
 
-purrdf_lex::variant_from!(DecodeSequenceError { FSEDecoderError(FSEDecoderError) });
+thin_rust_error::variant_from!(DecodeSequenceError { FSEDecoderError(FSEDecoderError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -1010,7 +1010,7 @@ impl fmt::Display for LiteralsSectionParseError {
     }
 }
 
-purrdf_lex::variant_from!(LiteralsSectionParseError { GetBitsError(GetBitsError) });
+thin_rust_error::variant_from!(LiteralsSectionParseError { GetBitsError(GetBitsError) });
 
 impl fmt::Display for LiteralsSectionType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
@@ -1146,7 +1146,7 @@ impl fmt::Display for FSETableError {
     }
 }
 
-purrdf_lex::variant_from!(FSETableError { GetBitsError(GetBitsError) });
+thin_rust_error::variant_from!(FSETableError { GetBitsError(GetBitsError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -1197,7 +1197,7 @@ impl fmt::Display for FSEDecoderError {
     }
 }
 
-purrdf_lex::variant_from!(FSEDecoderError { GetBitsError(GetBitsError) });
+thin_rust_error::variant_from!(FSEDecoderError { GetBitsError(GetBitsError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -1323,11 +1323,11 @@ impl fmt::Display for HuffmanTableError {
     }
 }
 
-purrdf_lex::variant_from!(HuffmanTableError { GetBitsError(GetBitsError) });
+thin_rust_error::variant_from!(HuffmanTableError { GetBitsError(GetBitsError) });
 
-purrdf_lex::variant_from!(HuffmanTableError { FSEDecoderError(FSEDecoderError) });
+thin_rust_error::variant_from!(HuffmanTableError { FSEDecoderError(FSEDecoderError) });
 
-purrdf_lex::variant_from!(HuffmanTableError { FSETableError(FSETableError) });
+thin_rust_error::variant_from!(HuffmanTableError { FSETableError(FSETableError) });
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -1351,4 +1351,4 @@ impl StdError for HuffmanDecoderError {
     }
 }
 
-purrdf_lex::variant_from!(HuffmanDecoderError { GetBitsError(GetBitsError) });
+thin_rust_error::variant_from!(HuffmanDecoderError { GetBitsError(GetBitsError) });

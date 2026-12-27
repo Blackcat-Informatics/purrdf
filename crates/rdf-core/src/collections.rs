@@ -81,8 +81,8 @@ impl std::fmt::Display for RdfListError {
 
 impl std::error::Error for RdfListError {}
 
-impl purrdf_hash::error::StructuredError for RdfListError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RdfListError {
+    thin_rust_error::error_visit! {
         MissingFirst => "rdf-list-missing-first" {},
         MultipleFirst => "rdf-list-multiple-first" {},
         DanglingRest => "rdf-list-dangling-rest" {},
@@ -116,8 +116,8 @@ pub enum ListErrorKind {
     NonEmptyNil,
 }
 
-impl purrdf_hash::error::StructuredError for ListErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ListErrorKind {
+    thin_rust_error::error_visit! {
         Cycle => "rdf-list-cycle" {},
         MissingFirst => "rdf-list-missing-first" {},
         MultipleFirst => "rdf-list-multiple-first" {},
@@ -182,13 +182,11 @@ impl<Id> ListError<Id> {
     }
 }
 
-impl<Id: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for ListError<Id>
-{
-    purrdf_hash::error_visit! {
+impl<Id: thin_rust_error::StructuredError> thin_rust_error::StructuredError for ListError<Id> {
+    thin_rust_error::error_visit! {
         @record self { kind, members, node } => "rdf-list-error" {
             "kind" => Record(&self.kind),
-            "members" => List(self.members.iter().map(|member| purrdf_hash::error::ErrorValue::Record(member))),
+            "members" => List(self.members.iter().map(|member| thin_rust_error::ErrorValue::Record(member))),
             "node" => Record(&self.node),
         }
     }
@@ -264,10 +262,8 @@ pub struct ListFault<Id> {
     pub members: usize,
 }
 
-impl<Id: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for ListFault<Id>
-{
-    purrdf_hash::error_visit! {
+impl<Id: thin_rust_error::StructuredError> thin_rust_error::StructuredError for ListFault<Id> {
+    thin_rust_error::error_visit! {
         @record self { kind, node, members } => "rdf-list-fault" {
             "kind" => Record(&self.kind),
             "node" => Record(&self.node),
@@ -1644,11 +1640,11 @@ mod tests {
         assert_eq!(record.child("kind").code, "rdf-list-cycle");
         assert!(matches!(
             record.child("node").field("value"),
-            purrdf_hash::error::ErrorValue::Unsigned(0)
+            thin_rust_error::ErrorValue::Unsigned(0)
         ));
         assert!(matches!(
             record.field("members"),
-            purrdf_hash::error::ErrorValue::Unsigned(2)
+            thin_rust_error::ErrorValue::Unsigned(2)
         ));
         assert_eq!(fault.node, 0);
         assert_eq!(fault.members, 2);

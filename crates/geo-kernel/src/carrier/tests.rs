@@ -7,8 +7,8 @@ use crate::{ExecutionLimits, ExecutionPolicy, MetricWorkObserver};
 #[test]
 fn rejected_carrier_inputs_keep_full_original_terms_after_source_destruction() {
     use purrdf_core::{BlankScope, RdfTextDirection};
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let vocab = crate::standard_vocabulary();
     for input in [
@@ -47,7 +47,7 @@ fn rejected_carrier_inputs_keep_full_original_terms_after_source_destruction() {
         let fields = Capture::read(&cloned).child("cause");
         assert_eq!(fields.code, "carrier-input");
         assert_eq!(fields.child("reason").code, reason);
-        assert!(matches!(fields.field("value"), ErrorValue::Term(_)));
+        assert!(matches!(fields.field("value"), ErrorValue::Record(_)));
         let GeoError::CarrierInput(cause) = &cloned else {
             panic!("original carrier input")
         };
@@ -110,7 +110,7 @@ fn refused_carrier_input_copy_refunds_its_partial_native_fields() {
     let baseline = usize::MAX - "original lexical".len();
     let mut resident = Resident;
     let storage = CarrierStorage::resume(&mut resident as &mut dyn Admission, baseline);
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let error = geometry_argument_format(vocab, &value, &storage).unwrap_err();
     let allocations = window.close();
     assert_eq!(error, GeoError::Storage(StorageError::SizeOverflow));
@@ -126,7 +126,7 @@ fn refused_carrier_input_copy_refunds_its_partial_native_fields() {
         at: usize::MAX,
         work: 0,
     };
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let error = crate::Crs::new_with_storage(identifier, &mut observer, &storage).unwrap_err();
     let allocations = window.close();
     assert_eq!(error, GeoError::Storage(StorageError::SizeOverflow));
@@ -137,9 +137,9 @@ fn refused_carrier_input_copy_refunds_its_partial_native_fields() {
 
 #[test]
 fn native_crs_causes_agree_in_resident_and_admitted_identifier_validation() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_lex::allocation::{Admission, Resident};
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     for identifier in [
         "relative/reference",
@@ -162,7 +162,9 @@ fn native_crs_causes_agree_in_resident_and_admitted_identifier_validation() {
         for error in [resident, admitted] {
             let fields = Capture::read(&error).child("cause");
             assert_eq!(fields.code, "crs-invalid-identifier");
-            assert!(matches!(fields.field("iri"), ErrorValue::Iri(value) if value == identifier));
+            assert!(
+                matches!(fields.field("iri"), ErrorValue::Identifier(value) if value == identifier)
+            );
             assert!(matches!(fields.field("cause"), ErrorValue::Cause(_)));
         }
     }
@@ -170,8 +172,8 @@ fn native_crs_causes_agree_in_resident_and_admitted_identifier_validation() {
 
 #[test]
 fn unsupported_datatypes_retain_original_identifiers_after_term_destruction() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let vocab = crate::standard_vocabulary();
     for term in [
@@ -187,7 +189,9 @@ fn unsupported_datatypes_retain_original_identifiers_after_term_destruction() {
         drop(error);
         let fields = Capture::read(&cloned).child("cause");
         assert_eq!(fields.code, "geo-unsupported-datatype");
-        assert!(matches!(fields.field("datatype"), ErrorValue::Iri(value) if value == datatype));
+        assert!(
+            matches!(fields.field("datatype"), ErrorValue::Identifier(value) if value == datatype)
+        );
         assert!(
             matches!(fields.field("term"), ErrorValue::Code(value) if value == term.local_name())
         );
@@ -246,7 +250,7 @@ fn borrowed_term_capacities_are_admitted_before_parser_or_walk_allocation() {
             language: Some(language),
             direction: None,
         };
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = geometry_arg_in_policy(vocab, &source, policy);
         let allocations = window.close();
         assert!(matches!(
@@ -269,7 +273,7 @@ fn borrowed_term_capacities_are_admitted_before_parser_or_walk_allocation() {
         at: 1,
         work: 0,
     };
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let cancelled = term_source_metered(&nested, policy, &mut observer);
     let allocations = window.close();
     assert_eq!(cancelled, Err(GeoError::Cancelled));
@@ -280,7 +284,7 @@ fn borrowed_term_capacities_are_admitted_before_parser_or_walk_allocation() {
         ..ExecutionLimits::GEOMETRY
     })
     .unwrap();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let result = term_source_in_policy(&nested, tiny);
     let allocations = window.close();
     assert_eq!(result, Err(GeoError::MemoryExhausted { limit: 2_048 }));
@@ -332,7 +336,7 @@ fn long_invalid_datatype_refuses_before_interpretation_or_error_copy() {
         },
     ] {
         let policy = ExecutionPolicy::new(limits).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = geometry_arg_in_policy(vocab, &source, policy);
         let allocations = window.close();
         if limits.max_work_items == 64 {
@@ -370,7 +374,7 @@ fn compatibility_carriers_use_default_construction_limits() {
         (r#"{"coordinates":[1e100000,0],"type":"Point"}"#, true),
     ] {
         let source = literal(text, json);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let result = geometry_arg(vocab, &source);
         let allocation = window.close();
         assert!(matches!(result, Err(GeoError::WorkExhausted { .. })));
@@ -466,7 +470,7 @@ fn carrier_term_refuses_datatype_storage_before_allocating_and_drops_source() {
     let mut context =
         crate::MetricContext::new(crate::GeographicReference::wgs84(), policy).unwrap();
     context.admit_workspace(lexical_bytes).unwrap();
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let refused = term_in_context(lexical, CarrierFormat::Wkt, &mut context);
     let measured = window.close();
     assert_eq!(refused, Err(GeoError::MemoryExhausted { limit }));
@@ -488,7 +492,7 @@ fn carrier_term_moves_the_writer_string_and_reports_exact_new_work() {
         at: usize::MAX,
         work: 0,
     };
-    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let term =
         term_in_context_metered(lexical, CarrierFormat::Wkt, &mut context, &mut observer).unwrap();
     let measured = window.close();

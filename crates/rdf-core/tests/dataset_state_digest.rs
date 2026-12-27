@@ -24,7 +24,8 @@ use purrdf_core::{
 use purrdf_iri::vocab::rdf::REIFIES;
 
 #[global_allocator]
-static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+    thin_rust_alloc_probe::CountingAllocator;
 
 const P: &str = "http://example.org/p";
 const Q: &str = "http://example.org/q";
@@ -600,7 +601,7 @@ struct Probe {
     duplicate_rows: bool,
     omit_named: bool,
     workspace_limit: u64,
-    allocation_window: RefCell<Option<purrdf_alloc_probe::CurrentThreadWindow>>,
+    allocation_window: RefCell<Option<thin_rust_alloc_probe::CurrentThreadWindow>>,
 }
 
 impl Probe {
@@ -1427,7 +1428,7 @@ fn capped_workspace_admits_anchors_and_interchangeable_leaves_and_covers_allocat
         probe.workspace_limit = ceiling;
         probe
             .allocation_window
-            .replace(Some(purrdf_alloc_probe::CurrentThreadWindow::open()));
+            .replace(Some(thin_rust_alloc_probe::CurrentThreadWindow::open()));
         let actual = DatasetStateDigest::from_view(
             &probe,
             &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
@@ -1492,7 +1493,7 @@ fn high_incidence_nested_cdt_and_duplicate_rows_have_admitted_allocation_neighbo
         probe.workspace_limit = 2 * 1024 * 1024;
         probe
             .allocation_window
-            .replace(Some(purrdf_alloc_probe::CurrentThreadWindow::open()));
+            .replace(Some(thin_rust_alloc_probe::CurrentThreadWindow::open()));
         let actual = DatasetStateDigest::from_view(
             &probe,
             &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),

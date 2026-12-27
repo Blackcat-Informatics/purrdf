@@ -5,9 +5,9 @@
 //! calls: resolved from the request's import table, refused by name when the table does
 //! not supply one, and refused as unused when the table supplies one nothing imports.
 
-use purrdf_hash::error::ErrorValue;
 use purrdf_testkit::error_capture::{Capture, Event};
 use purrdf_validate::{RulesRequest, ShapesError, apply_rules_to_ntriples};
+use thin_rust_error::ErrorValue;
 
 /// The syntax position belongs to the document. Native IRI or lexer
 /// coordinates stay local to the underlying operand.
@@ -111,9 +111,11 @@ fn imported_rule_cycle_keeps_its_locations() {
         assert!(matches!(location.field("index"), ErrorValue::Unsigned(1)));
         assert!(matches!(
             location.field("iri"),
-            ErrorValue::Iri("http://example.org/ns#bad")
+            ErrorValue::Identifier("http://example.org/ns#bad")
         ));
-        assert!(matches!(location.field("document"), ErrorValue::Iri(iri) if iri == importing));
+        assert!(
+            matches!(location.field("document"), ErrorValue::Identifier(iri) if iri == importing)
+        );
         assert!(matches!(location.field("line"), ErrorValue::Unsigned(2)));
         assert!(matches!(location.field("column"), ErrorValue::Unsigned(1)));
     }
@@ -145,7 +147,7 @@ fn preflight_retains_the_unknown_level_and_misplaced_graph() {
     let refused = Capture::read(&graph).child("cause");
     assert!(matches!(
         refused.field("graph"),
-        ErrorValue::Iri("http://example.org/shapes")
+        ErrorValue::Identifier("http://example.org/shapes")
     ));
 }
 
@@ -240,7 +242,7 @@ fn an_srl_import_the_table_does_not_supply_is_refused_by_name() {
     assert_eq!(cause.child("cause").code, "srl-import-missing-entry");
     assert!(matches!(
         cause.field("iri"),
-        ErrorValue::Iri("http://example.org/more")
+        ErrorValue::Identifier("http://example.org/more")
     ));
     // An entry under another IRI supplies nothing this import names.
     let other = run(IMPORTING, &[("http://example.org/other", IMPORTED)]);
@@ -261,7 +263,7 @@ fn rejected_imports_keep_the_duplicate_positions_and_document_location() {
         .child("cause")
         .child("cause");
     assert_eq!(syntax.code, "srl-syntax");
-    assert!(matches!(syntax.field("document"), ErrorValue::Iri(iri) if iri == key));
+    assert!(matches!(syntax.field("document"), ErrorValue::Identifier(iri) if iri == key));
     assert!(matches!(syntax.field("line"), ErrorValue::Unsigned(2)));
     assert!(matches!(syntax.field("offset"), ErrorValue::ByteCount(7)));
     let invalid = run(IMPORTING, &[("http://example.org/a b", IMPORTED)]).expect_err("invalid IRI");
@@ -283,7 +285,7 @@ fn an_import_table_entry_nothing_imports_is_refused_as_unused() {
         cause.events.as_slice(),
         [
             Event::BeginList(Some("iris"), 1),
-            Event::Value(None, ErrorValue::Iri("http://example.org/more")),
+            Event::Value(None, ErrorValue::Identifier("http://example.org/more")),
             Event::EndList,
         ]
     ));

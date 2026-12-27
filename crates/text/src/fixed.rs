@@ -116,8 +116,8 @@ const SERIES_TERMS: u32 = 20;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Fixed(i128);
 
-impl purrdf_hash::error::StructuredError for Fixed {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Fixed {
+    thin_rust_error::error_visit! {
         @tuple self (raw) => "text-fixed" {
             "raw" => Signed(*raw), "scale_digits" => Unsigned(u128::from(SCALE_DIGITS))
         }
@@ -440,8 +440,8 @@ pub(crate) struct Scaled {
     _allocation: Option<purrdf_sparql_eval::WorkspaceAllocation>,
 }
 
-impl purrdf_hash::error::StructuredError for Scaled {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Scaled {
+    thin_rust_error::error_visit! {
         @record self { value, _allocation } => "text-scaled-integer" {
             "raw" => Record(&self.value),
         }
@@ -780,9 +780,9 @@ mod tests {
 
     #[test]
     fn wide_refusals_keep_original_integer_and_copy_borrowed_dividend() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_sparql_eval::WorkspaceCapability;
         use purrdf_testkit::error_capture::{Capture, Event};
+        use thin_rust_error::ErrorValue;
         let workspace = WorkspaceCapability::resident();
         let input = super::Scaled::from_fixed(Fixed::from_raw(i128::MAX));
         let wide = input.mul(&input, None).unwrap();

@@ -148,8 +148,8 @@ pub enum XsdRegexError {
     Compile(purrdf_regex::Error),
 }
 
-impl purrdf_hash::error::StructuredError for XsdRegexError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for XsdRegexError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "xsd-regex-storage" { "cause" => Cause(cause) },
         UnsupportedFlag(flag) => "xsd-regex-unsupported-flag" { "flag" => Character(*flag) },
         UnsupportedConstruct(construct) => "xsd-regex-unsupported-construct" { "construct" => Text(construct) },
@@ -175,12 +175,12 @@ impl purrdf_hash::error::StructuredError for XsdRegexError {
         },
         Compile(error) => "xsd-regex-compile" {
             "offset" => Value(match error.offset() {
-                Some(offset) => purrdf_hash::error::ErrorValue::Unsigned(offset as u128),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(offset) => thin_rust_error::ErrorValue::Unsigned(offset as u128),
+                None => thin_rust_error::ErrorValue::Absent,
             }),
             "byte_limit" => Value(match error {
-                purrdf_regex::Error::CompiledTooBig(limit) => purrdf_hash::error::ErrorValue::ByteCount(*limit as u128),
-                purrdf_regex::Error::Syntax { .. } => purrdf_hash::error::ErrorValue::Absent,
+                purrdf_regex::Error::CompiledTooBig(limit) => thin_rust_error::ErrorValue::ByteCount(*limit as u128),
+                purrdf_regex::Error::Syntax { .. } => thin_rust_error::ErrorValue::Absent,
             })
         },
     }
@@ -384,8 +384,8 @@ impl fmt::Display for ReplacementError {
 
 impl std::error::Error for ReplacementError {}
 
-impl purrdf_hash::error::StructuredError for ReplacementError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ReplacementError {
+    thin_rust_error::error_visit! {
         UnescapedBackslash { offset } => "xpath-replacement-unescaped-backslash" {
             "offset" => ByteCount(*offset as u128),
         },

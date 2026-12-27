@@ -66,7 +66,7 @@ On `wasm32-unknown-unknown` there are no threads: every plan runs in chunk order
 on the calling thread and the results are those of the threaded build for
 callbacks that do not observe the pool. The crate
 has no Cargo features and no optional dependency; its only dependency is
-`purrdf-hash`.
+`thin-rust-error`.
 
 Two modules contain `unsafe` code, each with its safety argument beside it.
 `src/native/region.rs` erases the lifetime that lets already-running workers run a

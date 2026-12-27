@@ -7,7 +7,6 @@ use crate::py_gts::native_gts_error;
 use crate::py_gts_summary::{HeldKeyRow, digest, signature_inputs};
 use crate::py_gts_view::PyGtsReadLimits;
 use purrdf::gts::authenticated_gts_read_limits_v1;
-use purrdf::model::layout::Value;
 use purrdf_gts::reader::GtsReadLimitError;
 use purrdf_gts::v2::state::{
     Bank, Charges, Disclosure, Error, Membership, Meter, PageGrant, RangePin,
@@ -16,6 +15,7 @@ use purrdf_gts::v2::state::{
         Verified,
     },
 };
+use purrdf_layout::Value;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyString};

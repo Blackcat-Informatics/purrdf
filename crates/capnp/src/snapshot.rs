@@ -8,7 +8,7 @@ pub use purrdf_core::ir::pack::PackLimits;
 use purrdf_core::{
     CanonicalizationControl, ContentDigest, FallibleDatasetView, PackBuilder, PackError, PackView,
 };
-use purrdf_hash::error::StructuredError;
+use thin_rust_error::StructuredError;
 
 use crate::{Error, VERSION, snapshot_capnp::snapshot as wire, write::width};
 
@@ -21,7 +21,7 @@ pub enum SnapshotError<E = Infallible> {
     /// Original pack error, including the precise source checkpoint.
     Pack(PackError<E>),
 }
-purrdf_lex::variant_from!(impl<E> SnapshotError<E>{Envelope(Error), Pack(PackError<E>)});
+thin_rust_error::variant_from!(impl<E> SnapshotError<E>{Envelope(Error), Pack(PackError<E>)});
 impl<E: fmt::Display> fmt::Display for SnapshotError<E> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -39,7 +39,7 @@ impl<E: std::error::Error + 'static> std::error::Error for SnapshotError<E> {
     }
 }
 impl<E: StructuredError> StructuredError for SnapshotError<E> {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Envelope(cause)=>"rdf-capnp-snapshot-envelope"{"cause"=>Cause(cause)},
         Pack(cause)=>"rdf-capnp-snapshot-pack"{"cause"=>Cause(cause)},
     }

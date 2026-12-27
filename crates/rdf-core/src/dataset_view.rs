@@ -203,10 +203,8 @@ pub enum TermLookupError<ReadError = std::convert::Infallible> {
     Read(ReadError),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
-    for TermLookupError<E>
-{
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for TermLookupError<E> {
+    thin_rust_error::error_visit! {
         ForeignId => "term-lookup-foreign-id" {},
         Read(cause) => "term-lookup-read" { "cause" => Cause(cause) },
     }
@@ -605,11 +603,11 @@ pub enum GraphSelector {
     Named(TermValue),
 }
 
-impl purrdf_hash::error::StructuredError for GraphSelector {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for GraphSelector {
+    thin_rust_error::error_visit! {
         Any => "graph-selector-any" {},
         Default => "graph-selector-default" {},
-        Named(term) => "graph-selector-named" { "name" => Term(term) },
+        Named(term) => "graph-selector-named" { "name" => Record(term) },
     }
 }
 
@@ -738,7 +736,7 @@ pub trait DatasetView {
     /// keeps the original standard error and its source chain either way.
     fn visit_read_error<'error>(
         _error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
         visitor.variant("dataset-read-error-opaque");
     }
@@ -2225,8 +2223,8 @@ pub enum DrainCheckpoint {
     After,
 }
 
-impl purrdf_hash::error::StructuredError for DrainCheckpoint {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DrainCheckpoint {
+    thin_rust_error::error_visit! {
         Before => "drain-before" {},
         After => "drain-after" {},
     }
@@ -2245,10 +2243,10 @@ pub struct DrainFailure<Error, Evidence> {
     pub evidence: Evidence,
 }
 
-impl<Error: purrdf_hash::error::StructuredError, Evidence: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for DrainFailure<Error, Evidence>
+impl<Error: thin_rust_error::StructuredError, Evidence: thin_rust_error::StructuredError>
+    thin_rust_error::StructuredError for DrainFailure<Error, Evidence>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { checkpoint, error, evidence } => "view-drain-failure" {
             "checkpoint" => Record(&self.checkpoint), "error" => Cause(&self.error), "evidence" => Record(&self.evidence)
         }
@@ -2715,7 +2713,7 @@ impl<T: DatasetView> DatasetView for Arc<T> {
 
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
-        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,
     ) {
         T::visit_read_error(error, visitor);
     }
@@ -3298,13 +3296,10 @@ mod tests {
 
     impl std::error::Error for ProbeFault {}
 
-    impl purrdf_hash::error::StructuredError for ProbeFault {
-        fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+    impl thin_rust_error::StructuredError for ProbeFault {
+        fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
             visitor.variant("test-probe-read");
-            visitor.value(
-                Some("message"),
-                purrdf_hash::error::ErrorValue::Text(self.0),
-            );
+            visitor.value(Some("message"), thin_rust_error::ErrorValue::Text(self.0));
         }
     }
 
@@ -3467,8 +3462,8 @@ mod tests {
     fn materialization_preserves_native_read_failure_before_and_after_drain() {
         use crate::ir::import::DatasetImportError;
         use crate::{DatasetMaterializationError, dataset_from_view};
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         for status in [1, 2] {
             let view = ProbeView::new(false);

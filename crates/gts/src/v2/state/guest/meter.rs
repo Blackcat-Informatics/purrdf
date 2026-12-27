@@ -112,8 +112,8 @@ impl Fuel<'_> {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Cost {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Cost {
+    thin_rust_error::error_visit! {
         Instructions => "gts-guest-instructions" {},
         Memory => "gts-guest-memory" {},
         Calls => "gts-guest-calls" {},

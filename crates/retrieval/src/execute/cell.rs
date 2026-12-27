@@ -20,12 +20,12 @@ struct ColumnRefusal {
     stratum: Option<super::Iri>,
 }
 
-impl purrdf_hash::error::StructuredError for ColumnRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ColumnRefusal {
+    thin_rust_error::error_visit! {
         @record self {missing,variables,stratum}=>"retrieval-missing-column"{
             "missing"=>Code(match self.missing {MissingColumn::Candidate=>CANDIDATE_NAME, MissingColumn::Rank=>crate::compile::RANK_NAME}),
-            "variables"=>List(self.variables.iter().map(|name|purrdf_hash::error::ErrorValue::Text(name.as_str()))),
-            "stratum"=>Value(self.stratum.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,|iri|purrdf_hash::error::ErrorValue::Iri(iri.as_str()))),
+            "variables"=>List(self.variables.iter().map(|name|thin_rust_error::ErrorValue::Text(name.as_str()))),
+            "stratum"=>Value(self.stratum.as_ref().map_or(thin_rust_error::ErrorValue::Absent,|iri|thin_rust_error::ErrorValue::Identifier(iri.as_str()))),
         }
     }
 }
@@ -108,9 +108,9 @@ struct CellError {
     problem: CellProblem,
 }
 
-impl purrdf_hash::error::StructuredError for CellError {
-    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for CellError {
+    fn visit<'e>(&'e self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'e>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant(match &self.problem {
             CellProblem::UnboundCandidate => "retrieval-candidate-unbound",
             CellProblem::UnboundBlock => "retrieval-block-unbound",

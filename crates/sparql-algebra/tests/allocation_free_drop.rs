@@ -4,12 +4,12 @@
 //! Failed construction must be able to destroy every algebra owning edge without
 //! requesting more allocator storage, even on the smallest supported test stack.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
 use purrdf_sparql_algebra::{
     Args, ArithmeticOperator, Chain, Child, Expression, Function, GraphPattern, NonEmpty,
     PropertyPathExpression, Variable,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

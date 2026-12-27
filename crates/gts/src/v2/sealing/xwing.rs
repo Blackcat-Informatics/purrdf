@@ -36,8 +36,8 @@ impl std::fmt::Display for RecipientKeyError {
     }
 }
 impl std::error::Error for RecipientKeyError {}
-impl purrdf_hash::error::StructuredError for RecipientKeyError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RecipientKeyError {
+    thin_rust_error::error_visit! {
         @record self {coefficient,value}=>"gts-recipient-public-key"{
             "coefficient"=>Unsigned(self.coefficient as u128),
             "value"=>Unsigned(u128::from(self.value)),
@@ -73,8 +73,8 @@ impl std::error::Error for RecipientInputError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for RecipientInputError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RecipientInputError {
+    thin_rust_error::error_visit! {
         Length(length) => "gts-recipient-key-length" { "length" => Unsigned(*length as u128) },
         Key(cause) => "gts-recipient-key-invalid" { "cause" => Cause(cause) },
     }

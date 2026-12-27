@@ -92,8 +92,8 @@ pub struct Span {
     /// Exclusive end byte.
     pub end: usize,
 }
-impl purrdf_hash::error::StructuredError for Span {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Span {
+    thin_rust_error::error_visit! {
         @record self { start, end } => "yaml-source-span" {
             "start" => ByteCount(self.start as u128),
             "end" => ByteCount(self.end as u128),

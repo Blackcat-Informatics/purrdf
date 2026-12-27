@@ -628,14 +628,14 @@ mod tests {
         assert_eq!(cause.code, "hnsw-profile-parameter-critical");
         assert!(matches!(
             cause.field("tag"),
-            purrdf_hash::error::ErrorValue::Unsigned(1)
+            thin_rust_error::ErrorValue::Unsigned(1)
         ));
         assert!(matches!(
             cause.field("critical"),
-            purrdf_hash::error::ErrorValue::Boolean(false)
+            thin_rust_error::ErrorValue::Boolean(false)
         ));
         assert!(
-            matches!(cause.field("value"), purrdf_hash::error::ErrorValue::Bytes(value) if value == 16_u64.to_le_bytes())
+            matches!(cause.field("value"), thin_rust_error::ErrorValue::Bytes(value) if value == 16_u64.to_le_bytes())
         );
     }
 

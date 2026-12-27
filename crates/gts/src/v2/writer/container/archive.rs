@@ -5,7 +5,8 @@
 
 use std::{collections::TryReserveError, fmt};
 
-use purrdf_hash::{error::ErrorValue, hex::Lower};
+use purrdf_hash::hex::Lower;
+use thin_rust_error::ErrorValue;
 
 use crate::v2::{
     FileEnd, FoldError, Line, Profile, ProfileViolation, RdfFold, RdfGraph, ReadError, ReadGraph,
@@ -136,8 +137,8 @@ impl std::error::Error for ContainerWriteError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ContainerWriteError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ContainerWriteError {
+    thin_rust_error::error_visit! {
         Allocation(cause) => "gts-container-allocation" { "cause" => Cause(cause) },
         Read(cause) => "gts-container-read" { "cause" => Cause(cause) },
         Write(cause) => "gts-container-write" { "cause" => Cause(cause) },

@@ -133,8 +133,8 @@ No first-party package declares a feature. CI refuses features, optional
 dependencies and feature-gated behavior.
 
 **Application vocabularies are explicit.** PurRDF is a toolkit, not an ontology.
-Structural Markdown and ordered JSON provide named standard profiles; callers
-select them deliberately or supply a vocabulary. Other application vocabularies
+Codecs with a shipped specification offer named profiles; callers select them
+deliberately or supply a vocabulary. Other application vocabularies
 are caller-supplied configuration with no fabricated default. A feature used
 without its vocabulary hard-errors or stays inactive. Test fixtures use `example.org`.
 

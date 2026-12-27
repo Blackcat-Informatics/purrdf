@@ -1640,7 +1640,7 @@ impl AsRef<str> for ReasoningText {
     }
 }
 
-purrdf_lex::variant_from!(ReasoningText {
+thin_rust_error::variant_from!(ReasoningText {
     Rendered(String),
     Canonical(purrdf_core::Canonicalized),
 });
@@ -4092,8 +4092,8 @@ impl std::error::Error for PremiseIriError {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PremiseIriError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PremiseIriError {
+    thin_rust_error::error_visit! {
         @record self { iri, cause } => "premise-iri-not-absolute" {
             "iri" => Text(&self.iri),
             "cause" => Cause(&self.cause),
@@ -7735,8 +7735,8 @@ _:facet <http://www.w3.org/2001/XMLSchema#pattern> "[0-9]+"^^<http://www.w3.org/
     /// regime preserves fresh certificates and never retains a refused selection.
     #[test]
     fn explanation_sessions_reuse_active_selection_and_release_replaced_sources() {
-        use purrdf_alloc_probe::CurrentThreadWindow;
         use purrdf_iri::vocab::rdf;
+        use thin_rust_alloc_probe::CurrentThreadWindow;
 
         let document = format!(
             "{SCHEMA}<http://example.org/n> <{}> <http://example.org/A> <http://example.org/g> .\n",

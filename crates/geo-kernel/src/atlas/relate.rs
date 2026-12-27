@@ -1870,7 +1870,7 @@ pub(crate) mod tests {
         let mut preparing = MetricContext::wgs84().unwrap();
         let first = shortest_curve((-10, -10), (10, 10), &mut preparing);
         let second = shortest_curve((-10, 10), (10, -10), &mut preparing);
-        let instrument = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let instrument = thin_rust_alloc_probe::CurrentThreadWindow::open();
         std::hint::black_box(Vec::<u8>::with_capacity(512));
         assert_eq!(instrument.close().allocations, 1);
         for memory in [false, true] {
@@ -1885,7 +1885,7 @@ pub(crate) mod tests {
                 crate::ExecutionPolicy::new(limits).unwrap(),
             )
             .unwrap();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = relate(&first, &second, &mut context);
             let measurement = window.close();
             assert_eq!(measurement.allocations, 0);

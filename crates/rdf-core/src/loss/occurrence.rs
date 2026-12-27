@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 /// Where a loss occurred.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -185,7 +185,7 @@ impl std::fmt::Display for LossPointerError {
 impl std::error::Error for LossPointerError {}
 
 impl StructuredError for LossPointerError {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { text } => "loss-pointer-invalid" {
             "text" => Text(&self.text),
         }
@@ -335,7 +335,7 @@ fn optional_unsigned<T: Copy + Into<u128>>(value: Option<T>) -> ErrorValue<'stat
 }
 
 impl StructuredError for LossSite {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Unspecified => "loss-site-unspecified" {},
         Document { path, line, column } => "loss-site-document" {
             "path" => Value(path.as_deref().map_or(ErrorValue::Absent, ErrorValue::Text)),
@@ -356,9 +356,9 @@ impl StructuredError for LossSite {
 }
 
 impl StructuredError for LossGraphName {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Default => "loss-graph-default" {},
-        Iri(iri) => "loss-graph-iri" { "iri" => Iri(iri) },
+        Iri(iri) => "loss-graph-iri" { "iri" => Identifier(iri) },
         Blank { label, scope } => "loss-graph-blank" {
             "label" => Text(label),
             "scope" => Value(scope.as_deref().map_or(ErrorValue::Absent, ErrorValue::Text)),
@@ -367,15 +367,15 @@ impl StructuredError for LossGraphName {
 }
 
 impl StructuredError for LossTerm {
-    purrdf_hash::error_visit! {
-        Iri(iri) => "loss-term-iri" { "iri" => Iri(iri) },
+    thin_rust_error::error_visit! {
+        Iri(iri) => "loss-term-iri" { "iri" => Identifier(iri) },
         Blank { label, scope } => "loss-term-blank" {
             "label" => Text(label),
             "scope" => Value(scope.as_deref().map_or(ErrorValue::Absent, ErrorValue::Text)),
         },
         Literal { lexical, datatype, language, direction } => "loss-term-literal" {
             "lexical" => Text(lexical),
-            "datatype" => Iri(datatype),
+            "datatype" => Identifier(datatype),
             "language" => Value(language.as_deref().map_or(ErrorValue::Absent, ErrorValue::Text)),
             "direction" => Value(direction.map_or(ErrorValue::Absent, |direction| ErrorValue::Code(direction.as_str()))),
         },
@@ -431,7 +431,7 @@ impl StructuredError for LossSubject {
 }
 
 impl StructuredError for LossPathStep {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Element { name, position } => "loss-path-element" {
             "name" => Text(name),
             "position" => Unsigned(u128::from(*position)),
@@ -441,7 +441,7 @@ impl StructuredError for LossPathStep {
 }
 
 impl StructuredError for LossValue {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Count(count) => "loss-value-count" { "count" => Unsigned(u128::from(*count)) },
         Identifier(identifier) => "loss-value-identifier" { "identifier" => Text(identifier) },
         Term(term) => "loss-value-term" { "term" => Record(term) },
@@ -450,7 +450,7 @@ impl StructuredError for LossValue {
 }
 
 impl StructuredError for LossDetail {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         @record self { name, value } => "loss-detail" {
             "name" => Code(self.name.as_ref()),
             "value" => Record(&self.value),

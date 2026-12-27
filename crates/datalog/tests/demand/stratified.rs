@@ -511,7 +511,7 @@ fn selective_negative_support_reports_seed_overhead_and_deterministic_work() {
         let mut previous = None;
         for _ in 0..2 {
             let input = source.clone();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let answer = evaluate_demanded(&rules, &goal, input, &options, None).unwrap();
             let measured = window.close();
             let preparation = answer.preparation();

@@ -379,10 +379,10 @@ fn oversized_lexical_forms_are_typed_errors() {
         assert_eq!(record.code, "cdt-input-too-large");
         assert_eq!(record.events.len(), 2);
         assert!(
-            matches!(record.field("offset"), purrdf_hash::error::ErrorValue::ByteCount(value) if value == MAX_LEXICAL_BYTES as u128)
+            matches!(record.field("offset"), thin_rust_error::ErrorValue::ByteCount(value) if value == MAX_LEXICAL_BYTES as u128)
         );
         assert!(
-            matches!(record.field("length"), purrdf_hash::error::ErrorValue::ByteCount(value) if value == lexical.len() as u128)
+            matches!(record.field("length"), thin_rust_error::ErrorValue::ByteCount(value) if value == lexical.len() as u128)
         );
         let CdtError::InputTooLarge { offset, length } = error else {
             panic!("expected an input-size error, got {error:?}");
@@ -424,10 +424,10 @@ fn the_element_bound_refuses_a_small_input_that_would_build_a_huge_value() {
     assert_eq!(record.code, "cdt-too-many-elements");
     assert_eq!(record.events.len(), 2);
     assert!(
-        matches!(record.field("offset"), purrdf_hash::error::ErrorValue::ByteCount(value) if value == (MAX_ELEMENTS * 2 + 1) as u128)
+        matches!(record.field("offset"), thin_rust_error::ErrorValue::ByteCount(value) if value == (MAX_ELEMENTS * 2 + 1) as u128)
     );
     assert!(
-        matches!(record.field("limit"), purrdf_hash::error::ErrorValue::Unsigned(value) if value == MAX_ELEMENTS as u128)
+        matches!(record.field("limit"), thin_rust_error::ErrorValue::Unsigned(value) if value == MAX_ELEMENTS as u128)
     );
     let CdtError::TooManyElements { limit, .. } = error else {
         panic!("expected an element-count error, got {error:?}");

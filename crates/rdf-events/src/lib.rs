@@ -6,7 +6,7 @@
 //! replayer) uses to push a dataset *into* a *sink* (an IR builder, a serializer)
 //! WITHOUT either side knowing the other's concrete types.
 //!
-//! This crate depends only on the zero-dependency shared root. It is the contract
+//! This crate depends only on [`thin_rust_error`], which has no dependency. It is the contract
 //! that both the IR engine (`purrdf-core`) and the GTS container (`purrdf-gts`)
 //! depend ON — so a
 //! pure parse→serialize path that touches only these traits stays under the
@@ -409,7 +409,7 @@ impl SourceSpan {
 /// Clones share the same original cause. Equality identifies that shared cause,
 /// without rendering it or assuming equality on arbitrary caller-owned errors.
 #[derive(Clone, Debug)]
-pub struct EventCause(std::sync::Arc<dyn purrdf_hash::error::NativeError>);
+pub struct EventCause(std::sync::Arc<dyn thin_rust_error::NativeError>);
 
 impl PartialEq for EventCause {
     fn eq(&self, other: &Self) -> bool {
@@ -487,8 +487,8 @@ pub enum EventError {
     Message(String),
 }
 
-impl purrdf_hash::error::StructuredError for EventError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for EventError {
+    thin_rust_error::error_visit! {
         Capacity { space, attempted, limit } => "event-capacity" {
             "space" => Code(space),
             "attempted" => Unsigned(*attempted),
@@ -541,7 +541,7 @@ impl EventError {
 
     /// Retain a producer's complete original cause through the event protocol.
     /// Construction and inspection do not invoke its human presentation.
-    pub fn native(cause: impl purrdf_hash::error::NativeError + 'static) -> Self {
+    pub fn native(cause: impl thin_rust_error::NativeError + 'static) -> Self {
         Self::Native(EventCause(std::sync::Arc::new(cause)))
     }
 }

@@ -170,8 +170,8 @@ pub fn validation_refusal_code(error: &XPathValidationError) -> Option<&'static 
     }
 }
 
-impl purrdf_hash::error::StructuredError for UnknownXPathRegex {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for UnknownXPathRegex {
+    thin_rust_error::error_visit! {
         @record self { name } => "unknown-xpath-regex" { "name" => Text(&self.name) }
     }
 }

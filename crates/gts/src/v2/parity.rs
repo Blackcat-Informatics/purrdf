@@ -241,9 +241,9 @@ impl fmt::Display for ParitySpanLength {
 
 impl std::error::Error for ParitySpanLength {}
 
-impl purrdf_hash::error::StructuredError for ParitySpanLength {
-    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
-        use purrdf_hash::error::ErrorValue;
+impl thin_rust_error::StructuredError for ParitySpanLength {
+    fn visit<'error>(&'error self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>) {
+        use thin_rust_error::ErrorValue;
         visitor.variant("gts-v2-parity-span-length");
         visitor.value(
             Some("expected"),

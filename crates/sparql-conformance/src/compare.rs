@@ -47,8 +47,8 @@ pub enum CompareError {
     Preparation(purrdf_conformance_kit::GradeError),
 }
 
-impl purrdf_hash::error::StructuredError for CompareError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CompareError {
+    thin_rust_error::error_visit! {
         Mismatch(message) => "sparql-comparison-mismatch" { "message" => Text(message) },
         Canonicalization(cause) => "sparql-comparison-canonicalization" { "cause" => Cause(cause) },
         Preparation(cause) => "sparql-comparison-preparation" { "cause" => Cause(cause) },
@@ -75,7 +75,7 @@ impl std::error::Error for CompareError {
     }
 }
 
-purrdf_lex::variant_from!(CompareError {
+thin_rust_error::variant_from!(CompareError {
     Mismatch(String),
     Canonicalization(purrdf_core::CanonError),
 });
@@ -940,7 +940,7 @@ fn comparison_lexical_with_memory<S: Admission + ?Sized>(
 }
 
 fn numeric_refusal<S: Admission + ?Sized>(
-    cause: impl purrdf_hash::error::NativeError + 'static,
+    cause: impl thin_rust_error::NativeError + 'static,
     memory: &mut Memory<'_, S>,
 ) -> purrdf_core::CanonError {
     let result = (|| {

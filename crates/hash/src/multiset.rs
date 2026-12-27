@@ -33,8 +33,8 @@ pub enum MultisetError {
     },
 }
 
-impl crate::error::StructuredError for MultisetError {
-    crate::error_visit! {
+impl thin_rust_error::StructuredError for MultisetError {
+    thin_rust_error::error_visit! {
         Overflow { before, added } => "hash-multiset-overflow" {
             "before" => Unsigned(*before), "added" => Unsigned(*added),
         },

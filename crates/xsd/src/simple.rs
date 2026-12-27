@@ -105,8 +105,8 @@ pub struct StringOutputTooShort {
     pub available: usize,
 }
 
-impl purrdf_hash::error::StructuredError for StringOutputTooShort {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for StringOutputTooShort {
+    thin_rust_error::error_visit! {
         @record self { needed, available } => "xsd-string-output-too-short" {
             "needed" => ByteCount(self.needed as u128), "available" => ByteCount(self.available as u128),
         }

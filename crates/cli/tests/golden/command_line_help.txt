@@ -38,7 +38,7 @@ Commands:
   rules                 Run a rule set over a data graph and write the INFERENCE GRAPH: the SHACL 1.2 rules of a shapes graph (`--shapes`), or a SPARQL 1.2 RL rule set (`--srl`)
   node-expr             Evaluate ONE node expression of a shapes graph against a focus node of a data graph — SHACL 1.2 Node Expressions' `evalExpr(expr, focusGraph, focusNode, scope)`
   shapes                Shapes-graph authoring tools
-  help                  Print this message or the help of the given subcommand(s)
+  help                  Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -64,9 +64,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: --help
@@ -109,7 +109,7 @@ Commands:
   rules                 Run a rule set over a data graph and write the INFERENCE GRAPH: the SHACL 1.2 rules of a shapes graph (`--shapes`), or a SPARQL 1.2 RL rule set (`--srl`)
   node-expr             Evaluate ONE node expression of a shapes graph against a focus node of a data graph — SHACL 1.2 Node Expressions' `evalExpr(expr, focusGraph, focusNode, scope)`
   shapes                Shapes-graph authoring tools
-  help                  Print this message or the help of the given subcommand(s)
+  help                  Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -135,9 +135,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: snapshot-query -h
@@ -174,9 +174,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: snapshot-query --help
@@ -213,9 +213,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: serve -h
@@ -256,9 +256,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: serve --help
@@ -299,9 +299,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: document-expand -h
@@ -341,9 +341,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: document-expand --help
@@ -383,9 +383,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: document-compact -h
@@ -425,9 +425,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: document-compact --help
@@ -467,9 +467,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: document-flatten -h
@@ -509,9 +509,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: document-flatten --help
@@ -551,9 +551,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: document-frame -h
@@ -594,9 +594,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: document-frame --help
@@ -637,9 +637,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: yaml-source -h
@@ -652,7 +652,7 @@ Usage: purrdf yaml-source [OPTIONS] <COMMAND>
 Commands:
   export       Export exact YAML presentation as lossless N-Quads metadata
   reconstruct  Reconstruct exact YAML bytes after native cover and reprojection checks
-  help         Print this message or the help of the given subcommand(s)
+  help         Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -678,9 +678,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: yaml-source --help
@@ -693,7 +693,7 @@ Usage: purrdf yaml-source [OPTIONS] <COMMAND>
 Commands:
   export       Export exact YAML presentation as lossless N-Quads metadata
   reconstruct  Reconstruct exact YAML bytes after native cover and reprojection checks
-  help         Print this message or the help of the given subcommand(s)
+  help         Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -719,9 +719,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id -h
@@ -741,7 +741,7 @@ Commands:
   decode          Validate a full word ID and emit canonical hex or exact digest bytes
   inspect         Show the full identity, payload/check separation and canonical spelling
   batch           Convert LF-framed records, reusing buffers. Invalid records produce no output record, report their original input record/byte on stderr, and make the final exit code one. Successful records keep input order
-  help            Print this message or the help of the given subcommand(s)
+  help            Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -767,9 +767,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id --help
@@ -789,7 +789,7 @@ Commands:
   decode          Validate a full word ID and emit canonical hex or exact digest bytes
   inspect         Show the full identity, payload/check separation and canonical spelling
   batch           Convert LF-framed records, reusing buffers. Invalid records produce no output record, report their original input record/byte on stderr, and make the final exit code one. Successful records keep input order
-  help            Print this message or the help of the given subcommand(s)
+  help            Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -815,9 +815,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: fingerprint -h
@@ -859,9 +859,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: fingerprint --help
@@ -903,9 +903,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shape -h
@@ -916,11 +916,11 @@ Print aggregate figures without term spellings or input paths. Counts from one t
 Usage: purrdf shape [OPTIONS] [IN]
 
 Arguments:
-  [IN]  Input path, or - for stdin [default: -]
+  [IN]  Input path, or - for stdin [used when not given: -]
 
 Options:
       --from <FORMAT>
-          Input format override [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Input format override allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI for relative input references
       --no-labelling
@@ -950,9 +950,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shape --help
@@ -966,13 +966,13 @@ Arguments:
   [IN]
           Input path, or - for stdin
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --from <FORMAT>
           Input format override
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -1028,10 +1028,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: glob-rdf -h
@@ -1053,9 +1053,9 @@ Options:
       --vocabulary <VOCABULARY>
           Explicit role=IRI vocabulary mapping; every role is required
       --from <FROM>
-          Input document syntax: turtle or ntriples [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld]
+          Input document syntax: turtle or ntriples allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld
       --to <TO>
-          Output syntax: turtle or ntriples [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld]
+          Output syntax: turtle or ntriples allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld
       --max-work <MAX_WORK>
           Aggregate matching work allowance; refusal emits no RDF result
       --input-subject <INPUT_SUBJECT>
@@ -1085,9 +1085,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: glob-rdf --help
@@ -1117,7 +1117,7 @@ Options:
       --from <FROM>
           Input document syntax: turtle or ntriples
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -1131,7 +1131,7 @@ Options:
       --to <TO>
           Output syntax: turtle or ntriples
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -1185,10 +1185,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: glob-files-rdf -h
@@ -1210,9 +1210,9 @@ Options:
       --vocabulary <VOCABULARY>
           Explicit role=IRI vocabulary mapping; every role is required
       --from <FROM>
-          Input document syntax: turtle or ntriples [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld]
+          Input document syntax: turtle or ntriples allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld
       --to <TO>
-          Output syntax: turtle or ntriples [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld]
+          Output syntax: turtle or ntriples allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld
       --max-work <MAX_WORK>
           Aggregate matching work allowance; refusal emits no RDF result
       --directory-iri <DIRECTORY_IRI>
@@ -1244,9 +1244,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: glob-files-rdf --help
@@ -1276,7 +1276,7 @@ Options:
       --from <FROM>
           Input document syntax: turtle or ntriples
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -1290,7 +1290,7 @@ Options:
       --to <TO>
           Output syntax: turtle or ntriples
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -1347,10 +1347,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: glob-description-rdf -h
@@ -1361,7 +1361,7 @@ Create or verify a versioned compiled RDF glob description
 Usage: purrdf glob-description-rdf [OPTIONS] --root <ROOT> --description <DESCRIPTION> --description-class <DESCRIPTION_CLASS> --digest-predicate <DIGEST_PREDICATE> --law <LAW> --vocabulary <VOCABULARY> --from <FROM> --to <TO> <ACTION> <PLAN>
 
 Arguments:
-  <ACTION>  [possible values: create, verify]
+  <ACTION>  allowed: create, verify
   <PLAN>    
 
 Options:
@@ -1374,13 +1374,13 @@ Options:
       --digest-predicate <DIGEST_PREDICATE>
           Caller vocabulary predicate for the digest literal
       --law <LAW>
-          Explicit digest and framing version [possible values: blake3-v1]
+          Explicit digest and framing version allowed: blake3-v1
       --vocabulary <VOCABULARY>
           Explicit role=IRI mappings for all authored plan roles
       --from <FROM>
-          [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld]
+          allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld
       --to <TO>
-          [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld]
+          allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -1404,9 +1404,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: glob-description-rdf --help
@@ -1418,7 +1418,7 @@ Usage: purrdf glob-description-rdf [OPTIONS] --root <ROOT> --description <DESCRI
 
 Arguments:
   <ACTION>
-          [possible values: create, verify]
+          allowed: create, verify
 
   <PLAN>
           
@@ -1439,13 +1439,13 @@ Options:
       --law <LAW>
           Explicit digest and framing version
           
-          [possible values: blake3-v1]
+          allowed: blake3-v1
 
       --vocabulary <VOCABULARY>
           Explicit role=IRI mappings for all authored plan roles
 
       --from <FROM>
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -1457,7 +1457,7 @@ Options:
           - yamlld:    YAML-LD
 
       --to <TO>
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -1502,10 +1502,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: glob-set -h
@@ -1522,9 +1522,9 @@ Options:
       --pattern <PATTERNS>
           Source pattern, repeatable; order and duplicate occurrences survive
       --mode <MODE>
-          Treat slashes as ordinary text or path-component boundaries [possible values: text, path]
+          Treat slashes as ordinary text or path-component boundaries allowed: text, path
       --surface <SURFACE>
-          Select the literal or an exact lexical component of a parsed IRI [possible values: literal, iri, iri-scheme, iri-authority, iri-path, iri-query, iri-fragment]
+          Select the literal or an exact lexical component of a parsed IRI allowed: literal, iri, iri-scheme, iri-authority, iri-path, iri-query, iri-fragment
       --max-work <MAX_WORK>
           Aggregate work allowance; exhaustion publishes no result
       --canonical-search <CANONICAL_SEARCH>
@@ -1550,9 +1550,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: glob-set --help
@@ -1569,9 +1569,9 @@ Options:
       --pattern <PATTERNS>
           Source pattern, repeatable; order and duplicate occurrences survive
       --mode <MODE>
-          Treat slashes as ordinary text or path-component boundaries [possible values: text, path]
+          Treat slashes as ordinary text or path-component boundaries allowed: text, path
       --surface <SURFACE>
-          Select the literal or an exact lexical component of a parsed IRI [possible values: literal, iri, iri-scheme, iri-authority, iri-path, iri-query, iri-fragment]
+          Select the literal or an exact lexical component of a parsed IRI allowed: literal, iri, iri-scheme, iri-authority, iri-path, iri-query, iri-fragment
       --max-work <MAX_WORK>
           Aggregate work allowance; exhaustion publishes no result
       --canonical-search <CANONICAL_SEARCH>
@@ -1597,9 +1597,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: glob -h
@@ -1615,9 +1615,9 @@ Arguments:
 
 Options:
       --mode <MODE>
-          Treat slashes as ordinary text or path-component boundaries [possible values: text, path]
+          Treat slashes as ordinary text or path-component boundaries allowed: text, path
       --surface <SURFACE>
-          Select the literal or an exact lexical component of a parsed IRI [possible values: literal, iri, iri-scheme, iri-authority, iri-path, iri-query, iri-fragment]
+          Select the literal or an exact lexical component of a parsed IRI allowed: literal, iri, iri-scheme, iri-authority, iri-path, iri-query, iri-fragment
       --max-work <MAX_WORK>
           Maximum deterministic work units; exhaustion publishes no decision
       --canonical-search <CANONICAL_SEARCH>
@@ -1643,9 +1643,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: glob --help
@@ -1661,9 +1661,9 @@ Arguments:
 
 Options:
       --mode <MODE>
-          Treat slashes as ordinary text or path-component boundaries [possible values: text, path]
+          Treat slashes as ordinary text or path-component boundaries allowed: text, path
       --surface <SURFACE>
-          Select the literal or an exact lexical component of a parsed IRI [possible values: literal, iri, iri-scheme, iri-authority, iri-path, iri-query, iri-fragment]
+          Select the literal or an exact lexical component of a parsed IRI allowed: literal, iri, iri-scheme, iri-authority, iri-path, iri-query, iri-fragment
       --max-work <MAX_WORK>
           Maximum deterministic work units; exhaustion publishes no decision
       --canonical-search <CANONICAL_SEARCH>
@@ -1689,9 +1689,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: geo -h
@@ -1702,8 +1702,8 @@ Execute a strict geographic scalar, batch, conversion, cover or index request
 Usage: purrdf geo [OPTIONS] [INPUT] [OUTPUT]
 
 Arguments:
-  [INPUT]   Request JSON source; `-` reads standard input [default: -]
-  [OUTPUT]  Canonical response; `-` writes stdout. Operational failures use stderr [default: -]
+  [INPUT]   Request JSON source; `-` reads standard input [used when not given: -]
+  [OUTPUT]  Canonical response; `-` writes stdout. Operational failures use stderr [used when not given: -]
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -1729,9 +1729,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: geo --help
@@ -1742,8 +1742,8 @@ Execute a strict geographic scalar, batch, conversion, cover or index request
 Usage: purrdf geo [OPTIONS] [INPUT] [OUTPUT]
 
 Arguments:
-  [INPUT]   Request JSON source; `-` reads standard input [default: -]
-  [OUTPUT]  Canonical response; `-` writes stdout. Operational failures use stderr [default: -]
+  [INPUT]   Request JSON source; `-` reads standard input [used when not given: -]
+  [OUTPUT]  Canonical response; `-` writes stdout. Operational failures use stderr [used when not given: -]
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -1769,9 +1769,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: convert -h
@@ -1782,8 +1782,8 @@ Convert RDF between syntaxes, and to/from the native pack container
 Usage: purrdf convert [OPTIONS] [IN] [OUT]
 
 Arguments:
-  [IN]   First input path `IN`, or `-` for stdin (which requires `--from`). Every `--input` is appended AFTER this one [default: -]
-  [OUT]  Output path `OUT`, or `-` for stdout (which requires `--to`) [default: -]
+  [IN]   First input path `IN`, or `-` for stdin (which requires `--from`). Every `--input` is appended AFTER this one [used when not given: -]
+  [OUT]  Output path `OUT`, or `-` for stdout (which requires `--to`) [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -1791,17 +1791,17 @@ Options:
       --yamlld-input-options <PATH>
           Closed version-one YAML-LD Basic input-options JSON file
       --from <FROM>
-          Input format override; inferred from each input's extension when omitted. Applies to EVERY source in the list, including each `--input` [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Input format override; inferred from each input's extension when omitted. Applies to EVERY source in the list, including each `--input` allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --input <PATH>
           An ADDITIONAL input source, repeatable. The effective ordered source list is the positional `IN` followed by each `--input` in the order written; two or more sources are merged with the deterministic dataset union, under a separate blank-node scope per source
       --transport <ENCODING>
-          How a gzip/zstd transport wrapper around each input is handled: `auto` sniffs the leading bytes then the filename suffix, `none` reads the bytes verbatim, and `gzip`/`zstd` decode under exactly that encoding. A truncated or corrupt stream is always a hard failure, never a short read [default: auto] [possible values: auto, none, gzip, zstd]
+          How a gzip/zstd transport wrapper around each input is handled: `auto` sniffs the leading bytes then the filename suffix, `none` reads the bytes verbatim, and `gzip`/`zstd` decode under exactly that encoding. A truncated or corrupt stream is always a hard failure, never a short read [used when not given: auto] allowed: auto, none, gzip, zstd
       --to <TO>
-          Output format override; inferred from the output extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Output format override; inferred from the output extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI, on BOTH legs of the conversion. A relative IRI in the input resolves against it while parsing, and a target syntax that can write a base directive (turtle, trig, rdfxml, jsonld, yamlld) emits it as the output document's base and relativizes against it; a target that cannot (ntriples, nquads, trix, hextuples) writes absolute IRIs. When omitted, a filesystem input still parses under its own `file://` retrieval IRI — stdin has none, so a relative IRI there is an error — and no base is written on output
       --entailment <REGIME>
-          Materialize an entailment regime's closure in memory before serializing (applied before `--canonical`) [possible values: simple, rdf, rdfs, owl-rl, owl-direct, rif, d]
+          Materialize an entailment regime's closure in memory before serializing (applied before `--canonical`) allowed: simple, rdf, rdfs, owl-rl, owl-direct, rif, d
       --rules <FILE>
           RIF-in-XML rule document for `rif`; required by that regime and refused for every other (their rule table is the specification's)
       --report[=<PATH>]
@@ -1839,9 +1839,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: convert --help
@@ -1855,12 +1855,12 @@ Arguments:
   [IN]
           First input path `IN`, or `-` for stdin (which requires `--from`). Every `--input` is appended AFTER this one
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           Output path `OUT`, or `-` for stdout (which requires `--to`)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -1872,7 +1872,7 @@ Options:
       --from <FROM>
           Input format override; inferred from each input's extension when omitted. Applies to EVERY source in the list, including each `--input`
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -1891,18 +1891,18 @@ Options:
       --transport <ENCODING>
           How a gzip/zstd transport wrapper around each input is handled: `auto` sniffs the leading bytes then the filename suffix, `none` reads the bytes verbatim, and `gzip`/`zstd` decode under exactly that encoding. A truncated or corrupt stream is always a hard failure, never a short read
 
-          Possible values:
+          Accepted values:
           - auto: Sniff the leading bytes (gzip `1f 8b`, zstd `28 b5 2f fd`), then the filename suffix, and decode whatever is found
           - none: Read the bytes verbatim; do not decode even a stream that sniffs as wrapped
           - gzip: Decode as gzip. A stream that is not gzip hard-fails
           - zstd: Decode as zstd. A stream that is not zstd hard-fails
           
-          [default: auto]
+          [used when not given: auto]
 
       --to <TO>
           Output format override; inferred from the output extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -1921,7 +1921,7 @@ Options:
       --entailment <REGIME>
           Materialize an entailment regime's closure in memory before serializing (applied before `--canonical`)
 
-          Possible values:
+          Accepted values:
           - simple:     Simple entailment (a faithful copy of the source)
           - rdf:        RDF entailment
           - rdfs:       RDFS entailment
@@ -1985,10 +1985,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: query -h
@@ -2011,7 +2011,7 @@ Options:
       --base <IRI>
           Base IRI for resolving relative IRIs while parsing the data AND in the query text. A CONSTRUCT/DESCRIBE graph written through an RDF `--results-format` that can express a base (turtle, trig, rdfxml, jsonld, yamlld) is additionally serialized under it; a SPARQL-results serialization has no base surface to carry one
       --entailment <REGIME>
-          Materialize an entailment regime's closure in memory before querying (the query then runs over the closure, not the raw view). Combines with every governor flag: the ceilings bound the QUERY over the closure, and `--deadline` additionally bounds computing the closure itself. The query governors never become limits on the reasoning run; `--max-stored-facts`, `--max-join-steps` and `--max-term-arena-bytes` are its limits. Like every evaluation limit they can only refuse, never truncate a closure. A deadline that expires while the closure is still being computed prints the governor report, writes no rows, and exits 3 [possible values: simple, rdf, rdfs, owl-rl, owl-direct, rif, d]
+          Materialize an entailment regime's closure in memory before querying (the query then runs over the closure, not the raw view). Combines with every governor flag: the ceilings bound the QUERY over the closure, and `--deadline` additionally bounds computing the closure itself. The query governors never become limits on the reasoning run; `--max-stored-facts`, `--max-join-steps` and `--max-term-arena-bytes` are its limits. Like every evaluation limit they can only refuse, never truncate a closure. A deadline that expires while the closure is still being computed prints the governor report, writes no rows, and exits 3 allowed: simple, rdf, rdfs, owl-rl, owl-direct, rif, d
       --rules <FILE>
           RIF-in-XML rule document for `rif`; required by that regime and refused for every other (their rule table is the specification's)
       --report[=<PATH>]
@@ -2025,7 +2025,7 @@ Options:
       --max-term-arena-bytes <BYTES>
           Permit exactly `BYTES` bytes of interned term spellings while materializing the `rdf`, `rdfs`, `owl-rl` or `d` closure; one more fails the run (exit 1) naming the limit and the numbers. Omitted, no logical ceiling is applied
       --results-format <RESULTS_FORMAT>
-          Result serialization: a SPARQL-results format (json/xml/csv/tsv, its media type, or `srj`, in any case) for SELECT/ASK, or an RDF syntax (turtle/trig/…) for CONSTRUCT/DESCRIBE. Defaults to `json` when omitted. `None` here (the flag genuinely absent, not merely defaulted) is load-bearing: it is what lets `--explain` tell "the operator asked for a serialization" apart from "nothing was named" and refuse the former (see `crate::query::refuse_unenforceable_combinations`) rather than silently ignore it [possible values: json, xml, csv, tsv, turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld]
+          Result serialization: a SPARQL-results format (json/xml/csv/tsv, its media type, or `srj`, in any case) for SELECT/ASK, or an RDF syntax (turtle/trig/…) for CONSTRUCT/DESCRIBE. Defaults to `json` when omitted. `None` here (the flag genuinely absent, not merely defaulted) is load-bearing: it is what lets `--explain` tell "the operator asked for a serialization" apart from "nothing was named" and refuse the former (see `crate::query::refuse_unenforceable_combinations`) rather than silently ignore it allowed: json, xml, csv, tsv, turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld
       --fuel <UNITS>
           Bound the query's abstract execution steps. The unit is the engine's own charge schedule, which `--explain` prints, so a fuel budget is comparable only against the same schedule. The ceiling is inclusive, and `0` is a valid one that trips at the first charge. A trip prints the answers it certified and exits 3
       --deadline <DURATION>
@@ -2055,7 +2055,7 @@ Options:
       --path-relation <SPEC>
           Register a PATH-WITNESS relation under `iri=`, callable from predicate position as `?start <IRI> ( ?end ?pathId ?len ?step ?node ?edge )`. Repeatable: one flag registers one relation. Unlike a property path, which answers only with the endpoint pair, this binds the DERIVATION — one row per hop, carrying the traversed statement as a first-class RDF 1.2 term — so `GROUP BY ?pathId` with `ORDER BY ?step` reassembles the whole walk inside the query language
       --xpath-regex <PROFILE>
-          Evaluate `REGEX` and `REPLACE` under a DATED native XPath pattern law, named by its stable edition-dated name: `xpath-2.0-2010-12-14` (XPath F&O 2.0 Second Edition) or `xpath-3.1-2017-03-21` (XPath F&O 3.1). Both laws admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define is an expression error, exactly as any other invalid pattern is. A pattern or match that exceeds the native law's production resource limits fails the whole query (exit 1) naming the refused resource; it is never an unbound value, a `false` or a dropped row. Omitted, the compatibility pattern engine runs, exactly as before this flag existed. The name is matched exactly, and any other value is a usage error listing the accepted names [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          Evaluate `REGEX` and `REPLACE` under a DATED native XPath pattern law, named by its stable edition-dated name: `xpath-2.0-2010-12-14` (XPath F&O 2.0 Second Edition) or `xpath-3.1-2017-03-21` (XPath F&O 3.1). Both laws admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define is an expression error, exactly as any other invalid pattern is. A pattern or match that exceeds the native law's production resource limits fails the whole query (exit 1) naming the refused resource; it is never an unbound value, a `false` or a dropped row. Omitted, the compatibility pattern engine runs, exactly as before this flag existed. The name is matched exactly, and any other value is a usage error listing the accepted names allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
       --division <POLICY>
           The precision of an `xsd:integer`/`xsd:decimal` quotient, for `/`, `AVG` and the statistical aggregates alike. `exact` answers every quotient with a finite decimal expansion exactly and leaves one without (`1 / 3`) unbound, an expression error (`err:FOAR0002`, reported on stderr by a governed run); `N` keeps `N` fractional digits truncated toward zero, and `N:ROUNDING` rounds them instead (`toward-zero`, `away-from-zero`, `floor`, `ceiling`, `half-even`, `half-away-from-zero`, `half-toward-zero`, `half-ceiling`, `half-floor`). Omitted, exact when terminating or eighteen digits rounded half to even
       --now <XSD_DATE_TIME>
@@ -2087,9 +2087,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: query --help
@@ -2119,7 +2119,7 @@ Options:
       --entailment <REGIME>
           Materialize an entailment regime's closure in memory before querying (the query then runs over the closure, not the raw view). Combines with every governor flag: the ceilings bound the QUERY over the closure, and `--deadline` additionally bounds computing the closure itself. The query governors never become limits on the reasoning run; `--max-stored-facts`, `--max-join-steps` and `--max-term-arena-bytes` are its limits. Like every evaluation limit they can only refuse, never truncate a closure. A deadline that expires while the closure is still being computed prints the governor report, writes no rows, and exits 3
 
-          Possible values:
+          Accepted values:
           - simple:     Simple entailment (a faithful copy of the source)
           - rdf:        RDF entailment
           - rdfs:       RDFS entailment
@@ -2149,7 +2149,7 @@ Options:
       --results-format <RESULTS_FORMAT>
           Result serialization: a SPARQL-results format (json/xml/csv/tsv, its media type, or `srj`, in any case) for SELECT/ASK, or an RDF syntax (turtle/trig/…) for CONSTRUCT/DESCRIBE. Defaults to `json` when omitted. `None` here (the flag genuinely absent, not merely defaulted) is load-bearing: it is what lets `--explain` tell "the operator asked for a serialization" apart from "nothing was named" and refuse the former (see `crate::query::refuse_unenforceable_combinations`) rather than silently ignore it
 
-          Possible values:
+          Accepted values:
           - json
           - xml
           - csv
@@ -2215,7 +2215,7 @@ Options:
       --xpath-regex <PROFILE>
           Evaluate `REGEX` and `REPLACE` under a DATED native XPath pattern law, named by its stable edition-dated name: `xpath-2.0-2010-12-14` (XPath F&O 2.0 Second Edition) or `xpath-3.1-2017-03-21` (XPath F&O 3.1). Both laws admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define is an expression error, exactly as any other invalid pattern is. A pattern or match that exceeds the native law's production resource limits fails the whole query (exit 1) naming the refused resource; it is never an unbound value, a `false` or a dropped row. Omitted, the compatibility pattern engine runs, exactly as before this flag existed. The name is matched exactly, and any other value is a usage error listing the accepted names
           
-          [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
 
       --division <POLICY>
           The precision of an `xsd:integer`/`xsd:decimal` quotient, for `/`, `AVG` and the statistical aggregates alike. `exact` answers every quotient with a finite decimal expansion exactly and leaves one without (`1 / 3`) unbound, an expression error (`err:FOAR0002`, reported on stderr by a governed run); `N` keeps `N` fractional digits truncated toward zero, and `N:ROUNDING` rounds them instead (`toward-zero`, `away-from-zero`, `floor`, `ceiling`, `half-even`, `half-away-from-zero`, `half-toward-zero`, `half-ceiling`, `half-floor`). Omitted, exact when terminating or eighteen digits rounded half to even
@@ -2263,10 +2263,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: update -h
@@ -2289,11 +2289,11 @@ Options:
       --data <DATA>
           Input dataset path; format is inferred from its extension unless `--from` is set
       --from <FROM>
-          Input format override, required when `--data -` reads stdin [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Input format override, required when `--data -` reads stdin allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --output <OUTPUT>
-          Output path, or `-` for stdout (the default) [default: -]
+          Output path, or `-` for stdout (the default) [used when not given: -]
       --to <TO>
-          Output format override, required when `--output -` writes stdout [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Output format override, required when `--output -` writes stdout allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI for parsing the data and the UPDATE request, and for the mutated dataset on the way out: a `--to` syntax that can express a base (turtle, trig, rdfxml, jsonld, yamlld) writes it and relativizes against it
       --fuel <UNITS>
@@ -2317,11 +2317,11 @@ Options:
       --path-relation <SPEC>
           Register a path-witness relation — identical to `query --path-relation`, and reachable from a `DELETE`/`INSERT … WHERE` clause, which is a triple-pattern context exactly as a query's is. The relation is snapshotted from the PRE-update dataset, which is the same state the `WHERE` clause matches
       --xpath-regex <PROFILE>
-          Evaluate `REGEX` and `REPLACE` in the request's `WHERE` clauses and templates under a dated native XPath pattern law — identical to `query --xpath-regex`. A native resource refusal fails the request (exit 1) and applies nothing; omitted, the compatibility pattern engine runs [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          Evaluate `REGEX` and `REPLACE` in the request's `WHERE` clauses and templates under a dated native XPath pattern law — identical to `query --xpath-regex`. A native resource refusal fails the request (exit 1) and applies nothing; omitted, the compatibility pattern engine runs allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
       --division <POLICY>
           The precision of an `xsd:integer`/`xsd:decimal` quotient in the request's `WHERE` clauses and expressions — identical to `query --division`. Omitted, exact when terminating or eighteen digits rounded half to even
       --graph-existence <MODE>
-          Named-graph lifetime: remember-empty retains empty slots until DROP; implicit withdraws a graph when its last physical row is removed [default: remember-empty]
+          Named-graph lifetime: remember-empty retains empty slots until DROP; implicit withdraws a graph when its last physical row is removed [used when not given: remember-empty]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -2345,9 +2345,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: update --help
@@ -2377,7 +2377,7 @@ Options:
       --from <FROM>
           Input format override, required when `--data -` reads stdin
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -2393,12 +2393,12 @@ Options:
       --output <OUTPUT>
           Output path, or `-` for stdout (the default)
           
-          [default: -]
+          [used when not given: -]
 
       --to <TO>
           Output format override, required when `--output -` writes stdout
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -2447,7 +2447,7 @@ Options:
       --xpath-regex <PROFILE>
           Evaluate `REGEX` and `REPLACE` in the request's `WHERE` clauses and templates under a dated native XPath pattern law — identical to `query --xpath-regex`. A native resource refusal fails the request (exit 1) and applies nothing; omitted, the compatibility pattern engine runs
           
-          [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
 
       --division <POLICY>
           The precision of an `xsd:integer`/`xsd:decimal` quotient in the request's `WHERE` clauses and expressions — identical to `query --division`. Omitted, exact when terminating or eighteen digits rounded half to even
@@ -2455,7 +2455,7 @@ Options:
       --graph-existence <MODE>
           Named-graph lifetime: remember-empty retains empty slots until DROP; implicit withdraws a graph when its last physical row is removed
           
-          [default: remember-empty]
+          [used when not given: remember-empty]
 
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
@@ -2491,10 +2491,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: reason -h
@@ -2505,8 +2505,8 @@ Materialize an entailment regime's closure over a source graph
 Usage: purrdf reason [OPTIONS] --regime <REGIME> [IN] [OUT]
 
 Arguments:
-  [IN]   Input path `IN`, or `-` for stdin (which requires `--from`) [default: -]
-  [OUT]  Output path `OUT`, or `-` for stdout (which requires `--to`) [default: -]
+  [IN]   Input path `IN`, or `-` for stdin (which requires `--from`) [used when not given: -]
+  [OUT]  Output path `OUT`, or `-` for stdout (which requires `--to`) [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -2514,7 +2514,7 @@ Options:
       --yamlld-input-options <PATH>
           Closed version-one YAML-LD Basic input-options JSON file, for primary IN only. Imports keep their current input controls and existing --from policy
       --regime <REGIME>
-          The entailment regime to close under [possible values: simple, rdf, rdfs, owl-rl, owl-direct, rif, d]
+          The entailment regime to close under allowed: simple, rdf, rdfs, owl-rl, owl-direct, rif, d
       --rules <FILE>
           RIF-in-XML rule document for `rif`; required by that regime and refused for every other (their rule table is the specification's)
       --report[=<PATH>]
@@ -2528,9 +2528,9 @@ Options:
       --import <IRI=FILE>
           An `owl:imports` the premise declares, resolved to a local document: repeatable, `IRI=FILE`, followed transitively. OWL 2 defines an ontology's imports closure to BE the ontology, so the closure is materialized over the premise merged with every imported document. PurRDF fetches nothing: an `owl:imports` no pair resolves, that does not name the premise document itself (its `file://` retrieval IRI or `--base`), and whose ontology the premise does not already hold, is refused by name (exit 1), and a pair the closure never reaches is refused as unused (exit 2). The premise's imports are the `owl:imports` on its own IRI, on an `owl:Ontology` header, on a `sh:ShapesGraph`, or on a node naming one of those as its `owl:versionIRI`; any other is a premise triple. The IRI half must be ABSOLUTE
       --from <FROM>
-          Input format override (the input and every `--import` document); inferred from each path's extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Input format override (the input and every `--import` document); inferred from each path's extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --to <TO>
-          Output format override; inferred from the output extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Output format override; inferred from the output extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI, on BOTH legs. A relative IRI in the input resolves against it while parsing, and a target syntax that can write a base directive (turtle, trig, rdfxml, jsonld, yamlld) emits it as the closure document's base and relativizes against it. When omitted, a filesystem input still parses under its own `file://` retrieval IRI; stdin has none, so a relative IRI there is an error
       --canonical-search <CANONICAL_SEARCH>
@@ -2556,9 +2556,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: reason --help
@@ -2572,12 +2572,12 @@ Arguments:
   [IN]
           Input path `IN`, or `-` for stdin (which requires `--from`)
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           Output path `OUT`, or `-` for stdout (which requires `--to`)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -2589,7 +2589,7 @@ Options:
       --regime <REGIME>
           The entailment regime to close under
 
-          Possible values:
+          Accepted values:
           - simple:     Simple entailment (a faithful copy of the source)
           - rdf:        RDF entailment
           - rdfs:       RDFS entailment
@@ -2619,7 +2619,7 @@ Options:
       --from <FROM>
           Input format override (the input and every `--import` document); inferred from each path's extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -2635,7 +2635,7 @@ Options:
       --to <TO>
           Output format override; inferred from the output extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -2685,10 +2685,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: entails -h
@@ -2699,13 +2699,13 @@ Decide whether a premise entails a conclusion under an entailment regime
 Usage: purrdf entails [OPTIONS] --regime <REGIME> --premise <FILE> [OUT]
 
 Arguments:
-  [OUT]  Answer path `OUT`, or `-` for stdout [default: -]
+  [OUT]  Answer path `OUT`, or `-` for stdout [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
           Independent YAML-LD Basic options for one premise RDF import; repeatable
       --regime <REGIME>
-          The entailment regime to decide under. Five of the seven are served; `owl-direct` and `rif` are each defined by an input this question does not carry, and the boundary refuses them by name [possible values: simple, rdf, rdfs, owl-rl, owl-direct, rif, d]
+          The entailment regime to decide under. Five of the seven are served; `owl-direct` and `rif` are each defined by an input this question does not carry, and the boundary refuses them by name allowed: simple, rdf, rdfs, owl-rl, owl-direct, rif, d
       --premise <FILE>
           The premise document `FILE`, or `-` for stdin (which requires `--from`)
       --yamlld-input-options <PATH>
@@ -2729,7 +2729,7 @@ Options:
       --report[=<PATH>]
           Surface the reasoning certificate: bare writes it to stderr, `--report=PATH` writes it to PATH
       --from <FROM>
-          Input format override for the premise, the conclusion and every `--import` document; inferred from each path's extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Input format override for the premise, the conclusion and every `--import` document; inferred from each path's extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI for resolving relative IRIs while parsing those documents. A PARSE base only: the answer is a verdict rather than a document, and each input crosses the entailment boundary as N-Quads, whose grammar can express no base directive
       --canonical-search <CANONICAL_SEARCH>
@@ -2755,9 +2755,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: entails --help
@@ -2771,7 +2771,7 @@ Arguments:
   [OUT]
           Answer path `OUT`, or `-` for stdout
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -2780,7 +2780,7 @@ Options:
       --regime <REGIME>
           The entailment regime to decide under. Five of the seven are served; `owl-direct` and `rif` are each defined by an input this question does not carry, and the boundary refuses them by name
 
-          Possible values:
+          Accepted values:
           - simple:     Simple entailment (a faithful copy of the source)
           - rdf:        RDF entailment
           - rdfs:       RDFS entailment
@@ -2825,7 +2825,7 @@ Options:
       --from <FROM>
           Input format override for the premise, the conclusion and every `--import` document; inferred from each path's extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -2875,10 +2875,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: consistency -h
@@ -2889,7 +2889,7 @@ Decide whether an OWL-Direct ontology has a model
 Usage: purrdf consistency [OPTIONS] [IN]
 
 Arguments:
-  [IN]  Input path `IN`, or `-` for stdin (which requires `--from`) [default: -]
+  [IN]  Input path `IN`, or `-` for stdin (which requires `--from`) [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -2901,13 +2901,13 @@ Options:
       --check-proof <PATH>
           CHECK a `purrdf-dl-proof 1` document at PATH against THIS ontology, this question and this run's own answer, printing a `purrdf-dl-proof-check 1` report
       --step-cap <N>
-          Narrow the per-decision round cap the ontology's own size already derives; `0` (the default) applies no narrowing and runs under the derived cap alone. This can only TIGHTEN the cap, never loosen it — mirrors the `step_cap` parameter [`purrdf_validate::regime::consistency_to_string`] takes, so a caller narrowing here narrows the exact same knob the Python/WASM/C-ABI hosts do. A run this narrows into its cap answers `unknown` (exit 3) rather than `false`, never the reverse [default: 0]
+          Narrow the per-decision round cap the ontology's own size already derives; `0` (the default) applies no narrowing and runs under the derived cap alone. This can only TIGHTEN the cap, never loosen it — mirrors the `step_cap` parameter [`purrdf_validate::regime::consistency_to_string`] takes, so a caller narrowing here narrows the exact same knob the Python/WASM/C-ABI hosts do. A run this narrows into its cap answers `unknown` (exit 3) rather than `false`, never the reverse [used when not given: 0]
       --work-cap <N>
-          Narrow the per-decision WORK cap the ontology's own size already derives; `0` (the default) applies no narrowing and runs under the derived cap alone. Like `--step-cap` this can only TIGHTEN, and it mirrors the `work_cap` parameter [`purrdf_validate::regime::consistency_to_string`] takes [default: 0]
+          Narrow the per-decision WORK cap the ontology's own size already derives; `0` (the default) applies no narrowing and runs under the derived cap alone. Like `--step-cap` this can only TIGHTEN, and it mirrors the `work_cap` parameter [`purrdf_validate::regime::consistency_to_string`] takes [used when not given: 0]
       --import <IRI=FILE>
           An `owl:imports` the ontology declares, resolved to a local document: repeatable, `IRI=FILE`, followed transitively. OWL 2 defines an ontology's imports closure to BE the ontology, so consistency is decided for the ontology merged with every imported document, and the certificate names `ontology-import-resolved`. PurRDF fetches nothing: an `owl:imports` no pair resolves, that does not name the input document itself (its `file://` retrieval IRI or `--base`), and whose ontology the input does not already hold, is refused by name (exit 1) rather than decided over a smaller ontology, and a pair the closure never reaches is refused as unused (exit 2). The input's imports are the `owl:imports` on its own IRI, on an `owl:Ontology` header, on a `sh:ShapesGraph`, or on a node naming one of those as its `owl:versionIRI`; any other is an ontology triple. The IRI half must be ABSOLUTE. `--proof` records, and `--check-proof` checks, a proof over that merged ontology
       --from <FROM>
-          Input format override (the input and every `--import` document); inferred from each path's extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Input format override (the input and every `--import` document); inferred from each path's extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI for resolving relative IRIs while parsing the input. A PARSE base only: this command answers with a verdict and a certificate rather than a document, so there is no serializer for one to reach
       --canonical-search <CANONICAL_SEARCH>
@@ -2933,9 +2933,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: consistency --help
@@ -2955,7 +2955,7 @@ Arguments:
   [IN]
           Input path `IN`, or `-` for stdin (which requires `--from`)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -2979,14 +2979,14 @@ Options:
       --step-cap <N>
           Narrow the per-decision round cap the ontology's own size already derives; `0` (the default) applies no narrowing and runs under the derived cap alone. This can only TIGHTEN the cap, never loosen it — mirrors the `step_cap` parameter [`purrdf_validate::regime::consistency_to_string`] takes, so a caller narrowing here narrows the exact same knob the Python/WASM/C-ABI hosts do. A run this narrows into its cap answers `unknown` (exit 3) rather than `false`, never the reverse
           
-          [default: 0]
+          [used when not given: 0]
 
       --work-cap <N>
           Narrow the per-decision WORK cap the ontology's own size already derives; `0` (the default) applies no narrowing and runs under the derived cap alone. Like `--step-cap` this can only TIGHTEN, and it mirrors the `work_cap` parameter [`purrdf_validate::regime::consistency_to_string`] takes.
           
           It bounds what `--step-cap` structurally cannot. A round is a PASS over the completion graph rather than a unit of cost, so an ontology can make every round enormously more expensive without making the search take more rounds — one individual co-typed with several equivalence-defined classes does exactly that, and used to grind while the certificate reported a few percent of the round budget. This cap counts the matcher, scan, closure and clone work itself, and a run that reaches it answers `unknown` (exit 3) with `work` equal to `work-budget` in its certificate.
           
-          [default: 0]
+          [used when not given: 0]
 
       --import <IRI=FILE>
           An `owl:imports` the ontology declares, resolved to a local document: repeatable, `IRI=FILE`, followed transitively. OWL 2 defines an ontology's imports closure to BE the ontology, so consistency is decided for the ontology merged with every imported document, and the certificate names `ontology-import-resolved`. PurRDF fetches nothing: an `owl:imports` no pair resolves, that does not name the input document itself (its `file://` retrieval IRI or `--base`), and whose ontology the input does not already hold, is refused by name (exit 1) rather than decided over a smaller ontology, and a pair the closure never reaches is refused as unused (exit 2). The input's imports are the `owl:imports` on its own IRI, on an `owl:Ontology` header, on a `sh:ShapesGraph`, or on a node naming one of those as its `owl:versionIRI`; any other is an ontology triple. The IRI half must be ABSOLUTE. `--proof` records, and `--check-proof` checks, a proof over that merged ontology
@@ -2994,7 +2994,7 @@ Options:
       --from <FROM>
           Input format override (the input and every `--import` document); inferred from each path's extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -3044,10 +3044,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: project -h
@@ -3058,20 +3058,20 @@ Project RDF into a deterministic graph, tabular, or research-object USTAR carrie
 Usage: purrdf project [OPTIONS] --profile <PROFILE> --config <PATH> [IN] [OUT]
 
 Arguments:
-  [IN]   Input path `IN`, or `-` for stdin (which requires `--from`) [default: -]
-  [OUT]  Canonical USTAR output path `OUT`, or `-` for stdout [default: -]
+  [IN]   Input path `IN`, or `-` for stdin (which requires `--from`) [used when not given: -]
+  [OUT]  Canonical USTAR output path `OUT`, or `-` for stdout [used when not given: -]
 
 Options:
       --yamlld-input-options <PATH>
           Closed version-one YAML-LD Basic input-options JSON file, for primary IN only. Projection configuration and assets keep their existing input policy
       --profile <PROFILE>
-          Closed projection carrier profile [possible values: lpg-csv, neo4j-csv, open-cypher, graphml, csvw-exact, csvw-terms, okf-terms, obo-graphs, skos, croissant-1.1, ro-crate-1.3, datacite-4.6, dcat-3, dcat-rdf, void, frictionless-data-package-1]
+          Closed projection carrier profile allowed: lpg-csv, neo4j-csv, open-cypher, graphml, csvw-exact, csvw-terms, okf-terms, obo-graphs, skos, croissant-1.1, ro-crate-1.3, datacite-4.6, dcat-3, dcat-rdf, void, frictionless-data-package-1
       --config <PATH>
           Profile-tagged mandatory JSON configuration path, or `-` for stdin
       --assets <PATH>
           Canonical payload-only USTAR path for attached RO-Crate output
       --from <FROM>
-          Input RDF/pack format override; inferred from the input extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Input RDF/pack format override; inferred from the input extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI for resolving relative IRIs while parsing input RDF. A PARSE base only: the output is a carrier archive rather than an RDF document, so no serializer leg reads it
       --canonical-search <CANONICAL_SEARCH>
@@ -3097,9 +3097,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: project --help
@@ -3113,12 +3113,12 @@ Arguments:
   [IN]
           Input path `IN`, or `-` for stdin (which requires `--from`)
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           Canonical USTAR output path `OUT`, or `-` for stdout
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --yamlld-input-options <PATH>
@@ -3127,7 +3127,7 @@ Options:
       --profile <PROFILE>
           Closed projection carrier profile
 
-          Possible values:
+          Accepted values:
           - lpg-csv:                     Generic deterministic LPG CSV
           - neo4j-csv:                   Neo4j Admin Import CSV
           - open-cypher:                 Closed deterministic openCypher
@@ -3154,7 +3154,7 @@ Options:
       --from <FROM>
           Input RDF/pack format override; inferred from the input extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -3204,10 +3204,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: lift -h
@@ -3218,16 +3218,16 @@ Lift a strict bidirectional graph, tabular, or research-object carrier into RDF
 Usage: purrdf lift [OPTIONS] --profile <PROFILE> --config <PATH> --to <TO> [IN] [OUT]
 
 Arguments:
-  [IN]   Canonical USTAR input path `IN`, or `-` for stdin [default: -]
-  [OUT]  RDF output path `OUT`, or `-` for stdout [default: -]
+  [IN]   Canonical USTAR input path `IN`, or `-` for stdin [used when not given: -]
+  [OUT]  RDF output path `OUT`, or `-` for stdout [used when not given: -]
 
 Options:
       --profile <PROFILE>
-          Bidirectional carrier profile; OBO Graphs and SKOS are intentionally absent [possible values: lpg-csv, neo4j-csv, open-cypher, graphml, csvw-exact, croissant-1.1, ro-crate-1.3, datacite-4.6, dcat-3, frictionless-data-package-1]
+          Bidirectional carrier profile; OBO Graphs and SKOS are intentionally absent allowed: lpg-csv, neo4j-csv, open-cypher, graphml, csvw-exact, croissant-1.1, ro-crate-1.3, datacite-4.6, dcat-3, frictionless-data-package-1
       --config <PATH>
           Profile-tagged mandatory JSON configuration path, or `-` for stdin
       --to <TO>
-          Native RDF output syntax [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld]
+          Native RDF output syntax allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld
       --base <IRI>
           Base IRI the RDF SERIALIZER writes as the output document's base and relativizes against, on a `--to` syntax that can express one (turtle, trig, rdfxml, jsonld, yamlld). `lift` reads a USTAR carrier archive rather than an RDF document, so there is no parse leg for a base to feed and no `file://` retrieval IRI is derived for the input
       --canonical-search <CANONICAL_SEARCH>
@@ -3253,9 +3253,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: lift --help
@@ -3269,18 +3269,18 @@ Arguments:
   [IN]
           Canonical USTAR input path `IN`, or `-` for stdin
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           RDF output path `OUT`, or `-` for stdout
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --profile <PROFILE>
           Bidirectional carrier profile; OBO Graphs and SKOS are intentionally absent
 
-          Possible values:
+          Accepted values:
           - lpg-csv:                     Generic deterministic LPG CSV
           - neo4j-csv:                   Neo4j Admin Import CSV
           - open-cypher:                 Closed deterministic openCypher
@@ -3298,7 +3298,7 @@ Options:
       --to <TO>
           Native RDF output syntax
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -3346,10 +3346,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: validate -h
@@ -3360,8 +3360,8 @@ Validate an RDF data graph against a SHACL shapes graph
 Usage: purrdf validate [OPTIONS] [IN] [OUT]
 
 Arguments:
-  [IN]   Data-graph path `IN`, or `-` for stdin (which requires `--from`) [default: -]
-  [OUT]  Report path `OUT`, or `-` for stdout (the default) [default: -]
+  [IN]   Data-graph path `IN`, or `-` for stdin (which requires `--from`) [used when not given: -]
+  [OUT]  Report path `OUT`, or `-` for stdout (the default) [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -3379,7 +3379,7 @@ Options:
       --rebuild
           Restore `--shapes-product` from its carried shapes DATASET, re-deriving the preparation rather than admitting its memo — the forward-compatibility path for a stage id this build does not recognize
       --shapes-from <SHAPES_FROM>
-          Shapes-graph format override; inferred from the shapes path's extension when omitted. Whatever the syntax, the shapes DOCUMENT's own declarations travel with its graph: the prefix map its codec recorded — Turtle's and TriG's `@prefix`/`PREFIX`, RDF/XML's `xmlns` — is the fallback prefix environment for SHACL-SPARQL and SHACL-AF queries, and the base it declares (`@base`, a root `xml:base`, a JSON-LD `@base`) is its own IRI for `owl:imports`. So the same shapes graph written in Turtle, TriG or RDF/XML validates identically. A syntax that declares no prefixes (N-Triples, N-Quads, TriX, HexTuples, JSON-LD, YAML-LD, a pack, GTS) has no fallback, and its queries declare their own `sh:prefixes` [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Shapes-graph format override; inferred from the shapes path's extension when omitted. Whatever the syntax, the shapes DOCUMENT's own declarations travel with its graph: the prefix map its codec recorded — Turtle's and TriG's `@prefix`/`PREFIX`, RDF/XML's `xmlns` — is the fallback prefix environment for SHACL-SPARQL and SHACL-AF queries, and the base it declares (`@base`, a root `xml:base`, a JSON-LD `@base`) is its own IRI for `owl:imports`. So the same shapes graph written in Turtle, TriG or RDF/XML validates identically. A syntax that declares no prefixes (N-Triples, N-Quads, TriX, HexTuples, JSON-LD, YAML-LD, a pack, GTS) has no fallback, and its queries declare their own `sh:prefixes` allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --shapes-graph <IRI>
           Expose the shapes graph to SHACL-SPARQL paths as a named graph under this IRI, overriding a `sh:shapesGraph` the shapes document declares. PurRDF mints no vocabulary IRIs, so there is no default: without this flag and without a `sh:shapesGraph` declaration the shapes graph is simply not exposed. A relative value resolves against the shapes document's own base — the same base the `sh:shapesGraph` it overrides would resolve against — and is refused when the shapes graph has none (stdin, or a container)
       --shapes-base <IRI>
@@ -3393,7 +3393,7 @@ Options:
       --subclass-of-in-shapes-graph
           SHACL 1.2 Core §6.3's `subClassOfInShapesGraph`: read the shapes graph's `rdfs:subClassOf` triples, in addition to the data graph's, wherever SHACL type decides class membership — `sh:targetClass`, implicit class targets, `sh:class`, `sh:rootClass` and `shnex:instancesOf`. Off by default, as the specification's default is the data graph alone. Only class membership changes: the shapes graph's triples do not become data-graph triples, and `rdf:type` triples are still read from the data graph only
       --from <FROM>
-          Data-graph format override; inferred from the input extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Data-graph format override; inferred from the input extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI for resolving relative IRIs while parsing the DATA graph. The shapes graph is a separate document and resolves against its OWN `file://` retrieval IRI, `--shapes-base`, or its own `@base`, so this flag never silently retargets it. A PARSE base only: the validation report is a graph the engine mints with absolute terms, and it is serialized with no base rather than under this one
       --changes <FILE>
@@ -3405,9 +3405,9 @@ Options:
       --changes-removed-yamlld-input-options <PATH>
           Independent YAML-LD Basic input options for this change document only
       --changes-from <CHANGES_FROM>
-          Change-document format override for `--changes` and `--changes-removed`; inferred from each path's extension when omitted. Both halves are read as the same syntax, because they are two halves of one change set [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Change-document format override for `--changes` and `--changes-removed`; inferred from each path's extension when omitted. Both halves are read as the same syntax, because they are two halves of one change set allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --format <FORMAT>
-          How to serialize the validation report: an RDF syntax for the SHACL results graph (the default, `ntriples`), or `sarif` for SARIF 2.1.0 JSON [default: ntriples] [possible values: ntriples, turtle, trig, nquads, rdfxml, trix, hextuples, jsonld, yamlld, sarif]
+          How to serialize the validation report: an RDF syntax for the SHACL results graph (the default, `ntriples`), or `sarif` for SARIF 2.1.0 JSON [used when not given: ntriples] allowed: ntriples, turtle, trig, nquads, rdfxml, trix, hextuples, jsonld, yamlld, sarif
       --fuel <UNITS>
           Bound the abstract execution steps every SHACL-SPARQL and SHACL-AF path in the validation charges, against ONE budget for the whole run. Inclusive; `0` trips at the first charge. Core constraint evaluation reads the IR directly and charges nothing, so a shapes graph with no SPARQL in it validates under any budget
       --deadline <DURATION>
@@ -3425,7 +3425,7 @@ Options:
       --no-ceiling
           Decline every ceiling AND all accounting, rather than metering the validation against ceilings nothing can reach. Combines with `--deadline`; refused beside any numeric ceiling
       --xpath-regex <PROFILE>
-          Evaluate every pattern the validation decides — `sh:pattern` (with its `sh:flags`), and `REGEX`/`REPLACE` in SHACL-SPARQL targets, constraints and functions — under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define is reported as it always is, as a finding of the shape that declares it. A pattern or match that exceeds the native law's production resource limits fails the run (exit 1) with no report. Applies to `--shapes` and `--shapes-product` alike, and to the `--changes` lane. Omitted, the compatibility pattern engine runs, exactly as before this flag existed [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          Evaluate every pattern the validation decides — `sh:pattern` (with its `sh:flags`), and `REGEX`/`REPLACE` in SHACL-SPARQL targets, constraints and functions — under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define is reported as it always is, as a finding of the shape that declares it. A pattern or match that exceeds the native law's production resource limits fails the run (exit 1) with no report. Applies to `--shapes` and `--shapes-product` alike, and to the `--changes` lane. Omitted, the compatibility pattern engine runs, exactly as before this flag existed allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
       --shacl-profile <ID>
           Validate under one exact, dated SHACL law, named by its stable id: `shacl-rec-2017-07-20` (the 2017 Recommendation), `shacl-wd-2026-09-18` (the SHACL 1.2 working draft) or `shacl-ed-2026-10-16` (the data-shapes editor's draft the W3C SHACL 1.2 test suite is graded under). The id is decoded once, exactly, by `purrdf_validate::complete_profile`; an id it does not know is refused with its `unsupported-profile` status (exit 2), never mapped to a nearby edition. A dated law carries its own XPath pattern law, so `--xpath-regex` may only name that same law: `--shacl-profile shacl-ed-2026-10-16 --xpath-regex xpath-2.0-2010-12-14` is a usage error (exit 2). Applies to `--shapes` and `--shapes-product` alike (a product stores no SHACL law; the restore takes it from this request) and to the `--changes` lane. Omitted, the compatibility law runs, exactly as before this flag existed
       --recursion <MODE>
@@ -3457,9 +3457,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: validate --help
@@ -3479,12 +3479,12 @@ Arguments:
   [IN]
           Data-graph path `IN`, or `-` for stdin (which requires `--from`)
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           Report path `OUT`, or `-` for stdout (the default)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -3525,7 +3525,7 @@ Options:
       --shapes-from <SHAPES_FROM>
           Shapes-graph format override; inferred from the shapes path's extension when omitted. Whatever the syntax, the shapes DOCUMENT's own declarations travel with its graph: the prefix map its codec recorded — Turtle's and TriG's `@prefix`/`PREFIX`, RDF/XML's `xmlns` — is the fallback prefix environment for SHACL-SPARQL and SHACL-AF queries, and the base it declares (`@base`, a root `xml:base`, a JSON-LD `@base`) is its own IRI for `owl:imports`. So the same shapes graph written in Turtle, TriG or RDF/XML validates identically. A syntax that declares no prefixes (N-Triples, N-Quads, TriX, HexTuples, JSON-LD, YAML-LD, a pack, GTS) has no fallback, and its queries declare their own `sh:prefixes`
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -3565,7 +3565,7 @@ Options:
       --from <FROM>
           Data-graph format override; inferred from the input extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -3608,7 +3608,7 @@ Options:
           
           Refused when neither half is named: there would be no document for it to label, and a format flag that silently named nothing is the no-op this pipeline refuses everywhere else.
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -3624,7 +3624,7 @@ Options:
       --format <FORMAT>
           How to serialize the validation report: an RDF syntax for the SHACL results graph (the default, `ntriples`), or `sarif` for SARIF 2.1.0 JSON
 
-          Possible values:
+          Accepted values:
           - ntriples:  The SHACL results graph as N-Triples (the default)
           - turtle:    The SHACL results graph as Turtle
           - trig:      The SHACL results graph as TriG
@@ -3636,7 +3636,7 @@ Options:
           - yamlld:    The SHACL results graph as YAML-LD
           - sarif:     SARIF 2.1.0 JSON, for an editor or a code-scanning dashboard
           
-          [default: ntriples]
+          [used when not given: ntriples]
 
       --fuel <UNITS>
           Bound the abstract execution steps every SHACL-SPARQL and SHACL-AF path in the validation charges, against ONE budget for the whole run. Inclusive; `0` trips at the first charge. Core constraint evaluation reads the IR directly and charges nothing, so a shapes graph with no SPARQL in it validates under any budget
@@ -3665,7 +3665,7 @@ Options:
       --xpath-regex <PROFILE>
           Evaluate every pattern the validation decides — `sh:pattern` (with its `sh:flags`), and `REGEX`/`REPLACE` in SHACL-SPARQL targets, constraints and functions — under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define is reported as it always is, as a finding of the shape that declares it. A pattern or match that exceeds the native law's production resource limits fails the run (exit 1) with no report. Applies to `--shapes` and `--shapes-product` alike, and to the `--changes` lane. Omitted, the compatibility pattern engine runs, exactly as before this flag existed
           
-          [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
 
       --shacl-profile <ID>
           Validate under one exact, dated SHACL law, named by its stable id: `shacl-rec-2017-07-20` (the 2017 Recommendation), `shacl-wd-2026-09-18` (the SHACL 1.2 working draft) or `shacl-ed-2026-10-16` (the data-shapes editor's draft the W3C SHACL 1.2 test suite is graded under). The id is decoded once, exactly, by `purrdf_validate::complete_profile`; an id it does not know is refused with its `unsupported-profile` status (exit 2), never mapped to a nearby edition. A dated law carries its own XPath pattern law, so `--xpath-regex` may only name that same law: `--shacl-profile shacl-ed-2026-10-16 --xpath-regex xpath-2.0-2010-12-14` is a usage error (exit 2). Applies to `--shapes` and `--shapes-product` alike (a product stores no SHACL law; the restore takes it from this request) and to the `--changes` lane. Omitted, the compatibility law runs, exactly as before this flag existed
@@ -3713,10 +3713,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shex -h
@@ -3728,13 +3728,13 @@ Usage: purrdf shex [OPTIONS] --schema <FILE> --data <DATA> <MAP> [OUT]
 
 Arguments:
   <MAP>  The query shape map: `<node>@<shape>` associations separated by commas, where a node is `<iri>` / `_:label` / a Turtle literal / a triple-pattern selector (`{FOCUS <p> _}`, `{FOCUS a <C>}`, `{_ <p> FOCUS}`), and a shape is `START` or `<label>`. Its grammar admits no prefixed name, and a relative IRI in it resolves against `--base` alone; both are decided against the argument before any document is opened. A label the schema does not declare is a separate failure, and cannot be decided until the schema has been read
-  [OUT]  Result-shape-map path `OUT`, or `-` for stdout (the default) [default: -]
+  [OUT]  Result-shape-map path `OUT`, or `-` for stdout (the default) [used when not given: -]
 
 Options:
       --schema <FILE>
           The ShEx schema `FILE`, or `-` for stdin (which requires `--schema-from`)
       --schema-from <SCHEMA_FROM>
-          Schema syntax override; inferred from the schema path's extension when omitted (`.shex`/`.shexc` → `shexc`, `.json`/`.shexj` → `shexj`) [possible values: shexc, shexj]
+          Schema syntax override; inferred from the schema path's extension when omitted (`.shex`/`.shexc` → `shexc`, `.json`/`.shexj` → `shexj`) allowed: shexc, shexj
       --import <IRI=FILE>
           An `IMPORT` the schema declares, resolved to a local document: repeatable, `IRI=FILE`. PurRDF fetches nothing, so an import no pair resolves is refused by name rather than treated as an empty schema — and a pair the schema's import closure never reaches is refused too, rather than silently unused. Each imported document's syntax is inferred from its own extension. The IRI half must be ABSOLUTE — it is matched against the schema's `IMPORT` IRIs, which are, and it is the base its document parses under — and a relative or malformed one is refused against the argument before any document is opened
       --data <DATA>
@@ -3742,13 +3742,13 @@ Options:
       --yamlld-input-options <PATH>
           Bounded YAML-LD Basic input options for the data graph only
       --from <FROM>
-          Data-graph format override; inferred from `--data`'s extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Data-graph format override; inferred from `--data`'s extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI for the relative IRIs of the DATA graph and the MAP. It OVERRIDES the data graph's own `file://` retrieval IRI, and it is the only base the MAP can ever have (a shape map is command-line text, so it has no retrieval IRI) — which is why this flag is never inert here and never refused, even against a pack or GTS data source that cannot spend it. NOT the schema's: `--schema` is an independent document and resolves its relative IRIs — in BOTH syntaxes, since ShExJ is a JSON-LD dialect whose IRI-valued members are document-relative exactly as ShExC's IRIREFs are — against its own `file://` retrieval IRI, or its `BASE` directive. Each `--import`ed document likewise resolves against the import IRI
       --xpath-regex <PROFILE>
-          Evaluate every ShEx string-facet `PATTERN` (`/…/flags` in ShExC, `pattern` and `flags` in ShExJ) under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define fails its facet, as it always does. A pattern or match that exceeds the native law's production resource limits fails the whole shape map (exit 1), with no result shape map written. Omitted, the compatibility pattern engine runs, exactly as before this flag existed [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          Evaluate every ShEx string-facet `PATTERN` (`/…/flags` in ShExC, `pattern` and `flags` in ShExJ) under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define fails its facet, as it always does. A pattern or match that exceeds the native law's production resource limits fails the whole shape map (exit 1), with no result shape map written. Omitted, the compatibility pattern engine runs, exactly as before this flag existed allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
       --matcher-maximum-states <COUNT>
-          Maximum assignment-prefix states per ambiguous neighbourhood, including terminal cardinality checks. Exhaustion fails the whole shape map [default: 200000]
+          Maximum assignment-prefix states per ambiguous neighbourhood, including terminal cardinality checks. Exhaustion fails the whole shape map [used when not given: 200000]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -3772,9 +3772,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shex --help
@@ -3797,7 +3797,7 @@ Arguments:
   [OUT]
           Result-shape-map path `OUT`, or `-` for stdout (the default)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --schema <FILE>
@@ -3806,7 +3806,7 @@ Options:
       --schema-from <SCHEMA_FROM>
           Schema syntax override; inferred from the schema path's extension when omitted (`.shex`/`.shexc` → `shexc`, `.json`/`.shexj` → `shexj`)
 
-          Possible values:
+          Accepted values:
           - shexc: ShExC, the compact syntax (`.shex`, `.shexc`)
           - shexj: ShExJ, the JSON wire format (`.shexj`, `.json`)
 
@@ -3822,7 +3822,7 @@ Options:
       --from <FROM>
           Data-graph format override; inferred from `--data`'s extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -3841,12 +3841,12 @@ Options:
       --xpath-regex <PROFILE>
           Evaluate every ShEx string-facet `PATTERN` (`/…/flags` in ShExC, `pattern` and `flags` in ShExJ) under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define fails its facet, as it always does. A pattern or match that exceeds the native law's production resource limits fails the whole shape map (exit 1), with no result shape map written. Omitted, the compatibility pattern engine runs, exactly as before this flag existed
           
-          [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
 
       --matcher-maximum-states <COUNT>
           Maximum assignment-prefix states per ambiguous neighbourhood, including terminal cardinality checks. Exhaustion fails the whole shape map
           
-          [default: 200000]
+          [used when not given: 200000]
 
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
@@ -3882,10 +3882,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: describe -h
@@ -3896,8 +3896,8 @@ Extract the Symmetric Concise Bounded Description of one or more resources
 Usage: purrdf describe [OPTIONS] --iri <IRI> [IN] [OUT]
 
 Arguments:
-  [IN]   Input path `IN`, or `-` for stdin (which requires `--from`) [default: -]
-  [OUT]  Output path `OUT`, or `-` for stdout (which requires `--to`) [default: -]
+  [IN]   Input path `IN`, or `-` for stdin (which requires `--from`) [used when not given: -]
+  [OUT]  Output path `OUT`, or `-` for stdout (which requires `--to`) [used when not given: -]
 
 Options:
       --yamlld-input-options <PATH>
@@ -3905,9 +3905,9 @@ Options:
       --iri <IRI>
           A resource to describe: repeatable, and at least one is required. Several are described as ONE union subgraph (the same union `DESCRIBE <a> <b>` returns), not as several documents. A RELATIVE reference resolves against the base in force — the same base the data graph parses under, so `--iri alice` denotes what `<alice>` written inside the document denotes — and one with no base in scope is refused rather than silently matching nothing. An IRI the graph does not mention is a legitimate EMPTY description, not an error
       --from <FROM>
-          Input format override; inferred from the input extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Input format override; inferred from the input extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --to <TO>
-          Output format override; inferred from the output extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Output format override; inferred from the output extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI, on THREE legs: relative IRIs in the input resolve against it while parsing, every `--iri` selector resolves against it, and a `--to` syntax that can write a base directive (turtle, trig, rdfxml, jsonld, yamlld) emits it as the description's base and relativizes against it. When omitted, a filesystem input is still parsed — and its `--iri` selectors resolved — under its own `file://` retrieval IRI. Because `--iri` is required and always resolves against it, this flag is never inert here and is never refused, even against a pack or GTS source whose own syntax could not spend it
       --canonical-search <CANONICAL_SEARCH>
@@ -3933,9 +3933,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: describe --help
@@ -3953,12 +3953,12 @@ Arguments:
   [IN]
           Input path `IN`, or `-` for stdin (which requires `--from`)
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           Output path `OUT`, or `-` for stdout (which requires `--to`)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --yamlld-input-options <PATH>
@@ -3970,7 +3970,7 @@ Options:
       --from <FROM>
           Input format override; inferred from the input extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -3986,7 +3986,7 @@ Options:
       --to <TO>
           Output format override; inferred from the output extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -4036,10 +4036,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: pack -h
@@ -4051,7 +4051,7 @@ Usage: purrdf pack [OPTIONS] <COMMAND>
 
 Commands:
   verify  Verify a pack container's full integrity — every section digest AND the canonical-identity digest, recomputed with the function that recorded it (format 1: the `purrdf-rdfc12` profile; format 2: the canonical line sequence), neither of which is an RDFC-1.0 digest. Prints the verified 64-hex digest and exits 0; a corrupt or non-pack input exits non-zero with a message
-  help    Print this message or the help of the given subcommand(s)
+  help    Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -4077,9 +4077,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: pack --help
@@ -4091,7 +4091,7 @@ Usage: purrdf pack [OPTIONS] <COMMAND>
 
 Commands:
   verify  Verify a pack container's full integrity — every section digest AND the canonical-identity digest, recomputed with the function that recorded it (format 1: the `purrdf-rdfc12` profile; format 2: the canonical line sequence), neither of which is an RDFC-1.0 digest. Prints the verified 64-hex digest and exits 0; a corrupt or non-pack input exits non-zero with a message
-  help    Print this message or the help of the given subcommand(s)
+  help    Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -4117,9 +4117,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shacl -h
@@ -4134,7 +4134,7 @@ Commands:
   verify   Corroborate a prepared product's shapes dataset against the identity it claims
   explain  Print what a prepared product says it was compiled from, WITHOUT admitting it
   diff     Compare two prepared products' declared identities, WITHOUT admitting either
-  help     Print this message or the help of the given subcommand(s)
+  help     Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -4160,9 +4160,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shacl --help
@@ -4179,7 +4179,7 @@ Commands:
   verify   Corroborate a prepared product's shapes dataset against the identity it claims
   explain  Print what a prepared product says it was compiled from, WITHOUT admitting it
   diff     Compare two prepared products' declared identities, WITHOUT admitting either
-  help     Print this message or the help of the given subcommand(s)
+  help     Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -4216,10 +4216,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: rules -h
@@ -4230,8 +4230,8 @@ Run a rule set over a data graph and write the INFERENCE GRAPH: the SHACL 1.2 ru
 Usage: purrdf rules [OPTIONS] [IN] [OUT]
 
 Arguments:
-  [IN]   Data-graph path `IN`, or `-` for stdin (which requires `--from`) [default: -]
-  [OUT]  Output path `OUT`, or `-` for stdout (which requires `--to`) [default: -]
+  [IN]   Data-graph path `IN`, or `-` for stdin (which requires `--from`) [used when not given: -]
+  [OUT]  Output path `OUT`, or `-` for stdout (which requires `--to`) [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -4243,23 +4243,23 @@ Options:
       --shapes <FILE>
           The SHACL shapes graph `FILE` whose rules run (its default rule set), or `-` for stdin (which requires `--shapes-from`). Exactly one of this and `--srl` is required: a shapes graph and a SPARQL 1.2 RL rule set are two rule sets, and neither specification defines running them as one
       --shapes-from <SHAPES_FROM>
-          Shapes-graph format override; inferred from the shapes path's extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Shapes-graph format override; inferred from the shapes path's extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --shapes-base <IRI>
           Base IRI the SHAPES document's relative IRI references resolve against, in place of its `file://` retrieval IRI; also its own IRI for `owl:imports`. The same flag `validate --shapes-base` is
       --shapes-graph <IRI>
           Expose the shapes graph to the SHACL-SPARQL rules as a named graph under this IRI, as `validate --shapes-graph` does: a `sh:SPARQLRule`'s `$shapesGraph` is pre-bound to it and `GRAPH $shapesGraph { … }` reads the shapes graph. PurRDF mints no vocabulary IRIs, so there is no default: without this flag `$shapesGraph` is an ordinary variable. A relative value resolves against the shapes document's base and is refused when it has none. A SPARQL 1.2 RL rule set has no shapes graph, so the flag requires `--shapes`
       --rule-dataset-law <LAW>
-          Select the dataset visible to SHACL SPARQL rules. The editor's draft law adds a named graph containing the original input without inferred triples [possible values: legacy, shacl12-ed-2026-11-23]
+          Select the dataset visible to SHACL SPARQL rules. The editor's draft law adds a named graph containing the original input without inferred triples allowed: legacy, shacl12-ed-2026-11-23
       --srl <FILE>
           The SPARQL 1.2 RL rule-set `FILE`, or `-` for stdin
       --srl-base <IRI>
           Base IRI the rule set's relative IRI references resolve against, in place of its `file://` retrieval IRI. Stdin has no retrieval IRI, so this is the only base a `--srl -` rule set can have
       --srl-draft <DRAFT>
-          Select the SPARQL Rules grammar and scope for the rule set and every import. Defaults to 2026-12-22 [possible values: 2026-12-22, 2026-09-19]
+          Select the SPARQL Rules grammar and scope for the rule set and every import. Defaults to 2026-12-22 allowed: 2026-12-22, 2026-09-19
       --import <IRI=FILE>
           Resolve an import of the rule source to a LOCAL document: an `owl:imports` of the shapes graph, or an `IMPORTS` of the SPARQL 1.2 RL rule set. Repeatable and followed transitively. PurRDF fetches nothing, so an import no pair resolves is refused by name (exit 1), and a pair the imports never reach is refused as unused (exit 2)
       --check[=<LEVEL>]
-          Check the `--srl` rule set and evaluate NOTHING: no data graph is read and no rule runs. `LEVEL` is how far the check goes, each level including the ones before it: `syntax` (the SPARQL 1.2 RL grammar, the rule set and every document its imports read), `well-formed` (every rule, imported ones included, is well formed) or `stratified` (the combined rule set can be stratified — every static check a run applies before it evaluates). Bare `--check` is `--check=stratified`. On success one summary line goes to stdout; a refusal names the stage and exits 1. The data-graph, output, proof and limit flags configure an evaluation, which a check does not run, so they are refused beside it [possible values: syntax, well-formed, stratified]
+          Check the `--srl` rule set and evaluate NOTHING: no data graph is read and no rule runs. `LEVEL` is how far the check goes, each level including the ones before it: `syntax` (the SPARQL 1.2 RL grammar, the rule set and every document its imports read), `well-formed` (every rule, imported ones included, is well formed) or `stratified` (the combined rule set can be stratified — every static check a run applies before it evaluates). Bare `--check` is `--check=stratified`. On success one summary line goes to stdout; a refusal names the stage and exits 1. The data-graph, output, proof and limit flags configure an evaluation, which a check does not run, so they are refused beside it allowed: syntax, well-formed, stratified
       --explain[=<PATH>]
           Write the PROOF of every inferred triple: bare writes it to stderr, `--explain=PATH` writes it to PATH. One block per inferred triple, in the output's order — `derived S P O .`, then `  rule R` and one `  premise S P O .` per fact the rule's body matched (a SHACL rule executed as one producer over the whole graph — every rule but a global SPARQL rule whose query is a conjunctive pattern — lists none), or `  data-block` for a SPARQL 1.2 RL data-block triple. Terms are N-Triples 1.2, with the blank-node labels of the evaluation
       --max-term-generating-rounds <N>
@@ -4271,15 +4271,15 @@ Options:
       --max-join-steps <N>
           Permit exactly `N` join steps — candidate solutions the rule bodies enumerate; one more fails the run naming the limit and the numbers. Omitted, no logical ceiling is applied. It bounds a rule body that enumerates far more candidates than it infers triples
       --xpath-regex <PROFILE>
-          Evaluate every pattern the rules decide — `REGEX`/`REPLACE` in a `sh:SPARQLRule`, a SHACL-AF function, a node expression or a SPARQL 1.2 RL filter or assignment, and `sh:pattern` in a rule's condition or filter shape — under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define behaves as an ill-formed pattern always does (an expression error, a nonconforming value). A pattern or match that exceeds the native law's production resource limits fails the run (exit 1) with no graph written. Omitted, the compatibility pattern engine runs, exactly as before this flag existed [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          Evaluate every pattern the rules decide — `REGEX`/`REPLACE` in a `sh:SPARQLRule`, a SHACL-AF function, a node expression or a SPARQL 1.2 RL filter or assignment, and `sh:pattern` in a rule's condition or filter shape — under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define behaves as an ill-formed pattern always does (an expression error, a nonconforming value). A pattern or match that exceeds the native law's production resource limits fails the run (exit 1) with no graph written. Omitted, the compatibility pattern engine runs, exactly as before this flag existed allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
       --from <FROM>
-          Data-graph format override; inferred from the input extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Data-graph format override; inferred from the input extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --yamlld-input-options <PATH>
           Bounded YAML-LD Basic input options for the primary data graph only
       --shapes-yamlld-input-options <PATH>
           Independent YAML-LD Basic input options for the root shapes document only
       --to <TO>
-          Output format override; inferred from the output extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Output format override; inferred from the output extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI, on BOTH legs of the data: a relative IRI in `IN` resolves against it while parsing, and a `--to` syntax that can write a base directive emits it as the inference graph's base and relativizes against it
       --canonical-search <CANONICAL_SEARCH>
@@ -4305,9 +4305,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: rules --help
@@ -4329,12 +4329,12 @@ Arguments:
   [IN]
           Data-graph path `IN`, or `-` for stdin (which requires `--from`)
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           Output path `OUT`, or `-` for stdout (which requires `--to`)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -4352,7 +4352,7 @@ Options:
       --shapes-from <SHAPES_FROM>
           Shapes-graph format override; inferred from the shapes path's extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -4374,7 +4374,7 @@ Options:
       --rule-dataset-law <LAW>
           Select the dataset visible to SHACL SPARQL rules. The editor's draft law adds a named graph containing the original input without inferred triples
 
-          Possible values:
+          Accepted values:
           - legacy:                Preserve the compatibility dataset
           - shacl12-ed-2026-11-23: Make the original base graph available as `urn:graph:base`
 
@@ -4387,7 +4387,7 @@ Options:
       --srl-draft <DRAFT>
           Select the SPARQL Rules grammar and scope for the rule set and every import. Defaults to 2026-12-22
 
-          Possible values:
+          Accepted values:
           - 2026-12-22: Use GROUND, grouping and localized blank nodes
           - 2026-09-19: Use the historical DATA qualifier
 
@@ -4397,7 +4397,7 @@ Options:
       --check[=<LEVEL>]
           Check the `--srl` rule set and evaluate NOTHING: no data graph is read and no rule runs. `LEVEL` is how far the check goes, each level including the ones before it: `syntax` (the SPARQL 1.2 RL grammar, the rule set and every document its imports read), `well-formed` (every rule, imported ones included, is well formed) or `stratified` (the combined rule set can be stratified — every static check a run applies before it evaluates). Bare `--check` is `--check=stratified`. On success one summary line goes to stdout; a refusal names the stage and exits 1. The data-graph, output, proof and limit flags configure an evaluation, which a check does not run, so they are refused beside it
 
-          Possible values:
+          Accepted values:
           - syntax:      The SPARQL 1.2 RL grammar, for the rule set and every document its imports read
           - well-formed: `syntax`, and every rule — imported ones included — is well formed
           - stratified:  `well-formed`, and the combined rule set can be stratified
@@ -4420,12 +4420,12 @@ Options:
       --xpath-regex <PROFILE>
           Evaluate every pattern the rules decide — `REGEX`/`REPLACE` in a `sh:SPARQLRule`, a SHACL-AF function, a node expression or a SPARQL 1.2 RL filter or assignment, and `sh:pattern` in a rule's condition or filter shape — under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define behaves as an ill-formed pattern always does (an expression error, a nonconforming value). A pattern or match that exceeds the native law's production resource limits fails the run (exit 1) with no graph written. Omitted, the compatibility pattern engine runs, exactly as before this flag existed
           
-          [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
 
       --from <FROM>
           Data-graph format override; inferred from the input extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -4447,7 +4447,7 @@ Options:
       --to <TO>
           Output format override; inferred from the output extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -4497,10 +4497,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: node-expr -h
@@ -4511,8 +4511,8 @@ Evaluate ONE node expression of a shapes graph against a focus node of a data gr
 Usage: purrdf node-expr [OPTIONS] --shapes <FILE> --focus <TERM> <--expr <IRI|_:LABEL>|--expr-at <IRI|_:LABEL>|--expr-turtle <TURTLE>|--expr-turtle-file <FILE>> [IN] [OUT]
 
 Arguments:
-  [IN]   Data-graph path `IN`, or `-` for stdin (which requires `--from`) [default: -]
-  [OUT]  Output path `OUT`, or `-` for stdout (the default) [default: -]
+  [IN]   Data-graph path `IN`, or `-` for stdin (which requires `--from`) [used when not given: -]
+  [OUT]  Output path `OUT`, or `-` for stdout (the default) [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -4520,7 +4520,7 @@ Options:
       --shapes <FILE>
           The shapes graph `FILE` carrying the expression, or `-` for stdin (which requires `--shapes-from`)
       --shapes-from <SHAPES_FROM>
-          Shapes-graph format override; inferred from the shapes path's extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Shapes-graph format override; inferred from the shapes path's extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --shapes-base <IRI>
           Base IRI the SHAPES document's relative IRI references resolve against, in place of its `file://` retrieval IRI
       --import <IRI=FILE>
@@ -4542,9 +4542,9 @@ Options:
       --shacl-profile <ID>
           Exact dated SHACL law; omitted, preserves compatibility behavior
       --xpath-regex <PROFILE>
-          Evaluate every pattern the expression decides — `sh:pattern` in a filter shape, and `REGEX`/`REPLACE` in a function call or a SPARQL-based expression — under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define behaves as an ill-formed pattern always does. A pattern or match that exceeds the native law's production resource limits fails the run (exit 1) with no output. Omitted, the compatibility pattern engine runs, exactly as before this flag existed [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          Evaluate every pattern the expression decides — `sh:pattern` in a filter shape, and `REGEX`/`REPLACE` in a function call or a SPARQL-based expression — under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define behaves as an ill-formed pattern always does. A pattern or match that exceeds the native law's production resource limits fails the run (exit 1) with no output. Omitted, the compatibility pattern engine runs, exactly as before this flag existed allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
       --from <FROM>
-          Data-graph format override; inferred from the input extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Data-graph format override; inferred from the input extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --yamlld-input-options <PATH>
           Bounded YAML-LD Basic input options for the primary data graph only
       --shapes-yamlld-input-options <PATH>
@@ -4574,9 +4574,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: node-expr --help
@@ -4596,12 +4596,12 @@ Arguments:
   [IN]
           Data-graph path `IN`, or `-` for stdin (which requires `--from`)
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           Output path `OUT`, or `-` for stdout (the default)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -4613,7 +4613,7 @@ Options:
       --shapes-from <SHAPES_FROM>
           Shapes-graph format override; inferred from the shapes path's extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -4659,12 +4659,12 @@ Options:
       --xpath-regex <PROFILE>
           Evaluate every pattern the expression decides — `sh:pattern` in a filter shape, and `REGEX`/`REPLACE` in a function call or a SPARQL-based expression — under a dated native XPath pattern law: `xpath-2.0-2010-12-14` or `xpath-3.1-2017-03-21`, named exactly. Both admit backreferences; only 3.1 admits non-capturing groups and the `q` flag. A pattern the selected law does not define behaves as an ill-formed pattern always does. A pattern or match that exceeds the native law's production resource limits fails the run (exit 1) with no output. Omitted, the compatibility pattern engine runs, exactly as before this flag existed
           
-          [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+          allowed: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21
 
       --from <FROM>
           Data-graph format override; inferred from the input extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -4720,10 +4720,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shapes -h
@@ -4735,7 +4735,7 @@ Usage: purrdf shapes [OPTIONS] <COMMAND>
 
 Commands:
   lint  Certify a shapes graph, COLD: everything PurRDF can say about it before any data is validated, in one deterministic report
-  help  Print this message or the help of the given subcommand(s)
+  help  Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -4761,9 +4761,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shapes --help
@@ -4775,7 +4775,7 @@ Usage: purrdf shapes [OPTIONS] <COMMAND>
 
 Commands:
   lint  Certify a shapes graph, COLD: everything PurRDF can say about it before any data is validated, in one deterministic report
-  help  Print this message or the help of the given subcommand(s)
+  help  Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -4801,9 +4801,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: yaml-source export -h
@@ -4847,9 +4847,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: yaml-source export --help
@@ -4893,9 +4893,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: yaml-source reconstruct -h
@@ -4915,7 +4915,7 @@ Options:
       --profile <PROFILE>
           
       --max-rdf-bytes <MAX_RDF_BYTES>
-          Raw RDF acquisition limit only; excludes parser/native decode storage [default: 67108864]
+          Raw RDF acquisition limit only; excludes parser/native decode storage [used when not given: 67108864]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -4939,9 +4939,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: yaml-source reconstruct --help
@@ -4961,7 +4961,7 @@ Options:
       --profile <PROFILE>
           
       --max-rdf-bytes <MAX_RDF_BYTES>
-          Raw RDF acquisition limit only; excludes parser/native decode storage [default: 67108864]
+          Raw RDF acquisition limit only; excludes parser/native decode storage [used when not given: 67108864]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -4985,9 +4985,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id plan -h
@@ -5001,7 +5001,7 @@ Options:
       --scope <SCOPE>
           
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
           
       --canonical-search <CANONICAL_SEARCH>
@@ -5027,9 +5027,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id plan --help
@@ -5043,7 +5043,7 @@ Options:
       --scope <SCOPE>
           
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
           
       --canonical-search <CANONICAL_SEARCH>
@@ -5069,9 +5069,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id shorten -h
@@ -5089,13 +5089,13 @@ Options:
       --revision <REVISION>
           Revision retained when the references were presented, as canonical hex
       --from <FROM>
-          [possible values: hex, raw, words]
+          allowed: hex, raw, words
       --length <LENGTH>
-          [possible values: uniform, per-entry]
+          allowed: uniform, per-entry
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5119,9 +5119,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id shorten --help
@@ -5139,13 +5139,13 @@ Options:
       --revision <REVISION>
           Revision retained when the references were presented, as canonical hex
       --from <FROM>
-          [possible values: hex, raw, words]
+          allowed: hex, raw, words
       --length <LENGTH>
-          [possible values: uniform, per-entry]
+          allowed: uniform, per-entry
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5169,9 +5169,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id expand -h
@@ -5189,11 +5189,11 @@ Options:
       --revision <REVISION>
           Revision retained when the references were presented, as canonical hex
       --to <TO>
-          [possible values: hex, raw]
+          allowed: hex, raw
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5217,9 +5217,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id expand --help
@@ -5237,11 +5237,11 @@ Options:
       --revision <REVISION>
           Revision retained when the references were presented, as canonical hex
       --to <TO>
-          [possible values: hex, raw]
+          allowed: hex, raw
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5265,9 +5265,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id inspect-scoped -h
@@ -5285,9 +5285,9 @@ Options:
       --revision <REVISION>
           Revision retained when the references were presented, as canonical hex
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5311,9 +5311,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id inspect-scoped --help
@@ -5331,9 +5331,9 @@ Options:
       --revision <REVISION>
           Revision retained when the references were presented, as canonical hex
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5357,9 +5357,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id batch-scoped -h
@@ -5377,15 +5377,15 @@ Options:
       --revision <REVISION>
           Revision retained when the references were presented, as canonical hex
       --from <FROM>
-          [possible values: hex-lines, word-lines]
+          allowed: hex-lines, word-lines
       --to <TO>
-          [possible values: hex-lines, word-lines]
+          allowed: hex-lines, word-lines
       --length <LENGTH>
-          [possible values: uniform, per-entry]
+          allowed: uniform, per-entry
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5409,9 +5409,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id batch-scoped --help
@@ -5429,15 +5429,15 @@ Options:
       --revision <REVISION>
           Revision retained when the references were presented, as canonical hex
       --from <FROM>
-          [possible values: hex-lines, word-lines]
+          allowed: hex-lines, word-lines
       --to <TO>
-          [possible values: hex-lines, word-lines]
+          allowed: hex-lines, word-lines
       --length <LENGTH>
-          [possible values: uniform, per-entry]
+          allowed: uniform, per-entry
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5461,9 +5461,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id encode -h
@@ -5475,11 +5475,11 @@ Usage: purrdf word-id encode [OPTIONS] --from <FROM>
 
 Options:
       --from <FROM>
-          [possible values: hex, raw]
+          allowed: hex, raw
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5503,9 +5503,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id encode --help
@@ -5517,11 +5517,11 @@ Usage: purrdf word-id encode [OPTIONS] --from <FROM>
 
 Options:
       --from <FROM>
-          [possible values: hex, raw]
+          allowed: hex, raw
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5545,9 +5545,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id decode -h
@@ -5559,11 +5559,11 @@ Usage: purrdf word-id decode [OPTIONS] --to <TO>
 
 Options:
       --to <TO>
-          [possible values: hex, raw]
+          allowed: hex, raw
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5587,9 +5587,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id decode --help
@@ -5601,11 +5601,11 @@ Usage: purrdf word-id decode [OPTIONS] --to <TO>
 
 Options:
       --to <TO>
-          [possible values: hex, raw]
+          allowed: hex, raw
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5629,9 +5629,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id inspect -h
@@ -5643,11 +5643,11 @@ Usage: purrdf word-id inspect [OPTIONS] --from <FROM>
 
 Options:
       --from <FROM>
-          [possible values: hex, raw, words]
+          allowed: hex, raw, words
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5671,9 +5671,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id inspect --help
@@ -5685,11 +5685,11 @@ Usage: purrdf word-id inspect [OPTIONS] --from <FROM>
 
 Options:
       --from <FROM>
-          [possible values: hex, raw, words]
+          allowed: hex, raw, words
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5713,9 +5713,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id batch -h
@@ -5727,13 +5727,13 @@ Usage: purrdf word-id batch [OPTIONS] --from <FROM> --to <TO>
 
 Options:
       --from <FROM>
-          [possible values: hex-lines, word-lines]
+          allowed: hex-lines, word-lines
       --to <TO>
-          [possible values: hex-lines, word-lines]
+          allowed: hex-lines, word-lines
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5757,9 +5757,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: word-id batch --help
@@ -5771,13 +5771,13 @@ Usage: purrdf word-id batch [OPTIONS] --from <FROM> --to <TO>
 
 Options:
       --from <FROM>
-          [possible values: hex-lines, word-lines]
+          allowed: hex-lines, word-lines
       --to <TO>
-          [possible values: hex-lines, word-lines]
+          allowed: hex-lines, word-lines
       --input <INPUT>
-          [default: -]
+          [used when not given: -]
       --output <OUTPUT>
-          [default: -]
+          [used when not given: -]
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -5801,9 +5801,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: pack verify -h
@@ -5814,7 +5814,7 @@ Verify a pack container's full integrity — every section digest AND the canoni
 Usage: purrdf pack verify [OPTIONS] [IN]
 
 Arguments:
-  [IN]  Pack path `IN`, or `-` for stdin [default: -]
+  [IN]  Pack path `IN`, or `-` for stdin [used when not given: -]
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -5840,9 +5840,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: pack verify --help
@@ -5858,7 +5858,7 @@ Arguments:
   [IN]
           Pack path `IN`, or `-` for stdin
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -5895,10 +5895,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shacl pack -h
@@ -5916,7 +5916,7 @@ Options:
       --shapes <FILE>
           The shapes graph `FILE`, read as Turtle unless `--shapes-from` names another syntax. Its prefix map — the fallback prefix environment every SHACL-SPARQL and SHACL-AF query resolves against — is recorded in the product
       --shapes-from <SHAPES_FROM>
-          The shapes document's syntax; Turtle when omitted. The prefix map its codec records — Turtle's and TriG's `@prefix`/`PREFIX`, RDF/XML's `xmlns` — and the base it declares travel with it exactly as they do on `validate --shapes`, so one shapes graph packs to the same product whichever of those it is spelled in [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          The shapes document's syntax; Turtle when omitted. The prefix map its codec records — Turtle's and TriG's `@prefix`/`PREFIX`, RDF/XML's `xmlns` — and the base it declares travel with it exactly as they do on `validate --shapes`, so one shapes graph packs to the same product whichever of those it is spelled in allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI the shapes document's relative IRI references resolve against, RECORDED in the product so a restore resolves them identically without the document. Omitted, the document's own `file://` retrieval IRI is derived — the same base `validate --shapes` parses it under
       --import <IRI=FILE>
@@ -5950,9 +5950,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shacl pack --help
@@ -5979,7 +5979,7 @@ Options:
       --shapes-from <SHAPES_FROM>
           The shapes document's syntax; Turtle when omitted. The prefix map its codec records — Turtle's and TriG's `@prefix`/`PREFIX`, RDF/XML's `xmlns` — and the base it declares travel with it exactly as they do on `validate --shapes`, so one shapes graph packs to the same product whichever of those it is spelled in
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -6045,10 +6045,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shacl verify -h
@@ -6059,7 +6059,7 @@ Corroborate a prepared product's shapes dataset against the identity it claims
 Usage: purrdf shacl verify [OPTIONS] [IN]
 
 Arguments:
-  [IN]  Product path `IN`, or `-` for stdin [default: -]
+  [IN]  Product path `IN`, or `-` for stdin [used when not given: -]
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -6085,9 +6085,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shacl verify --help
@@ -6103,7 +6103,7 @@ Arguments:
   [IN]
           Product path `IN`, or `-` for stdin
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -6140,10 +6140,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shacl explain -h
@@ -6154,7 +6154,7 @@ Print what a prepared product says it was compiled from, WITHOUT admitting it
 Usage: purrdf shacl explain [OPTIONS] [IN]
 
 Arguments:
-  [IN]  Product path `IN`, or `-` for stdin [default: -]
+  [IN]  Product path `IN`, or `-` for stdin [used when not given: -]
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -6180,9 +6180,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shacl explain --help
@@ -6198,7 +6198,7 @@ Arguments:
   [IN]
           Product path `IN`, or `-` for stdin
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -6235,10 +6235,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shacl diff -h
@@ -6276,9 +6276,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shacl diff --help
@@ -6336,10 +6336,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shapes lint -h
@@ -6350,8 +6350,8 @@ Certify a shapes graph, COLD: everything PurRDF can say about it before any data
 Usage: purrdf shapes lint [OPTIONS] [FILE] [OUT]
 
 Arguments:
-  [FILE]  Shapes-graph path `FILE`, or `-` for stdin (which requires `--from`) [default: -]
-  [OUT]   Report path `OUT`, or `-` for stdout (the default) [default: -]
+  [FILE]  Shapes-graph path `FILE`, or `-` for stdin (which requires `--from`) [used when not given: -]
+  [OUT]   Report path `OUT`, or `-` for stdout (the default) [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -6359,7 +6359,7 @@ Options:
       --yamlld-input-options <PATH>
           Bounded YAML-LD Basic input options for the root shapes document only
       --from <FROM>
-          Shapes-graph format override; inferred from the path's extension when omitted [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+          Shapes-graph format override; inferred from the path's extension when omitted allowed: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts
       --base <IRI>
           Base IRI the shapes document's relative IRI references resolve against, in place of its `file://` retrieval IRI
       --import <IRI=FILE>
@@ -6391,9 +6391,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help (see more with '--help')
+          Show the short help text. Use --help for the full text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: shapes lint --help
@@ -6413,12 +6413,12 @@ Arguments:
   [FILE]
           Shapes-graph path `FILE`, or `-` for stdin (which requires `--from`)
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           Report path `OUT`, or `-` for stdout (the default)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -6430,7 +6430,7 @@ Options:
       --from <FROM>
           Shapes-graph format override; inferred from the path's extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -6489,34 +6489,34 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: --version
 status: 0
 --- stdout
-purrdf 5.1.3
+purrdf 6.0.0
 --- stderr
 
 argv: -V
 status: 0
 --- stdout
-purrdf 5.1.3
+purrdf 6.0.0
 --- stderr
 
 argv: convert --version
 status: 0
 --- stdout
-purrdf-convert 5.1.3
+purrdf-convert 6.0.0
 --- stderr
 
 argv: pack verify --version
 status: 0
 --- stdout
-purrdf-pack-verify 5.1.3
+purrdf-pack-verify 6.0.0
 --- stderr
 
 argv: help
@@ -6559,7 +6559,7 @@ Commands:
   rules                 Run a rule set over a data graph and write the INFERENCE GRAPH: the SHACL 1.2 rules of a shapes graph (`--shapes`), or a SPARQL 1.2 RL rule set (`--srl`)
   node-expr             Evaluate ONE node expression of a shapes graph against a focus node of a data graph — SHACL 1.2 Node Expressions' `evalExpr(expr, focusGraph, focusNode, scope)`
   shapes                Shapes-graph authoring tools
-  help                  Print this message or the help of the given subcommand(s)
+  help                  Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -6585,9 +6585,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: help convert
@@ -6601,12 +6601,12 @@ Arguments:
   [IN]
           First input path `IN`, or `-` for stdin (which requires `--from`). Every `--input` is appended AFTER this one
           
-          [default: -]
+          [used when not given: -]
 
   [OUT]
           Output path `OUT`, or `-` for stdout (which requires `--to`)
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --import-yamlld-input-options <IRI=PATH>
@@ -6618,7 +6618,7 @@ Options:
       --from <FROM>
           Input format override; inferred from each input's extension when omitted. Applies to EVERY source in the list, including each `--input`
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -6637,18 +6637,18 @@ Options:
       --transport <ENCODING>
           How a gzip/zstd transport wrapper around each input is handled: `auto` sniffs the leading bytes then the filename suffix, `none` reads the bytes verbatim, and `gzip`/`zstd` decode under exactly that encoding. A truncated or corrupt stream is always a hard failure, never a short read
 
-          Possible values:
+          Accepted values:
           - auto: Sniff the leading bytes (gzip `1f 8b`, zstd `28 b5 2f fd`), then the filename suffix, and decode whatever is found
           - none: Read the bytes verbatim; do not decode even a stream that sniffs as wrapped
           - gzip: Decode as gzip. A stream that is not gzip hard-fails
           - zstd: Decode as zstd. A stream that is not zstd hard-fails
           
-          [default: auto]
+          [used when not given: auto]
 
       --to <TO>
           Output format override; inferred from the output extension when omitted
 
-          Possible values:
+          Accepted values:
           - turtle:    Turtle
           - trig:      TriG
           - ntriples:  N-Triples
@@ -6667,7 +6667,7 @@ Options:
       --entailment <REGIME>
           Materialize an entailment regime's closure in memory before serializing (applied before `--canonical`)
 
-          Possible values:
+          Accepted values:
           - simple:     Simple entailment (a faithful copy of the source)
           - rdf:        RDF entailment
           - rdfs:       RDFS entailment
@@ -6731,10 +6731,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: help pack verify
@@ -6750,7 +6750,7 @@ Arguments:
   [IN]
           Pack path `IN`, or `-` for stdin
           
-          [default: -]
+          [used when not given: -]
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -6787,10 +6787,10 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
 
   -h, --help
-          Print help (see a summary with '-h')
+          Show the full help text. Use -h for the short text
 
   -V, --version
-          Print version
+          Print the program version
 --- stderr
 
 argv: pack
@@ -6803,7 +6803,7 @@ Usage: purrdf pack [OPTIONS] <COMMAND>
 
 Commands:
   verify  Verify a pack container's full integrity — every section digest AND the canonical-identity digest, recomputed with the function that recorded it (format 1: the `purrdf-rdfc12` profile; format 2: the canonical line sequence), neither of which is an RDFC-1.0 digest. Prints the verified 64-hex digest and exits 0; a corrupt or non-pack input exits non-zero with a message
-  help    Print this message or the help of the given subcommand(s)
+  help    Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -6829,9 +6829,9 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 
 argv: word-id
 status: 2
@@ -6851,7 +6851,7 @@ Commands:
   decode          Validate a full word ID and emit canonical hex or exact digest bytes
   inspect         Show the full identity, payload/check separation and canonical spelling
   batch           Convert LF-framed records, reusing buffers. Invalid records produce no output record, report their original input record/byte on stderr, and make the final exit code one. Successful records keep input order
-  help            Print this message or the help of the given subcommand(s)
+  help            Show help for this command or a named subcommand
 
 Options:
       --canonical-search <CANONICAL_SEARCH>
@@ -6877,7 +6877,7 @@ Options:
       --geo-profile <PATH>
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
-          Print help
+          Show this help text
   -V, --version
-          Print version
+          Print the program version
 

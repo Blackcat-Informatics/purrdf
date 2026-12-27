@@ -5,10 +5,10 @@
 
 use core::hash::BuildHasher;
 use purrdf_core::hash::table::HashTable;
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_hash::fixed::FixedState;
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_lex::walk::WorkList;
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 use super::{NodeData, TermDag, TermRead};
 use crate::id::{NodeId, SymId};
@@ -217,7 +217,7 @@ impl RetainedGraph {
         match data {
             NodeData::Rdf(value) => {
                 visitor.value(Some("kind"), ErrorValue::Code("rdf"));
-                visitor.value(Some("value"), ErrorValue::Term(value.value()));
+                visitor.value(Some("value"), ErrorValue::Record(value.value()));
             }
             NodeData::Leaf(value) | NodeData::Free(value) => {
                 visitor.value(
@@ -251,7 +251,7 @@ impl RetainedGraph {
             NodeData::App { op, args } => {
                 visitor.value(Some("kind"), ErrorValue::Code("app"));
                 visitor.value(Some("op"), ErrorValue::Unsigned(u128::from(op.index())));
-                purrdf_hash::error::visit_list(
+                thin_rust_error::visit_list(
                     visitor,
                     Some("args"),
                     args.iter()
@@ -262,7 +262,7 @@ impl RetainedGraph {
                 visitor.value(Some("kind"), ErrorValue::Code("binder"));
                 visitor.value(Some("op"), ErrorValue::Unsigned(u128::from(op.index())));
                 visitor.value(Some("body"), ErrorValue::Unsigned(u128::from(body.index())));
-                purrdf_hash::error::visit_list(
+                thin_rust_error::visit_list(
                     visitor,
                     Some("sorts"),
                     sorts

@@ -1332,8 +1332,8 @@ fn exists_link_refuses_a_different_expression_owner() {
 
 #[test]
 fn native_stack_refusals_keep_the_original_expected_category() {
-    use purrdf_alloc_probe::CurrentThreadWindow;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     let mut stack: super::ValStack<purrdf_core::TermId> = vec![super::Val::Ebv(Some(true))];
     let window = CurrentThreadWindow::open();

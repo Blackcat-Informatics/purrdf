@@ -79,8 +79,8 @@ fn the_payload_round_trips_through_the_real_sections() {
 
 #[test]
 fn embedding_adapter_retains_native_causes_and_requested_coordinates() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let fixture = purremb::Fixture::new(8, 4, params());
     let absent = purrdf_core::VectorSpaceId::from_raw([0xff; 32]);
@@ -167,10 +167,10 @@ fn a_substituted_payload_is_refused_before_any_search() {
     let cause = fields.child("cause");
     assert_eq!(cause.code, "hnsw-payload-digest-mismatch");
     assert!(
-        matches!(cause.field("expected"), purrdf_hash::error::ErrorValue::Bytes(value) if value == selected.payload_sha256().as_bytes())
+        matches!(cause.field("expected"), thin_rust_error::ErrorValue::Bytes(value) if value == selected.payload_sha256().as_bytes())
     );
     assert!(
-        matches!(cause.field("actual"), purrdf_hash::error::ErrorValue::Bytes(value) if value == purrdf_core::ContentDigest::of(selected.payload_bytes().unwrap()).as_bytes())
+        matches!(cause.field("actual"), thin_rust_error::ErrorValue::Bytes(value) if value == purrdf_core::ContentDigest::of(selected.payload_bytes().unwrap()).as_bytes())
     );
     assert!(
         matches!(error, HnswError::PayloadCommitment { .. }),
@@ -335,7 +335,7 @@ fn a_foreign_evidence_revision_is_refused_at_bind_time() {
     let cause = fields.child("cause");
     assert_eq!(cause.code, "hnsw-profile-revision");
     assert!(
-        matches!(cause.field("revision"), purrdf_hash::error::ErrorValue::Bytes(value) if value == b"approximate: recall is exact at every scale and absence is proven")
+        matches!(cause.field("revision"), thin_rust_error::ErrorValue::Bytes(value) if value == b"approximate: recall is exact at every scale and absence is proven")
     );
     assert!(
         matches!(&error, HnswError::GuardProfile { cause } if cause.to_string() == FOREIGN_REVISION_REFUSAL),
@@ -375,7 +375,7 @@ fn a_guard_claiming_transformed_vectors_is_refused_at_bind_time() {
     let cause = fields.child("cause");
     assert_eq!(cause.code, "hnsw-profile-transforms");
     assert!(
-        matches!(cause.field("actual"), purrdf_hash::error::ErrorValue::Bytes(value) if value == [1])
+        matches!(cause.field("actual"), thin_rust_error::ErrorValue::Bytes(value) if value == [1])
     );
     assert!(
         matches!(&error, HnswError::GuardProfile { cause } if cause.to_string() == TRANSFORMING_LOSS_REFUSAL),

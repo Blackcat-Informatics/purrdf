@@ -968,7 +968,7 @@ mod tests {
                 ],
             )
             .unwrap();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let result = decode_blobs(data);
             let measured = window.close();
             let store = result.unwrap();
@@ -1176,8 +1176,8 @@ mod tests {
 
     #[test]
     fn semantic_reader_rejects_non_dense_term_ids() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let (dataset, blobs) = fixture();
         let encoded = write(&*dataset, &blobs, Compression::Uncompressed).unwrap();
@@ -1328,7 +1328,7 @@ mod tests {
                 ],
             )
             .unwrap();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let error = decode_blobs(data).unwrap_err();
             let measured = window.close();
             assert_eq!(measured.allocations, 0);
@@ -1336,7 +1336,7 @@ mod tests {
             let reason = purrdf_testkit::error_capture::Capture::read(&error).child("reason");
             assert_eq!(reason.code, code);
             assert!(
-                matches!(reason.field("bytes"), purrdf_hash::error::ErrorValue::Bytes(bytes) if bytes == expected && bytes.as_ptr() == pointer)
+                matches!(reason.field("bytes"), thin_rust_error::ErrorValue::Bytes(bytes) if bytes == expected && bytes.as_ptr() == pointer)
             );
             if code == "columnar-digest-utf8" {
                 assert_eq!(reason.child("cause").code, "std-utf8");
@@ -1491,8 +1491,8 @@ mod term_walk_tests {
 
     #[test]
     fn a_language_tag_with_an_ascii_uppercase_letter_is_refused_as_non_canonical() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let records = language_literal_table("en-GB");
         let refused = resolve_term_records(&records)
@@ -1516,10 +1516,10 @@ mod term_walk_tests {
         assert_eq!(reason.code, "columnar-language-datatype");
         assert!(matches!(
             reason.field("actual"),
-            ErrorValue::Iri("https://example.org/original-datatype")
+            ErrorValue::Identifier("https://example.org/original-datatype")
         ));
         assert!(
-            matches!(reason.field("expected"), ErrorValue::Iri(iri) if iri == purrdf_core::vocab::rdf::LANG_STRING)
+            matches!(reason.field("expected"), ErrorValue::Identifier(iri) if iri == purrdf_core::vocab::rdf::LANG_STRING)
         );
     }
 

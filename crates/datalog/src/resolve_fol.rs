@@ -343,8 +343,8 @@ pub enum FolUnsupported {
     },
 }
 
-impl purrdf_hash::error::StructuredError for FolUnsupported {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FolUnsupported {
+    thin_rust_error::error_visit! {
         Floundering => "fol-floundering" {},
         ClauseBodyTooWide { rule, literals } => "fol-clause-body-too-wide" {
             "rule" => Unsigned(*rule as u128),
@@ -1406,7 +1406,7 @@ pub fn resolve_fol(
     })))
 }
 
-purrdf_lex::variant_from!(FolProofError { Storage(StorageError) });
+thin_rust_error::variant_from!(FolProofError { Storage(StorageError) });
 
 // ── The independent checker ─────────────────────────────────────────────────────
 
@@ -1536,10 +1536,10 @@ impl core::fmt::Display for FolProofError {
         }
     }
 }
-purrdf_hash::error_sources!(FolProofError, Storage);
+thin_rust_error::error_sources!(FolProofError, Storage);
 
-impl purrdf_hash::error::StructuredError for FolProofError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FolProofError {
+    thin_rust_error::error_visit! {
         Storage(cause) => "fol-proof-storage" { "cause" => Cause(cause) },
         ForeignSource => "fol-proof-foreign-source" {},
         ForeignProgram => "fol-proof-foreign-program" {},
@@ -1556,7 +1556,7 @@ impl purrdf_hash::error::StructuredError for FolProofError {
         },
         InvalidCompletion => "fol-proof-invalid-completion" {},
         UnknownRule { rule } => "fol-proof-unknown-rule" { "rule" => Unsigned(*rule as u128) },
-        HeadMismatch { rule, derived, stated } => "fol-proof-head-mismatch" { "rule" => Unsigned(*rule as u128), "derived" => Term(derived), "stated" => Term(stated) },
+        HeadMismatch { rule, derived, stated } => "fol-proof-head-mismatch" { "rule" => Unsigned(*rule as u128), "derived" => Record(derived), "stated" => Record(stated) },
         PremiseCountMismatch { rule, body, premises } => "fol-proof-premise-count-mismatch" { "rule" => Unsigned(*rule as u128), "body" => Unsigned(*body as u128), "premises" => Unsigned(*premises as u128) },
         PremiseMismatch { rule, position } => "fol-proof-premise-mismatch" { "rule" => Unsigned(*rule as u128), "position" => Unsigned(*position as u128) },
         NegatedPremiseNotExcluded { rule, position } => "fol-proof-negated-premise-not-excluded" { "rule" => Unsigned(*rule as u128), "position" => Unsigned(*position as u128) },
@@ -1683,8 +1683,8 @@ pub enum FolError {
     Proof(Box<FolProofError>),
 }
 
-impl purrdf_hash::error::StructuredError for FolError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for FolError {
+    thin_rust_error::error_visit! {
         Clause(cause) => "fol-clause" { "cause" => Cause(cause) },
         Storage(cause) => "fol-storage" { "cause" => Cause(cause) },
         Construction(cause) => "fol-construction" { "cause" => Cause(cause) },
@@ -1714,7 +1714,7 @@ impl std::error::Error for FolError {
         }
     }
 }
-purrdf_lex::variant_from!(FolError { Clause(NonDatalogClause), Storage(StorageError), Construction(FolConstructionError), Rdf(FolRdfError) });
+thin_rust_error::variant_from!(FolError { Clause(NonDatalogClause), Storage(StorageError), Construction(FolConstructionError), Rdf(FolRdfError) });
 
 // ── The DlClause lowering adapter ───────────────────────────────────────────────
 
@@ -2448,13 +2448,15 @@ mod tests {
         assert_eq!(stated_nodes.len(), 1);
         assert!(matches!(
             stated_nodes[0].field("symbol"),
-            purrdf_hash::error::ErrorValue::Text("not_p_of_anything")
+            thin_rust_error::ErrorValue::Text("not_p_of_anything")
         ));
         let derived = fields.child("derived");
-        assert!(derived.records("nodes").iter().any(|node| matches!(
-            node.field("symbol"),
-            purrdf_hash::error::ErrorValue::Text("p")
-        )));
+        assert!(
+            derived
+                .records("nodes")
+                .iter()
+                .any(|node| matches!(node.field("symbol"), thin_rust_error::ErrorValue::Text("p")))
+        );
     }
 
     /// A premise-count mismatch and a wrong (nonexistent) rule index are both

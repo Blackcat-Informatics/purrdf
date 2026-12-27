@@ -1,28 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Native typed resource mappings and graph-level SHACL validation.
+//! Rust resource models generated from SHACL, and SHACL validation of one
+//! exact graph.
 
 use std::fmt;
 use std::sync::Arc;
 
-use purrdf_core::{
-    FastMap, FastSet, GraphSelector, RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfLiteral,
-    TermId, ViewLimits,
-};
-use purrdf_iri::vocab::{rdf, sh};
+use purrdf_core::{GraphSelector, RdfDataset, RdfDiagnostic, TermValue, ViewLimits};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
-use purrdf_rdf::resource::{Cardinality, Fault, Mapping, ValueKind};
-use purrdf_xsd::XsdDatatype;
 
 use crate::error::ShapesError;
 use crate::report::ValidationReport;
-use crate::shapes::{Constraint, NodeKindValue, Path, Shapes};
+use crate::shapes::{Path, Shapes};
 use crate::term::Term;
 
 mod compile;
 
-pub use compile::{ModelChoice, ModelField, Representation, RustModels, compile_rust_models};
+pub use compile::{
+    ModelChoice, ModelField, ModelPaths, Representation, RustModels, compile_rust_models,
+};
 
 /// A failure to represent a schema or realize its native graph contract.
 #[derive(Debug)]
@@ -58,7 +55,10 @@ pub enum RustModelError {
         reason: &'static str,
     },
     /// The requested data graph is not an exact supported RDF graph.
-    GraphSelector(Box<Fault>),
+    GraphSelector {
+        /// The unmet graph requirement.
+        reason: &'static str,
+    },
     /// The selected native data or emitted shape graph could not be built.
     Graph(Box<RdfDiagnostic>),
     /// Native storage admission refused.
@@ -68,19 +68,19 @@ pub enum RustModelError {
     Validation(Box<ShapesError>),
 }
 
-impl purrdf_hash::error::StructuredError for RustModelError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RustModelError {
+    thin_rust_error::error_visit! {
         Schema(cause) => "shacl-rust-model-schema" { "cause" => Cause(cause.as_ref()) },
         Representation { shape, path, reason } => "shacl-rust-model-representation" {
-            "shape" => Term(shape.as_ref()), "path" => Record(path.as_ref()), "reason" => Text(reason)
+            "shape" => Record(shape.as_ref()), "path" => Record(path.as_ref()), "reason" => Text(reason)
         },
         OntologyRepresentation { class, predicate, reason } => "shacl-rust-model-ontology-representation" {
-            "class" => Iri(class), "predicate" => Iri(predicate), "reason" => Text(reason)
+            "class" => Identifier(class), "predicate" => Identifier(predicate), "reason" => Text(reason)
         },
         Binding { name, reason } => "shacl-rust-model-binding" {
             "name" => Text(name), "reason" => Text(reason)
         },
-        GraphSelector(cause) => "shacl-rust-model-graph-selector" { "cause" => Cause(cause.as_ref()) },
+        GraphSelector { reason } => "shacl-rust-model-graph-selector" { "reason" => Text(reason) },
         Graph(cause) => "shacl-rust-model-graph" { "cause" => Cause(cause.as_ref()) },
         Storage(cause) => "shacl-rust-model-storage" { "cause" => Cause(cause) },
         Validation(cause) => "shacl-rust-model-validation" { "cause" => Cause(cause.as_ref()) },
@@ -111,7 +111,7 @@ impl fmt::Display for RustModelError {
             Self::Binding { name, reason } => {
                 write!(f, "resource shape binding {name:?}: {reason}")
             }
-            Self::GraphSelector(error) => error.fmt(f),
+            Self::GraphSelector { reason } => write!(f, "data graph: {reason}"),
             Self::Graph(error) => error.fmt(f),
             Self::Storage(error) => error.fmt(f),
             Self::Validation(error) => error.fmt(f),
@@ -123,7 +123,6 @@ impl std::error::Error for RustModelError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Schema(error) => Some(error.as_ref()),
-            Self::GraphSelector(error) => Some(error.as_ref()),
             Self::Graph(error) => Some(error.as_ref()),
             Self::Storage(error) => Some(error),
             Self::Validation(error) => Some(error.as_ref()),
@@ -132,7 +131,7 @@ impl std::error::Error for RustModelError {
     }
 }
 
-purrdf_lex::variant_from!(RustModelError { Storage(StorageError) });
+thin_rust_error::variant_from!(RustModelError { Storage(StorageError) });
 
 impl RustModelError {
     fn boxed<T>(error: T, wrap: impl FnOnce(Box<T>) -> Self) -> Self {
@@ -213,8 +212,7 @@ fn resource_data(
     use crate::data_view::ShaclDatasetView;
     use purrdf_rdf::ir::{CompositeSource, GraphPlacement};
 
-    purrdf_rdf::resource::validate_graph(graph)
-        .map_err(|error| RustModelError::boxed(error, RustModelError::GraphSelector))?;
+    exact_graph(graph).map_err(|reason| RustModelError::GraphSelector { reason })?;
     let (view, name) = match graph {
         GraphSelector::Default => (ShaclDatasetView::default_graph(Arc::clone(data)), None),
         GraphSelector::Named(name) => {
@@ -235,7 +233,7 @@ fn resource_data(
         ));
     }
     let selected = name
-        .map(purrdf_core::TermValue::try_clone)
+        .map(TermValue::try_clone)
         .transpose()
         .map_err(|_| StorageError::AllocationFailed)?;
     let compose =
@@ -256,218 +254,21 @@ fn resource_data(
     Ok(crate::data::ShaclData::from_views(core, sparql, iri))
 }
 
-/// Caller-supplied identity for a mapped property's SHACL declaration.
-#[derive(Clone, Copy, Debug)]
-pub struct ResourceShapeBinding<'a> {
-    /// The stable field name in the Rust mapping.
-    pub field: &'static str,
-    /// The caller's absolute property shape IRI.
-    pub shape: &'a str,
-    /// Explicit native graph constraints beyond the Rust field's storage.
-    pub constraints: &'a [Constraint],
-}
-
-/// Emit the structural SHACL declarations of a validated resource mapping.
-///
-/// The caller supplies every shape identity. Fields retain the mapping's
-/// predicate, cardinality, literal datatype or reference class. The returned
-/// RDF dataset is a standalone shapes graph. Bindings can additionally declare
-/// singleton classes and node kinds, and equality, disjointness or ordering
-/// comparisons over direct predicates. The result uses SHACL's semantics, not the Rust
-/// literal converter's canonical lexical forms or numeric storage limits.
-///
-/// # Errors
-/// Refuses incomplete, duplicate or invalid shape bindings and field
-/// representations that it cannot express as direct property constraints.
-/// Propagates native graph creation and storage failures.
-pub fn emit_resource_shapes(
-    mapping: &Mapping<'_>,
-    node_shape: &str,
-    bindings: &[ResourceShapeBinding<'_>],
-) -> Result<Arc<RdfDataset>, RustModelError> {
-    let mut shapes = FastMap::default();
-    let mut identities = FastSet::default();
-    shapes
-        .try_reserve(bindings.len())
-        .map_err(|_| StorageError::AllocationFailed)?;
-    identities
-        .try_reserve(
-            bindings
-                .len()
-                .checked_add(1)
-                .ok_or(StorageError::SizeOverflow)?,
-        )
-        .map_err(|_| StorageError::AllocationFailed)?;
-    check_iri(node_shape, SHAPE_IDENTITY)?;
-    identities.insert(node_shape);
-    for binding in bindings {
-        check_iri(binding.shape, SHAPE_IDENTITY)?;
-        if !identities.insert(binding.shape) || shapes.insert(binding.field, binding).is_some() {
-            return Err(binding_error(
-                binding.field,
-                "duplicate field or shape identity",
-            ));
-        }
-    }
-    if shapes.len() != mapping.fields().len() {
-        return Err(binding_error(
-            node_shape,
-            "one shape identity per mapped field is required",
-        ));
-    }
-    let mut graph = RdfDatasetBuilder::new();
-    let root = graph.intern_iri(node_shape)?;
-    iri_triple(&mut graph, root, rdf::TYPE, sh::NODE_SHAPE)?;
-    iri_triple(&mut graph, root, sh::TARGET_CLASS, mapping.class())?;
-    for field in mapping.fields() {
-        let binding = shapes
-            .get(field.name)
-            .ok_or_else(|| binding_error(field.name, "the mapped field has no shape identity"))?;
-        let property = graph.intern_iri(binding.shape)?;
-        let property_predicate = graph.intern_iri(sh::PROPERTY)?;
-        graph.push_quad(root, property_predicate, property, None)?;
-        iri_triple(&mut graph, property, rdf::TYPE, sh::PROPERTY_SHAPE)?;
-        iri_triple(&mut graph, property, sh::PATH, field.predicate)?;
-        emit_counts(&mut graph, property, binding, field.cardinality)?;
-        match field.value {
-            ValueKind::Native => {}
-            ValueKind::Literal { datatype, .. } => {
-                iri_triple(&mut graph, property, sh::DATATYPE, datatype.iri())?;
-            }
-            ValueKind::Reference { class } => {
-                iri_triple(&mut graph, property, sh::CLASS, class)?;
-            }
-            _ => {
-                return Err(binding_error(
-                    field.name,
-                    "unsupported RDF value representation",
-                ));
+/// Admit the default graph or one named graph whose name is an absolute IRI
+/// or a scoped blank node.
+fn exact_graph(graph: &GraphSelector) -> Result<(), &'static str> {
+    match graph {
+        GraphSelector::Default | GraphSelector::Named(TermValue::Blank { .. }) => Ok(()),
+        GraphSelector::Named(TermValue::Iri(iri)) => {
+            if matches!(purrdf_iri::is_absolute(iri), Ok(true)) {
+                Ok(())
+            } else {
+                Err("vocabulary and resource IRIs must be absolute")
             }
         }
-        emit_graph_constraints(&mut graph, property, binding, field.value)?;
+        GraphSelector::Named(_) => Err("resource identity must be an IRI or scoped blank"),
+        GraphSelector::Any => Err("resource graph must be exact"),
     }
-    graph
-        .freeze()
-        .map_err(|error| RustModelError::boxed(error, RustModelError::Graph))
-}
-
-fn emit_counts(
-    graph: &mut RdfDatasetBuilder,
-    property: TermId,
-    binding: &ResourceShapeBinding<'_>,
-    cardinality: Cardinality,
-) -> Result<(), RustModelError> {
-    let error = |reason| binding_error(binding.shape, reason);
-    let (base_min, base_max) = match cardinality {
-        Cardinality::Scalar => (Some(1), Some(1)),
-        Cardinality::Optional => (None, Some(1)),
-        Cardinality::Set => (None, None),
-        Cardinality::List => {
-            return Err(error(
-                "RDF list validity is not a direct property constraint",
-            ));
-        }
-    };
-    let (mut min, mut max) = (None, None);
-    for constraint in binding.constraints {
-        let (slot, bound) = match constraint {
-            Constraint::MinCount(bound) => (&mut min, *bound),
-            Constraint::MaxCount(bound) => (&mut max, *bound),
-            _ => continue,
-        };
-        if slot.replace(bound).is_some() {
-            return Err(error("duplicate authored count bound"));
-        }
-    }
-    if base_min
-        .zip(min)
-        .is_some_and(|(base, chosen)| chosen < base)
-        || base_max
-            .zip(max)
-            .is_some_and(|(base, chosen)| chosen > base)
-    {
-        return Err(error("authored count is wider than storage"));
-    }
-    let (min, max) = (min.or(base_min), max.or(base_max));
-    if min.zip(max).is_some_and(|(min, max)| min > max) {
-        return Err(error("inconsistent authored count"));
-    }
-    for (predicate, bound) in [(sh::MIN_COUNT, min), (sh::MAX_COUNT, max)] {
-        if let Some(bound) = bound {
-            let predicate = graph.intern_iri(predicate)?;
-            let object = graph.intern_literal(RdfLiteral::typed(
-                Memory::new(&mut Resident).format(&format_args!("{bound}"))?,
-                XsdDatatype::Integer.iri(),
-            ))?;
-            graph.push_quad(property, predicate, object, None)?;
-        }
-    }
-    Ok(())
-}
-
-fn emit_graph_constraints(
-    graph: &mut RdfDatasetBuilder,
-    property: TermId,
-    binding: &ResourceShapeBinding<'_>,
-    value: ValueKind<'_>,
-) -> Result<(), RustModelError> {
-    let error = |reason| binding_error(binding.shape, reason);
-    let mut kind = None;
-    for constraint in binding.constraints {
-        match constraint {
-            Constraint::MinCount(_) | Constraint::MaxCount(_) => {}
-            Constraint::Class(classes) => {
-                let [class] = classes.as_slice() else {
-                    return Err(error("expected one class per authored class constraint"));
-                };
-                check_iri(class.as_str(), "authored class must be an absolute IRI")?;
-                iri_triple(graph, property, sh::CLASS, class.as_str())?;
-            }
-            Constraint::NodeKind(kinds) => {
-                let [declaration] = kinds.as_slice() else {
-                    return Err(error("expected one authored node kind"));
-                };
-                if kind.replace(declaration).is_some() {
-                    return Err(error("more than one authored node kind"));
-                }
-            }
-            other => {
-                let (predicate, path) = match other {
-                    Constraint::Equals(path) => (sh::EQUALS, path),
-                    Constraint::Disjoint(path) => (sh::DISJOINT, path),
-                    Constraint::LessThan(path) => (sh::LESS_THAN, path),
-                    Constraint::LessThanOrEquals(path) => (sh::LESS_THAN_OR_EQUALS, path),
-                    _ => return Err(error("unsupported authored graph constraint")),
-                };
-                let Path::Predicate(other) = path else {
-                    return Err(error("expected a direct comparison predicate"));
-                };
-                check_iri(
-                    other.as_str(),
-                    "comparison predicate must be an absolute IRI",
-                )?;
-                iri_triple(graph, property, predicate, other.as_str())?;
-            }
-        }
-    }
-    let kind = match (value, kind) {
-        (ValueKind::Reference { .. }, None) => Some(&NodeKindValue::BlankNodeOrIri),
-        (ValueKind::Reference { .. }, Some(kind))
-            if !matches!(
-                kind,
-                NodeKindValue::BlankNode | NodeKindValue::Iri | NodeKindValue::BlankNodeOrIri
-            ) =>
-        {
-            return Err(error(
-                "node kind must stay within native resource references",
-            ));
-        }
-        (_, kind) => kind,
-    };
-    if let Some(kind) = kind {
-        iri_triple(graph, property, sh::NODE_KIND, kind.iri())?;
-    }
-    Ok(())
 }
 
 fn binding_error(name: &str, reason: &'static str) -> RustModelError {
@@ -477,25 +278,4 @@ fn binding_error(name: &str, reason: &'static str) -> RustModelError {
             name,
             reason,
         })
-}
-
-const SHAPE_IDENTITY: &str = "shape identity must be an absolute IRI";
-
-fn check_iri(name: &str, reason: &'static str) -> Result<(), RustModelError> {
-    if matches!(purrdf_iri::is_absolute(name), Ok(true)) {
-        Ok(())
-    } else {
-        Err(binding_error(name, reason))
-    }
-}
-
-fn iri_triple(
-    graph: &mut RdfDatasetBuilder,
-    subject: TermId,
-    predicate: &str,
-    object: &str,
-) -> Result<(), StorageError> {
-    let predicate = graph.intern_iri(predicate)?;
-    let object = graph.intern_iri(object)?;
-    graph.push_quad(subject, predicate, object, None)
 }

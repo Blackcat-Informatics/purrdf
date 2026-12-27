@@ -4171,8 +4171,8 @@ mod tests {
     #[test]
     fn imported_patterns_execute_with_xpath_semantics() {
         use crate::engine::PreparedShapes;
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let rejected = import_json_schema(
             r#"{"$defs":{"Probe":{"type":"object","properties":{"ex:code":{"type":"string","pattern":"["}}}}}"#,
@@ -4488,7 +4488,7 @@ mod tests {
 
     #[test]
     fn malformed_dialect_references_and_identities_fail_closed() {
-        use purrdf_hash::error::ErrorValue;
+        use thin_rust_error::ErrorValue;
         for (schema, expected) in [
             (
                 json!({ "$schema": "https://example.org/other", "$defs": {} }),
@@ -4610,7 +4610,7 @@ mod tests {
         ] {
             let error = import_json_schema(&schema.to_string(), &config())
                 .expect_err("invalid or ambiguous schema must fail");
-            use purrdf_hash::error::ErrorValue;
+            use thin_rust_error::ErrorValue;
             let refusal = purrdf_testkit::error_capture::Capture::read(&error);
             if expected == "positive JSON number" {
                 assert_eq!(refusal.code, "schema-import-input");
@@ -4641,7 +4641,9 @@ mod tests {
                 assert!(matches!(refusal.field("role"),ErrorValue::Code(actual) if actual==role));
                 assert!(matches!(
                     refusal.field("iri"),
-                    ErrorValue::Iri("https://example.org/Record" | "https://example.org/value")
+                    ErrorValue::Identifier(
+                        "https://example.org/Record" | "https://example.org/value"
+                    )
                 ));
                 assert!(
                     matches!((refusal.field("path"),refusal.field("previous")),(ErrorValue::Text(a),ErrorValue::Text(b)) if a!=b)
@@ -4744,8 +4746,8 @@ mod tests {
 
     #[test]
     fn datatype_and_namespace_configuration_has_no_defaults() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
         let error = SchemaDatatypeMap::new(
             "relative",
             format!("{XSD}boolean"),

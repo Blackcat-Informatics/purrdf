@@ -601,3 +601,68 @@ fn tuples_and_options_write_as_arrays_and_null() {
         "[1.5,null]"
     );
 }
+
+/// A recursive record can hit its nesting limit well before its byte ceiling.
+#[test]
+fn recursive_record_depth_is_checked_before_descending() {
+    use crate::allocation::{CapacitySpace, StorageError};
+    struct Node {
+        children: Vec<Self>,
+    }
+    crate::json_record!(impl ToJson for Node { "children" => children });
+    let mut root = Node {
+        children: Vec::new(),
+    };
+    let limit = json::Limits::DEFAULT.max_depth;
+    for _ in 1..limit / 2 {
+        root = Node {
+            children: vec![root],
+        };
+    }
+    assert!(super::record_string(&root).is_ok());
+    let too_deep = vec![root];
+    let StorageError::Capacity(error) = super::record_string(&too_deep).unwrap_err() else {
+        panic!("expected the record depth boundary");
+    };
+    assert_eq!(error.space, CapacitySpace::JsonRecordDepth);
+    assert_eq!(error.limit(), limit as u128);
+    assert_eq!(error.attempted(), limit as u128 + 1);
+}
+
+/// Declared members keep the strict record's refusal priority and pointers
+/// when read through the index, and the streamed writer produces the bytes of
+/// the materialized tree even when nested free-form numbers exceed machine
+/// widths.
+#[test]
+fn indexed_record_matches_strict_json() {
+    use super::{to_vec, write_record};
+    use crate::json::WriteError;
+
+    #[derive(Debug)]
+    struct Row {
+        count: u64,
+        label: Option<String>,
+        values: Vec<Value>,
+    }
+    crate::json_record!(Row as "row" {
+        "count" => count: required, "a/b" => label: optional, "values" => values: defaulted,
+    });
+    let from = |source| Row::from_json(&json::read(source).unwrap());
+    let row = from(r#"{"values":[[{"key":"𝄞\t","value":1.2300e+999}]],"a/b":null,"count":18446744073709551615}"#).unwrap();
+    let expected = to_vec(&row);
+    assert_eq!(
+        write_record(&row, expected.len()).unwrap().as_bytes(),
+        expected
+    );
+    assert!(
+        matches!(write_record(&row, expected.len() - 1), Err(WriteError::Bytes { limit }) if limit == expected.len() as u64 - 1)
+    );
+    assert_eq!(from(r#"{"count":0}"#).unwrap().values, Vec::<Value>::new());
+    let absent = from(r#"{"extra":1,"a/b":1,"a\/b":2}"#).unwrap_err();
+    assert_eq!(absent.message(), "missing field `count`");
+    let repeated = from(r#"{"extra":1,"a/b":1,"a\/b":2,"count":0}"#).unwrap_err();
+    assert_eq!(repeated.pointer(), "/a~1b");
+    assert_eq!(repeated.message(), "duplicate field `a/b`");
+    let unknown = from(r#"{"extra":1,"count":0,"other":2}"#).unwrap_err();
+    assert!(unknown.message().starts_with("unknown field `extra`"));
+}

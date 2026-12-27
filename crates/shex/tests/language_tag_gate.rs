@@ -26,11 +26,11 @@
 //! closes, so every accepted tag is proven to still survive the full
 //! `parse_shexj → to_shexc → parse_shexc` trip.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
-use purrdf_hash::error::ErrorValue;
 use purrdf_iri::langtag::{self, Profile};
 use purrdf_shex::{ExactSchema, Schema, ShexError, parse_shexc, parse_shexj, to_shexc};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::ErrorValue;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -438,7 +438,7 @@ fn assert_language_refusal(
         assert_eq!(fields.code, "shex-import");
         assert!(matches!(
             fields.field("iri"),
-            ErrorValue::Iri("https://example.org/import")
+            ErrorValue::Identifier("https://example.org/import")
         ));
         let language = fields.child("cause");
         assert_eq!(language.code, "shex-json-language-tag");

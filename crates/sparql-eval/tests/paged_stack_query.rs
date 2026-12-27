@@ -36,9 +36,6 @@ fn bound(n: usize) -> NonZeroUsize {
 fn edge(s: &str, p: &str, o: TermValue) -> QuadValues {
     QuadValues::triple(iri(s), iri(p), o)
 }
-fn integer(n: &str) -> TermValue {
-    TermValue::typed_literal(n, purrdf_xsd::datatype::XSD_INTEGER)
-}
 
 const QUERIES: &[&str] = &[
     "SELECT ?s ?o ?n ?a WHERE { ?s ex:knows ?o . ?o ex:name ?n . ?o ex:age ?a FILTER(?a >= 18) } ORDER BY ?s ?o",
@@ -148,9 +145,9 @@ fn chronological_layers_match_eager_bags_for_every_consumer_family() {
     let second = vec![
         edge("bob", "name", TermValue::simple_literal("Bob")),
         repeated.clone(),
-        edge("bob", "age", integer("25")),
+        edge("bob", "age", TermValue::integer(25)),
         edge("carol", "name", TermValue::simple_literal("Carol")),
-        edge("carol", "age", integer("17")),
+        edge("carol", "age", TermValue::integer(17)),
         implicit.clone(),
     ];
     let base_a = seal(eager(first.clone(), &[]));
@@ -171,16 +168,16 @@ fn chronological_layers_match_eager_bags_for_every_consumer_family() {
     matrix(&original, &original_oracle, QUERIES);
     for old in [
         edge("bob", "name", TermValue::simple_literal("Bob")),
-        edge("carol", "age", integer("17")),
+        edge("carol", "age", TermValue::integer(17)),
     ] {
         assert_eq!(stack.remove(&old).unwrap(), values.remove(&old));
     }
     for new in [
         edge("bob", "name", TermValue::simple_literal("Robert")),
-        edge("carol", "age", integer("18")),
+        edge("carol", "age", TermValue::integer(18)),
         edge("alice", "knows", iri("dave")),
         edge("dave", "name", TermValue::simple_literal("Dave")),
-        edge("dave", "age", integer("30")),
+        edge("dave", "age", TermValue::integer(30)),
     ] {
         assert_eq!(stack.insert(new.clone()).unwrap(), values.insert(new));
     }
@@ -482,14 +479,29 @@ fn typed_rdf_values_and_graph_scoped_retractions_match_explicit_eager_tables() {
         "SELECT ?o WHERE { GRAPH ex:g { ex:r ex:note ?o } }",
         "SELECT ?o WHERE { GRAPH ex:g { ex:r <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> ?o } }",
         "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH ex:g { ?s ?p ?o } }",
+        "SELECT ?s ?p ?o FROM ex:g WHERE { ?s ?p ?o } ORDER BY ?p ?s ?o",
+        // One graph annotates `ex:r` with this value, the other asserts the same triple.
+        "SELECT ?o FROM ex:g FROM ex:elsewhere WHERE { ex:r ex:note ?o }",
     ];
     matrix(&before, &expected, &queries);
-    let (_, rows) = solutions(NativeSparqlEngine::new().query_fallible_view(&before.query_view(PagedQueryLimits::UNBOUNDED), request("SELECT ?o WHERE { GRAPH <http://example.org/g> { <http://example.org/r> <http://example.org/note> ?o } }"), &QueryOptions::EMPTY).unwrap().result);
-    assert_eq!(
-        rows,
-        vec![vec![Some(note.o.clone())]],
-        "directional value is published intact"
-    );
+    for query in [
+        "SELECT ?o WHERE { GRAPH ex:g { ex:r ex:note ?o } }",
+        "SELECT ?o FROM ex:g WHERE { ex:r ex:note ?o }",
+    ] {
+        let text = format!("PREFIX ex: <http://example.org/> {query}");
+        let view = before.query_view(PagedQueryLimits::UNBOUNDED);
+        let (_, rows) = solutions(
+            NativeSparqlEngine::new()
+                .query_fallible_view(&view, request(&text), &QueryOptions::EMPTY)
+                .unwrap()
+                .result,
+        );
+        assert_eq!(
+            rows,
+            vec![vec![Some(note.o.clone())]],
+            "directional value is published intact: {query}"
+        );
+    }
     stack.remove(&declaration).unwrap();
     stack
         .seal_head(
@@ -739,8 +751,8 @@ fn operational(
 
 #[test]
 fn aggregate_admission_and_cache_receipts_are_exact_at_the_public_boundary() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let a = Arc::new(ControlledProvider::new(
         vec![eager([edge("a", "p", iri("b"))], &[])],

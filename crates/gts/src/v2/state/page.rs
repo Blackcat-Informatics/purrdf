@@ -14,8 +14,8 @@ use super::{
     storage::read_failure,
 };
 use crate::v2::{FrameType, snapshot::transport::HEADER};
+use purrdf_layout::{Span, Value};
 use purrdf_lex::cbor::head;
-use purrdf_model::layout::{Span, Value};
 use std::io;
 
 /// A trusted result of full recovery or an authorized attestation of one.

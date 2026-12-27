@@ -46,9 +46,9 @@ pub enum AnalysisError {
     },
 }
 
-impl purrdf_hash::error::StructuredError for AnalysisError {
-    purrdf_hash::error_visit! {
-        SelfAttestationViolation { found } => "slice-analysis-self-attestation" { "found" => Iri(found) },
+impl thin_rust_error::StructuredError for AnalysisError {
+    thin_rust_error::error_visit! {
+        SelfAttestationViolation { found } => "slice-analysis-self-attestation" { "found" => Identifier(found) },
     }
 }
 

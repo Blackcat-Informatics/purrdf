@@ -172,7 +172,7 @@ impl PageFault {
     #[must_use]
     pub fn provider_native(
         page: PageId,
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         Self {
             page,
@@ -185,7 +185,7 @@ impl PageFault {
     #[must_use]
     pub fn invalid_native(
         page: PageId,
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         Self {
             page,
@@ -320,21 +320,21 @@ impl std::error::Error for PageFault {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PageFaultKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PageFaultKind {
+    thin_rust_error::error_visit! {
         SourcePage{source,original,cause}=>"page-source"{
             "source"=>Unsigned(u128::from(*source)), "original"=>Unsigned(u128::from(original.0)),
             "cause"=>Value(match cause{
-                Ok(fault)=>purrdf_hash::error::ErrorValue::Cause(fault.as_ref()),
-                Err(error)=>purrdf_hash::error::ErrorValue::Cause(error),
+                Ok(fault)=>thin_rust_error::ErrorValue::Cause(fault.as_ref()),
+                Err(error)=>thin_rust_error::ErrorValue::Cause(error),
             }),
         },
         Provider => "page-provider" {},
         ProviderRead(cause) => "page-provider-read" {
-            "cause" => Value(cause.structured().map_or(purrdf_hash::error::ErrorValue::Absent,purrdf_hash::error::ErrorValue::Cause)),
+            "cause" => Value(cause.structured().map_or(thin_rust_error::ErrorValue::Absent,thin_rust_error::ErrorValue::Cause)),
         },
         InvalidNative(cause) => "page-invalid-native" {
-            "cause" => Value(cause.structured().map_or(purrdf_hash::error::ErrorValue::Absent,purrdf_hash::error::ErrorValue::Cause)),
+            "cause" => Value(cause.structured().map_or(thin_rust_error::ErrorValue::Absent,thin_rust_error::ErrorValue::Cause)),
         },
         OutOfRange { index, count, subset } => "page-out-of-range" {
             "index" => Unsigned(*index as u128), "count" => Unsigned(*count as u128),
@@ -350,8 +350,8 @@ impl purrdf_hash::error::StructuredError for PageFaultKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for PageFault {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for PageFault {
+    thin_rust_error::error_visit! {
         @record self { page, kind, message } => "page-fault" {
             "page" => Unsigned(u128::from(self.page.0)),
             "kind" => Record(&self.kind), "message" => Message(&self.message),

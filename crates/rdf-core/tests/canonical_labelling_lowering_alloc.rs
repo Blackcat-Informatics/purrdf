@@ -9,11 +9,11 @@
 //! `n - 1` records of bounded size, so the bytes requested and retained and the
 //! allocations made while lowering grow linearly.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_core::canonical_labelling::{
     Limit, Scope, ViewError, label_view_with_memory, lines_of_view,
 };
 use purrdf_lex::allocation::{Ceiling, Memory, StorageError};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 #[path = "support/nested_chain.rs"]
 mod nested_chain;

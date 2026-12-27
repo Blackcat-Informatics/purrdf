@@ -29,9 +29,9 @@ pub enum GeoJsonWriteError<T = String> {
     },
 }
 
-impl purrdf_hash::error::StructuredError for GeoJsonWriteError {
-    purrdf_hash::error_visit! {
-        Reference { actual, required } => "geojson-write-reference" { "actual" => Iri(actual), "required" => Iri(required) },
+impl thin_rust_error::StructuredError for GeoJsonWriteError {
+    thin_rust_error::error_visit! {
+        Reference { actual, required } => "geojson-write-reference" { "actual" => Identifier(actual), "required" => Identifier(required) },
         Measure { dimension } => "geojson-write-measure" { "dimension" => Record(dimension) },
         EmptyMember { index, count } => "geojson-write-empty-member" { "index" => Unsigned(*index as u128), "count" => Unsigned(*count as u128) },
     }

@@ -64,8 +64,8 @@ macro_rules! digest_kind {
                 self.0
             }
         }
-        impl purrdf_hash::error::StructuredError for $name {
-            purrdf_hash::error_visit! {
+        impl thin_rust_error::StructuredError for $name {
+            thin_rust_error::error_visit! {
                 @tuple self (digest) => $code { "digest" => Record(digest) }
             }
         }
@@ -108,8 +108,8 @@ pub struct ScopedAlias {
     /// Positive ordinal within that scope.
     pub alias: Alias,
 }
-impl purrdf_hash::error::StructuredError for ScopedAlias {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ScopedAlias {
+    thin_rust_error::error_visit! {
         @record self { scope, alias } => "scoped-content-alias" {
             "scope" => Record(&self.scope), "alias" => Unsigned(u128::from(self.alias.ordinal())),
         }
@@ -198,10 +198,10 @@ pub enum Error {
     /// Original work/storage admission, layout or physical allocation refusal.
     Storage(StorageError),
 }
-purrdf_hash::error_sources!(Error, Storage);
-purrdf_lex::variant_from!(Error { Storage(StorageError) });
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+thin_rust_error::error_sources!(Error, Storage);
+thin_rust_error::variant_from!(Error { Storage(StorageError) });
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Scope { expected, actual } => "content-alias-wrong-scope" { "expected" => Record(expected), "actual" => Record(actual) },
         Revision { expected, actual } => "content-alias-wrong-revision" { "expected" => Record(expected), "actual" => Record(actual) },
         InvalidAlias { ordinal } => "content-alias-invalid-ordinal" { "ordinal" => Unsigned(u128::from(*ordinal)) },
@@ -210,7 +210,7 @@ impl purrdf_hash::error::StructuredError for Error {
         Duplicate { digest, first, repeated } => "content-alias-duplicate-assignment" { "digest" => Record(digest), "first" => Unsigned(u128::from(*first)), "repeated" => Unsigned(u128::from(*repeated)) },
         Prefix { ordinal } => "content-alias-incompatible-prefix" { "ordinal" => Unsigned(u128::from(*ordinal)) },
         Wire { offset, expected } => "content-alias-wire" { "offset" => ByteCount(*offset as u128), "expected" => Text(expected) },
-        Response { index, expected } => "content-alias-response" { "index" => Value(index.map_or(purrdf_hash::error::ErrorValue::Absent, |index| purrdf_hash::error::ErrorValue::Unsigned(index as u128))), "expected" => Text(expected) },
+        Response { index, expected } => "content-alias-response" { "index" => Value(index.map_or(thin_rust_error::ErrorValue::Absent, |index| thin_rust_error::ErrorValue::Unsigned(index as u128))), "expected" => Text(expected) },
         Storage(cause) => "content-alias-storage" { "cause" => Cause(cause) },
     }
 }

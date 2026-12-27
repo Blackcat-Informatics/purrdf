@@ -98,8 +98,8 @@ impl std::fmt::Display for SyntaxRefusal {
     }
 }
 impl std::error::Error for SyntaxRefusal {}
-impl purrdf_hash::error::StructuredError for SyntaxRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SyntaxRefusal {
+    thin_rust_error::error_visit! {
         @record self { production, line, column } => "rdf-11-syntax" {
             "production" => Code(self.production.code()),
             "line" => Unsigned(u128::from(self.line)),

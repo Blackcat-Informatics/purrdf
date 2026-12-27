@@ -103,8 +103,8 @@ pub enum CompactReason {
     },
 }
 
-impl purrdf_hash::error::StructuredError for CompactReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CompactReason {
+    thin_rust_error::error_visit! {
         StopDelta { header } => "columnar-stop-delta" {
             "header" => Unsigned(u128::from(*header)),
         },

@@ -71,8 +71,8 @@ pub enum WktReason<T = String> {
     },
 }
 
-impl purrdf_hash::error::StructuredError for WktReason {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WktReason {
+    thin_rust_error::error_visit! {
         TrailingText { found } => "wkt-trailing-text" { "found" => Text(found.as_ref()) },
         ExpectedByte { expected, production, found } => "wkt-expected-byte" {
             "expected_byte" => Unsigned(u128::from(*expected)), "production" => Code(production), "found" => Text(found.as_ref())
@@ -83,8 +83,8 @@ impl purrdf_hash::error::StructuredError for WktReason {
         EmptyCrs => "wkt-empty-crs" {},
         UnknownKeyword { word, preview } => "wkt-unknown-keyword" {
             "word" => Text(word.as_ref()), "preview" => Value(match preview {
-                Some(text) => purrdf_hash::error::ErrorValue::Text(text.as_ref()),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(text) => thin_rust_error::ErrorValue::Text(text.as_ref()),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         },
         BadTag { kind, word } => "wkt-bad-tag" { "kind" => Code(kind.wkt_keyword()), "word" => Text(word.as_ref()) },
@@ -146,8 +146,8 @@ pub struct WktOrdinateContext {
     /// Original one-based ordinate index.
     pub index: usize,
 }
-impl purrdf_hash::error::StructuredError for WktOrdinateContext {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WktOrdinateContext {
+    thin_rust_error::error_visit! {
         @record self { dimension, index } => "wkt-ordinate-context" {
             "dimension" => Record(&self.dimension), "index" => Unsigned(self.index as u128),
             "expected" => Unsigned(self.dimension.ordinates() as u128)
@@ -165,13 +165,13 @@ pub struct WktError {
     /// Original coordinate context, when a numeric token was being read.
     pub ordinate: Option<WktOrdinateContext>,
 }
-impl purrdf_hash::error::StructuredError for WktError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for WktError {
+    thin_rust_error::error_visit! {
         @record self { position, reason, ordinate } => "wkt-syntax" {
             "position" => Unsigned(self.position as u128), "reason" => Record(&self.reason),
             "ordinate" => Value(match &self.ordinate {
-                Some(context) => purrdf_hash::error::ErrorValue::Record(context),
-                None => purrdf_hash::error::ErrorValue::Absent,
+                Some(context) => thin_rust_error::ErrorValue::Record(context),
+                None => thin_rust_error::ErrorValue::Absent,
             })
         }
     }

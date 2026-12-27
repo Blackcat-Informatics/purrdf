@@ -732,8 +732,8 @@ impl Index<usize> for Captures<'_> {
     }
 }
 
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Syntax { offset, reason } => "regex-syntax" {
             "offset" => ByteCount(*offset as u128),
             "reason" => Code(reason),
@@ -742,8 +742,8 @@ impl purrdf_hash::error::StructuredError for Error {
     }
 }
 
-impl purrdf_hash::error::StructuredError for MatchLimit {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MatchLimit {
+    thin_rust_error::error_visit! {
         @record self { steps, requested, active_states, maximum_states } => "regex-match-limit" {
             "steps" => Unsigned(u128::from(self.steps)),
             "requested" => Unsigned(u128::from(self.requested)),

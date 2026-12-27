@@ -162,8 +162,8 @@ impl fmt::Display for SourceErrorKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SourceErrorKind {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceErrorKind {
+    thin_rust_error::error_visit! {
         BlockDocComment => "block-doc-comment" {},
         UnterminatedBlockComment => "unterminated-block-comment" {},
         UnterminatedString => "unterminated-string" {},
@@ -202,8 +202,8 @@ impl purrdf_hash::error::StructuredError for SourceErrorKind {
     }
 }
 
-impl purrdf_hash::error::StructuredError for SourceError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for SourceError {
+    thin_rust_error::error_visit! {
         @record self { file, line, kind } => "source" {
             "file" => Text(&self.file),
             "line" => Unsigned(self.line as u128),

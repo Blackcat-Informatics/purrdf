@@ -43,7 +43,7 @@ fn one(profile: Profile, direction: Direction, input: &[u8]) -> ([u8; 4], usize)
 #[test]
 fn every_unicode_scalar_roundtrips_bijectively_in_each_profile_without_allocation() {
     for profile in PROFILES {
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let mut count = 0;
         for scalar in (0..=0x10_ffff).filter_map(char::from_u32) {
             let mut utf8 = [0; 4];

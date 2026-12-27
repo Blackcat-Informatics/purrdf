@@ -130,8 +130,8 @@ impl fmt::Display for ServiceCapability {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ServiceCapability {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ServiceCapability {
+    thin_rust_error::error_visit! {
         Query => "service-capability-query" {},
         Network => "service-capability-network" {},
         Credentials => "service-capability-credentials" {},
@@ -333,10 +333,10 @@ impl ServiceDenial {
     }
 }
 
-impl purrdf_hash::error::StructuredError for ServiceDenial {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ServiceDenial {
+    thin_rust_error::error_visit! {
         @record self { endpoint, withheld, detail } => "service-denial" {
-            "endpoint" => Iri(&self.endpoint), "withheld" => Record(&self.withheld),
+            "endpoint" => Identifier(&self.endpoint), "withheld" => Record(&self.withheld),
             "detail" => Message(&self.detail),
         }
     }

@@ -21,12 +21,12 @@
 //! rather than the output: duplication is a residency property and the emitted bytes
 //! are unchanged by construction.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::{RdfDatasetBuilder, RdfLiteral, RdfTerm};
 use purrdf_rdf::{
     JsonLdSerializeOptions, NativeRdfFormat, serialize_dataset_to_format,
     serialize_dataset_to_format_with_jsonld_options,
 };
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;

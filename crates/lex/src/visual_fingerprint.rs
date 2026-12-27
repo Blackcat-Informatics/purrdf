@@ -127,14 +127,14 @@ impl std::error::Error for Error {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for Error {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Error {
+    thin_rust_error::error_visit! {
         Length { symbols } => "visual-fingerprint-length" { "symbols" => Unsigned(*symbols as u128) },
         DigestLength { bytes } => "visual-fingerprint-digest-length" { "bytes" => ByteCount(*bytes as u128) },
         Hex(cause) => "visual-fingerprint-hex" { "cause" => Cause(cause) },
         Storage { cause, cleanup_refusal } => "visual-fingerprint-storage" {
             "cause" => Cause(cause),
-            "cleanup_refusal" => Value(cleanup_refusal.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent, |error| purrdf_hash::error::ErrorValue::Cause(error))),
+            "cleanup_refusal" => Value(cleanup_refusal.as_ref().map_or(thin_rust_error::ErrorValue::Absent, |error| thin_rust_error::ErrorValue::Cause(error))),
         },
     }
 }

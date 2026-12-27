@@ -100,7 +100,7 @@ impl DcatRdfMappingConfig {
     }
 }
 
-purrdf_model::json_record!(impl FromJson for DcatRdfMappingConfig as "struct RawDcatRdfMappingConfig" {
+purrdf_lex::json_record!(impl FromJson for DcatRdfMappingConfig as "struct RawDcatRdfMappingConfig" {
     "dcat" => dcat: required,
     "rdf_type" => rdf_type: required::<String>,
     "xsd_string" => xsd_string: required::<String>,
@@ -145,7 +145,7 @@ const DCAT_RDF_SOURCE_MODES: &[&str] = &["mapped", "construct"];
 impl FromJson for DcatRdfSource {
     /// `{"mode": "mapped" | "construct", "config": …}`, and no other member.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let index = purrdf_model::json::index(
+        let index = purrdf_lex::json::record::index(
             value,
             "adjacently tagged enum DcatRdfSource",
             &["mode", "config"],
@@ -173,7 +173,7 @@ purrdf_lex::json_record!(impl ToJson for DcatRdfSource => |source, fields| {
 
 impl FromJson for DcatRdfConfig {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let index = purrdf_model::json::index(
+        let index = purrdf_lex::json::record::index(
             value,
             "struct RawDcatRdfConfig",
             &["format", "source", "document_base_iri"],

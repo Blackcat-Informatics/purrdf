@@ -833,7 +833,8 @@ mod tests {
     use crate::{GeographicReference, LonLat, MetricContext, Rat};
 
     #[global_allocator]
-    static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+    static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+        thin_rust_alloc_probe::CountingAllocator;
 
     #[test]
     fn session_cache_keeps_native_preparation_and_failed_misses_do_not_publish() {
@@ -855,7 +856,7 @@ mod tests {
         warm.set_retained_workspace(stored).unwrap();
         let cached = cache.prepare(&reference, &mut warm).unwrap();
         let baseline = warm.retained_workspace_bytes();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let repeated = cache.prepare(&reference, &mut warm).unwrap();
         assert_eq!(window.close().allocations, 0);
         assert_eq!(warm.retained_workspace_bytes(), baseline);
@@ -873,7 +874,7 @@ mod tests {
         .unwrap();
         let mut refused = MetricContext::new(swapped.clone(), refused_policy).unwrap();
         refused.set_retained_workspace(stored).unwrap();
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         assert!(matches!(
             cache.prepare(&swapped, &mut refused),
             Err(GeoError::WorkExhausted { .. })
@@ -962,7 +963,7 @@ mod tests {
                     },
                 )
             });
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             prepared
                 .inverse_batch_borrowed(inputs, &mut output, &mut context)
                 .unwrap();
@@ -1044,7 +1045,7 @@ mod tests {
             let scratch = context.integer_scratch().unwrap();
             assert_eq!(scratch.available(), scratch.destination_capacity());
             let retained = context.retained_workspace_bytes();
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
             let warmed = prepared.inverse(&a, &b, &mut context).unwrap();
             let allocations = window.close();
             assert_eq!(warmed, answer);
@@ -1074,7 +1075,7 @@ mod tests {
             context.geodesic_coefficients().unwrap(),
             child.geodesic_coefficients().unwrap()
         ));
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         let answer = prepared.inverse(&a, &b, &mut child).unwrap();
         assert_eq!(window.close().allocations, 0);
         assert_eq!(answer, expected);
@@ -1140,10 +1141,10 @@ mod tests {
         let azimuth = inverse.forward_azimuth().unwrap();
         let length = inverse.distance().value();
         prepared.direct(&a, azimuth, length, &mut context).unwrap();
-        let instrument = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let instrument = thin_rust_alloc_probe::CurrentThreadWindow::open();
         std::hint::black_box(Vec::<u8>::with_capacity(1024));
         assert_eq!(instrument.close().allocations, 1);
-        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
         for _ in 0..16 {
             std::hint::black_box(prepared.distance(&a, &b, &mut context).unwrap());
             std::hint::black_box(prepared.inverse(&a, &b, &mut context).unwrap());

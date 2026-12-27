@@ -266,7 +266,7 @@ pub struct TrustError {
 #[derive(Clone, Debug)]
 enum TrustCause {
     Message(Arc<str>),
-    Native(Arc<dyn purrdf_hash::error::NativeError>),
+    Native(Arc<dyn thin_rust_error::NativeError>),
 }
 impl TrustError {
     /// Record a provider or policy diagnostic.
@@ -279,7 +279,7 @@ impl TrustError {
     /// Retain a typed native error produced by an evidence provider.
     pub fn from_native(
         kind: TrustKind,
-        cause: impl purrdf_hash::error::NativeError + 'static,
+        cause: impl thin_rust_error::NativeError + 'static,
     ) -> Self {
         Self {
             kind,
@@ -303,10 +303,10 @@ impl std::error::Error for TrustError {
         }
     }
 }
-impl purrdf_hash::error::StructuredError for TrustError {
-    purrdf_hash::error_visit! { @record self { kind,cause } => "gts-v2-certification-trust" {
+impl thin_rust_error::StructuredError for TrustError {
+    thin_rust_error::error_visit! { @record self { kind,cause } => "gts-v2-certification-trust" {
         "kind" => Code(match self.kind {TrustKind::Invalid=>"invalid",TrustKind::Untrusted=>"untrusted",TrustKind::Refused=>"refused",TrustKind::Revoked=>"revoked"}),
-        "cause" => Value(match &self.cause {TrustCause::Native(e)=>purrdf_hash::error::ErrorValue::Cause(e.as_ref()),TrustCause::Message(m)=>purrdf_hash::error::ErrorValue::Message(m)})
+        "cause" => Value(match &self.cause {TrustCause::Native(e)=>thin_rust_error::ErrorValue::Cause(e.as_ref()),TrustCause::Message(m)=>thin_rust_error::ErrorValue::Message(m)})
     } }
 }
 
@@ -496,8 +496,8 @@ impl<E: std::fmt::Display> std::fmt::Display for Error<E> {
         }
     }
 }
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for Error<E> {
-    purrdf_hash::error_visit! {
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError for Error<E> {
+    thin_rust_error::error_visit! {
         Evidence(cause) => "gts-v2-certification-evidence" { "cause" => Cause(cause) },
         Retrospective(cause) => "gts-v2-certification-retrospective" { "cause" => Cause(cause) },
         Signer(suite) => "gts-v2-certification-signer" { "suite" => Code(match suite {CmsSuite::MlDsa87Sha512=>"ml-dsa-87-sha512",CmsSuite::MlDsa87Shake256=>"ml-dsa-87-shake256",CmsSuite::SlhDsaSha2_256s=>"slh-dsa-sha2-256s-sha512"}) },
@@ -551,7 +551,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Error<E> {
     }
 }
 
-purrdf_lex::variant_from!(impl<E> Error<E> { Wire(WireError) });
+thin_rust_error::variant_from!(impl<E> Error<E> { Wire(WireError) });
 
 impl<E> From<io::Error> for Error<E> {
     fn from(e: io::Error) -> Self {

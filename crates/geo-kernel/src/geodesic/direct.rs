@@ -1196,7 +1196,7 @@ mod tests {
                 context.begin(1).unwrap();
                 let mut ledger = Ledger(Vec::new());
                 let mut progress = WorkProgress::new(Some(&mut ledger));
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let result = prepared.admitted_reference(&mut context, &mut progress);
                 let measured = window.close();
                 assert!(if memory {
@@ -1213,7 +1213,7 @@ mod tests {
                 assert_eq!(prepared.reference().cached_identity().is_some(), warm);
                 assert_eq!(context.reference().cached_identity().is_some(), warm);
                 if !warm {
-                    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                    let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                     std::hint::black_box(prepared.reference().id());
                     assert!(window.close().allocations > 0);
                 }

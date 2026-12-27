@@ -3,8 +3,8 @@
 
 //! Inspect real logical refusals and parser failures without matching their enums.
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::{CapacityError, CapacitySpace, StorageError};
+use thin_rust_error::{ErrorValue, ErrorVisitor, StructuredError};
 
 #[derive(Default)]
 struct Fields<'error> {
@@ -172,7 +172,7 @@ impl std::io::Read for RefusingRead {
             self.interrupted_once = false;
             return Err(std::io::ErrorKind::Interrupted.into());
         }
-        Err(purrdf_hash::error::io_error(
+        Err(thin_rust_error::io_error(
             self.kind,
             purrdf_testkit::error_capture::CallerRefusal { limit: u128::MAX },
         ))
@@ -719,11 +719,11 @@ fn cbor_stream_and_sequence_keep_original_native_causes() {
         let retained = error.clone();
         let original = std::error::Error::source(&error)
             .unwrap()
-            .downcast_ref::<purrdf_hash::error::IoFailure>()
+            .downcast_ref::<thin_rust_error::IoFailure>()
             .unwrap();
         let copied = std::error::Error::source(&retained)
             .unwrap()
-            .downcast_ref::<purrdf_hash::error::IoFailure>()
+            .downcast_ref::<thin_rust_error::IoFailure>()
             .unwrap();
         assert!(core::ptr::eq(original.original(), copied.original()));
         assert_eq!(original.kind(), kind);

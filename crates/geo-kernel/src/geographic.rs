@@ -35,8 +35,8 @@ pub struct LonLat {
     latitude: Rat,
 }
 
-impl purrdf_hash::error::StructuredError for LonLat {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for LonLat {
+    thin_rust_error::error_visit! {
         @record self { longitude, latitude } => "longitude-latitude" {
             "longitude" => Record(&self.longitude), "latitude" => Record(&self.latitude)
         }

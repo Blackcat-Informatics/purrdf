@@ -731,7 +731,7 @@ pub enum ReadFailure {
     /// signal, and returns no result.
     Stopped(ReadStop),
     /// The report for the nested read could not be retained.
-    BundleReport(purrdf_hash::error::IoFailure),
+    BundleReport(thin_rust_error::IoFailure),
     /// The work receipt disagrees with the allowance supplied to the reader.
     BundleCharge {
         /// P7 capacity field being deducted.

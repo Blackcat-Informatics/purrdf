@@ -3,11 +3,11 @@
 
 //! The lazy object index admits one resident address per consolidated row.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause};
 use purrdf_datalog::cursor::LendingIterator;
 use purrdf_datalog::seminaive::{compile, evaluate};
 use purrdf_datalog::store::{Bound, RelationStore};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

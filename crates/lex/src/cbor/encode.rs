@@ -180,7 +180,7 @@ use super::value_ref::{Entries, ValueRef, Values};
 /// An original output failure or refusal while inspecting validated source bytes.
 pub enum WriteError {
     /// Original writer failure.
-    Io(purrdf_hash::error::IoFailure),
+    Io(thin_rust_error::IoFailure),
     /// Original CBOR inspection refusal.
     Decode(DecodeError),
     /// The map-only writer was given another item kind.
@@ -196,17 +196,17 @@ impl std::fmt::Display for WriteError {
         }
     }
 }
-purrdf_hash::error_sources!(WriteError, Io, Decode);
-impl purrdf_hash::error::StructuredError for WriteError {
-    purrdf_hash::error_visit! {
+thin_rust_error::error_sources!(WriteError, Io, Decode);
+impl thin_rust_error::StructuredError for WriteError {
+    thin_rust_error::error_visit! {
         Io(cause) => "cbor-write-io" { "cause" => Cause(cause) },
         Decode(cause) => "cbor-write-source" { "cause" => Cause(cause) },
         ExpectedMap => "cbor-write-map-required" {},
     }
 }
 
-crate::variant_from!(WriteError {
-    Io(purrdf_hash::error::IoFailure), Decode(DecodeError)
+thin_rust_error::variant_from!(WriteError {
+    Io(thin_rust_error::IoFailure), Decode(DecodeError)
 });
 #[derive(Debug)]
 enum WriteFault {
@@ -214,7 +214,7 @@ enum WriteFault {
     Decode(DecodeError),
     Allocation(TryReserveError),
 }
-crate::variant_from!(WriteFault { Io(io::Error), Decode(DecodeError), Allocation(TryReserveError) });
+thin_rust_error::variant_from!(WriteFault { Io(io::Error), Decode(DecodeError), Allocation(TryReserveError) });
 impl From<WriteFault> for WriteError {
     fn from(error: WriteFault) -> Self {
         match error {

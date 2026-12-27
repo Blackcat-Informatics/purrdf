@@ -42,12 +42,12 @@ mod segmented_text;
 use borrowed::term_ref_len;
 use std::sync::Arc;
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 use purrdf_core::{
     BlankScope, DatasetView, GraphMatch, QuadIds, RdfDataset, RdfDatasetBuilder, RdfLiteral,
     TermGuard as _, TermId, TermRef, TermValue, TripleDataset, TripleDatasetBuilder,
 };
 use purrdf_testkit::bench::{Bench, bench_group, bench_main};
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow, Measurement};
 
 // ---------------------------------------------------------------------------
 // Counting allocator — operational metrics beyond quads/sec.

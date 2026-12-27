@@ -126,8 +126,8 @@ pub enum MathError {
     Environment(environment::FloatEnvironmentError),
 }
 
-impl purrdf_hash::error::StructuredError for MathError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for MathError {
+    thin_rust_error::error_visit! {
         Domain(reason) => "math-domain" { "reason" => Text(reason) },
         PrecisionExhausted => "math-precision-exhausted" {},
         WorkExhausted => "math-work-exhausted" {},

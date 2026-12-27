@@ -15,7 +15,7 @@ pub(super) enum ZstdRefusal {
 
 impl ZstdRefusal {
     pub(super) fn into_io(self) -> std::io::Error {
-        purrdf_hash::error::io_error(std::io::ErrorKind::InvalidData, self)
+        thin_rust_error::io_error(std::io::ErrorKind::InvalidData, self)
     }
 }
 
@@ -44,8 +44,8 @@ impl core::fmt::Display for ZstdRefusal {
 }
 impl std::error::Error for ZstdRefusal {}
 
-impl purrdf_hash::error::StructuredError for ZstdRefusal {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for ZstdRefusal {
+    thin_rust_error::error_visit! {
         NoFrame => "gts-zstd-no-frame" {},
         TrailingPrefix { actual } => "gts-zstd-trailing-prefix" { "actual" => ByteCount(*actual as u128) },
         SkippableSize { actual } => "gts-zstd-skippable-size" {

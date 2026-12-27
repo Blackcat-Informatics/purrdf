@@ -397,7 +397,7 @@ fn native_ledger_refusal_is_an_operational_error_without_partial_answers() {
     assert_eq!(cause.child("cause").code, "storage-admission-failed");
     assert!(matches!(
         inspected.child("evidence").field("value"),
-        purrdf_hash::error::ErrorValue::Unsigned(_)
+        thin_rust_error::ErrorValue::Unsigned(_)
     ));
     assert!(matches!(
         error,

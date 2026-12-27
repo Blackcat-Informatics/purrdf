@@ -306,7 +306,7 @@ fn measure_nested_entry(
             required: bytes.len(),
         }),
         BlobEntry::Bytes(bytes) if bytes.len() > decoded_limit => Err(MeasureError::Codec {
-            cause: purrdf_hash::error::io_error(
+            cause: thin_rust_error::io_error(
                 std::io::ErrorKind::InvalidData,
                 crate::codec::CodecError::Limit {
                     limit: decoded_limit,

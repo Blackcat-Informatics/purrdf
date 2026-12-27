@@ -23,8 +23,8 @@ path = "src/lib.rs"
 bench = false
 
 [dependencies]
-# The crate under test. It has zero runtime dependencies and uses none of the
-# test support below, which is why its vector suites live here: testkit itself
+# The crate under test. It uses none of the test support
+# below, which is why its vector suites live here: testkit itself
 # depends on it, and a dev-dependency back onto testkit would close a cycle.
 purrdf-hash = { workspace = true }
 # The frozen vector format, the deterministic input stream the vectors are

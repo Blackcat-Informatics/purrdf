@@ -155,7 +155,7 @@ impl SourceIndexFamily {
     ];
 }
 
-purrdf_lex::variant_from!(SourceFamilies { One(SourceIndexFamily) });
+thin_rust_error::variant_from!(SourceFamilies { One(SourceIndexFamily) });
 
 impl SourceFamilies {
     pub(in crate::v2) fn requested(self, code: u64) -> Option<SourceIndexFamily> {

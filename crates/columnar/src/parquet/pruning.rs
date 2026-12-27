@@ -15,8 +15,8 @@ pub(super) struct Location {
     pub(super) bytes: i32,
 }
 
-impl purrdf_hash::error::StructuredError for Location {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for Location {
+    thin_rust_error::error_visit! {
         @record self { offset, bytes } => "columnar-auxiliary-location" {
             "offset" => Signed(i128::from(self.offset)),
             "bytes" => Signed(i128::from(self.bytes)),

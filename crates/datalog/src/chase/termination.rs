@@ -65,8 +65,8 @@ impl TerminationCriterion {
     }
 }
 
-impl purrdf_hash::error::StructuredError for TerminationCriterion {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for TerminationCriterion {
+    thin_rust_error::error_visit! {
         WeaklyAcyclic => "chase-criterion-weakly-acyclic" {},
         JointlyAcyclic => "chase-criterion-jointly-acyclic" {},
         RestrictedJointlyAcyclic => "chase-criterion-restricted-jointly-acyclic" {},
@@ -109,8 +109,8 @@ pub struct SourcePosition {
     pub slot: usize,
 }
 
-impl purrdf_hash::error::StructuredError for SourcePosition {
-    purrdf_hash::error_visit! { @record self { clause, head, disjunct, atom, slot } => "chase-source-position" {
+impl thin_rust_error::StructuredError for SourcePosition {
+    thin_rust_error::error_visit! { @record self { clause, head, disjunct, atom, slot } => "chase-source-position" {
         "clause" => Unsigned(self.clause as u128), "head" => Boolean(self.head),
         "disjunct" => Unsigned(self.disjunct as u128), "atom" => Unsigned(self.atom as u128), "slot" => Unsigned(self.slot as u128),
     }}
@@ -124,8 +124,8 @@ pub struct TerminationViolation {
     /// Original source coordinate representing the refined target position.
     pub to: SourcePosition,
 }
-impl purrdf_hash::error::StructuredError for TerminationViolation {
-    purrdf_hash::error_visit! { @record self { from, to } => "chase-wa-violation" {
+impl thin_rust_error::StructuredError for TerminationViolation {
+    thin_rust_error::error_visit! { @record self { from, to } => "chase-wa-violation" {
         "from" => Record(&self.from), "to" => Record(&self.to),
     }}
 }
@@ -216,9 +216,9 @@ pub enum TerminationError {
     /// the work ceiling or cancellation; the original evaluation error is kept.
     FrozenClosure(Box<crate::seminaive::EvalError<FrozenError>>),
 }
-purrdf_lex::variant_from!(TerminationError { Storage(StorageError), Graph(GraphError) });
-impl purrdf_hash::error::StructuredError for TerminationError {
-    purrdf_hash::error_visit! {
+thin_rust_error::variant_from!(TerminationError { Storage(StorageError), Graph(GraphError) });
+impl thin_rust_error::StructuredError for TerminationError {
+    thin_rust_error::error_visit! {
         Uncertified(value) => "chase-wa-uncertified" { "edge" => Record(value) },
         JointUncertified { origin } => "chase-ja-uncertified" { "origin" => Record(origin) },
         RestrictedJointUncertified { origin } => "chase-rja-uncertified" { "origin" => Record(origin) },
@@ -1643,7 +1643,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     #[global_allocator]
-    static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+    static ALLOCATOR: thin_rust_alloc_probe::CountingAllocator =
+        thin_rust_alloc_probe::CountingAllocator;
 
     #[test]
     fn restricted_certificate_requires_the_schedule_that_blocks_the_reverse_witness() {
@@ -2165,7 +2166,7 @@ mod tests {
         for count in [1, 2, 4] {
             let program = vec![rule(); count];
             let run = || {
-                let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+                let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
                 let evidence = certify(&program).unwrap();
                 let production = evidence.report();
                 let prepared = evidence

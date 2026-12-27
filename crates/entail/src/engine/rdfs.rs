@@ -56,7 +56,7 @@ pub enum RdfsSessionError {
     UnsupportedProgress,
 }
 
-purrdf_lex::variant_from!(RdfsSessionError { Engine(EntailError), Proof(ChaseProofError) });
+thin_rust_error::variant_from!(RdfsSessionError { Engine(EntailError), Proof(ChaseProofError) });
 
 impl fmt::Display for RdfsSessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -80,12 +80,12 @@ impl fmt::Display for RdfsSessionError {
     }
 }
 
-purrdf_hash::error_sources!(RdfsSessionError, Engine, Proof);
+thin_rust_error::error_sources!(RdfsSessionError, Engine, Proof);
 
-impl purrdf_hash::error::StructuredError for RdfsSessionError {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for RdfsSessionError {
+    thin_rust_error::error_visit! {
         NamedGraphs => "rdfs-session-named-graphs" {},
-        UnknownNamedGraph { graph } => "rdfs-session-unknown-named-graph" { "graph" => Term(graph) },
+        UnknownNamedGraph { graph } => "rdfs-session-unknown-named-graph" { "graph" => Record(graph) },
         SnapshotMismatch { expected, actual } => "rdfs-session-snapshot-mismatch" {
             "expected" => Bytes(expected.as_bytes()), "actual" => Bytes(actual.as_bytes())
         },

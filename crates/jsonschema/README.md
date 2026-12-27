@@ -9,7 +9,7 @@ names, with every vocabulary, dynamic and recursive references, unevaluated
 keywords, and the standard output formats.
 
 Schemas and instances are `purrdf_lex::json::Value`s. It depends on `purrdf-regex`,
-`purrdf-iri`, `purrdf-xsd`, `purrdf-lex` and `purrdf-hash` only, forbids `unsafe`,
+`purrdf-iri`, `purrdf-xsd`, `purrdf-lex`, `purrdf-hash` and `thin-rust-error` only, forbids `unsafe`,
 and builds for `wasm32-unknown-unknown` like every other release crate in the
 workspace, so a schema PurRDF emits from SHACL can be checked in the browser
 by the same code that checks it natively. Nothing is fetched.

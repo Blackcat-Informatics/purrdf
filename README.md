@@ -91,7 +91,6 @@ also builds for `wasm32-unknown-unknown`.
 | Query and change a graph | SPARQL 1.1/1.2 query and Update, prepared execution, property paths, host extensions, resource governors and explain receipts. |
 | Validate and derive knowledge | SHACL 1.2, ShEx 2.1, JSON Schema, incremental Datalog, certified existential chase, goal-directed ground resolution, OWL-Direct and RIF-Core. |
 | Retrieve across several signals | Exact fixed-point BM25, GeoSPARQL predicates, exact embedding kNN, deterministic HNSW, and reciprocal-rank fusion with per-producer evidence. |
-| Make a document queryable | Ordered JSON, structural Markdown, lossless TOML 1.1 and original-byte MIME covers with explicit profiles and verified reconstruction. |
 | Exchange graph data | GTS containers with binary payloads; canonical five-table Parquet; graph, tabular and research-object projections with loss records. |
 | Read an immutable snapshot under a budget | Certified segmented storage, authenticated range reads, pinned terms, sparse caches and shared workspace admission through the ordinary dataset/evaluator seams. |
 
@@ -224,22 +223,13 @@ vector producer registrations.
 
 ## Documents, carriers and storage
 
-**Documents can be graphs of themselves.**
-[`purrdf-markdown`](./crates/markdown/SPEC.md) projects a specified Markdown
-dialect into headings, paragraphs and other structural units over verbatim byte
-spans. [`purrdf-json`](./crates/json/SPEC.md) records ordered JSON occurrences
-and their byte cover. Both require explicit profiles, bind identity to the
-profile's law and source bytes, and reconstruct the source byte for byte.
-The Markdown dialect is specified by the codec; it is not a CommonMark parser.
+**A YAML document can be a graph of itself.**
+[`purrdf-yaml`](./crates/yaml/) covers original YAML presentation, including
+ordered occurrences, tags and aliases in its acyclic source profile. It requires
+an explicit profile, binds identity to the profile's law and the source bytes, and
+reconstructs the source byte for byte. This source carrier is separate from
+YAML-LD semantic processing.
 
-[`purrdf-toml`](./crates/toml/) preserves TOML 1.1 authoring occurrences and
-verifies reconstructed bytes by reparsing. [`purrdf-mime`](./crates/mime/)
-keeps RFC 5322/MIME source bytes, ordered headers, nested parts and typed defects
-in an immutable analyzed document. Attachment decoding and strict RDF
-reconstruction use that original document. Editing its source requires a new
-analysis. [`purrdf-yaml`](./crates/yaml/) covers original YAML presentation,
-including ordered occurrences, tags and aliases in its acyclic source profile;
-this source carrier is separate from YAML-LD semantic processing.
 [`purrdf-glob`](./crates/glob/) compiles Unicode patterns over explicit
 literal or IRI lexical surfaces with deterministic work refusal.
 
@@ -464,8 +454,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Use the facade's `sparql`, `shapes`, `shex`, `datalog`, `entail`, `retrieval`,
-`geo`, `columnar`, `json`, `yaml`, `toml`, `mime` and `markdown` modules as your
-application grows.
+`geo`, `columnar` and `yaml` modules as your application grows.
 [More Rust examples](./docs/book/src/getting-started/rust.md).
 
 #### Track development
@@ -577,23 +566,17 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-retrieval`](./crates/retrieval/) | Typed planning, execution and ranked fusion with evidence. |
 | [`purrdf-columnar`](./crates/columnar/) | Canonical five-table Parquet codec. |
 | [`purrdf-gts`](./crates/gts/) | Container, fold, verification and cryptography. |
-| [`purrdf-markdown`](./crates/markdown/) | Structural Markdown codec. |
-| [`purrdf-json`](./crates/json/) | Ordered JSON byte-cover codec. |
-| [`purrdf-toml`](./crates/toml/) | Lossless TOML 1.1 model and verified RDF byte-cover codec. |
-| [`purrdf-mime`](./crates/mime/) | Lossless original-byte MIME codec with ordered occurrences and shared cover verification. |
-| [`purrdf-org`](./crates/org/) | Org notebooks with verified byte coverage, graph authoring and typed edits. |
 | [`purrdf-glob`](./crates/glob/) | Compiled Unicode glob matching with explicit surfaces and metered execution. |
 | [`purrdf-jsonschema`](./crates/jsonschema/) | Native JSON Schema drafts 2020-12, 2019-09 and 07. |
 | [`purrdf-slice`](./crates/slice/) | Slice catalogs, artifact ownership and dependencies. |
 | [`purrdf-validate`](./crates/validate/) | Shared validation, governor and diagnostic host boundary. |
 | [`purrdf-iri`](./crates/iri/) | IRI/URI, language tags, base resolution and standard vocabularies. |
 | [`purrdf-xsd`](./crates/xsd/) | XSD value spaces, exact numbers and temporal arithmetic. |
+| [`purrdf-layout`](./crates/layout/) | Fixed-width state layouts, checked field access and layout identities. |
 | [`purrdf-cdt`](./crates/cdt/) | SPARQL composite datatypes and their function library. |
 | [`purrdf-events`](./crates/rdf-events/) | Ingestion protocol and the shared RDF 1.2 text-direction type. |
-| [`purrdf-lex`](./crates/lex/) | Shared terminals, Unicode and JSON/YAML/CBOR/XML codecs. |
-| [`purrdf-hash`](./crates/hash/) | Zero-dependency hashes and shared identity kernels. |
-| [`purrdf-model`](./crates/model/) | Standalone typed mappings and codec interfaces. |
-| [`purrdf-model-derive`](./crates/model-derive/) | Compiler-host derive for typed application mappings. |
+| [`purrdf-lex`](./crates/lex/) | Shared terminals, Unicode, JSON/YAML/CBOR/XML codecs and JSON record codecs. |
+| [`purrdf-hash`](./crates/hash/) | Hashes and shared identity kernels. |
 | [`purrdf-deflate`](./crates/deflate/) | Native deterministic DEFLATE/gzip. |
 | [`purrdf-zstd`](./crates/zstd/) | Native Zstandard frames and deterministic FastCOVER dictionary training. |
 | [`purrdf-yaml`](./crates/yaml/) | Lossless YAML document model and RDF cover. |
@@ -603,7 +586,6 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-par`](./crates/par/) | Structured parallelism: pool, chunk plans, join and ordered sort. |
 | [`purrdf-wasm`](./crates/rdf-wasm/) | Engine and ESM bindings for JavaScript. |
 | [`purrdf-testkit`](./crates/testkit/) | Published development library: goldens, properties and benchmark harness. |
-| [`purrdf-alloc-probe`](./crates/alloc-probe/) | Published development library: allocation measurement. |
 | [`purrdf-conformance-kit`](./crates/conformance-kit/) | Published development library: conformance grading. |
 
 The [Rust release order](docs/RELEASE.md#trusted-publisher-setup) lists

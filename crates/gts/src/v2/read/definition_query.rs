@@ -264,8 +264,8 @@ fn in_range(value: TypedValue<'_>, [first, last]: [TypedValue<'_>; 2]) -> bool {
     value.kind() == first.kind() && value.kind() == last.kind() && first <= value && value <= last
 }
 
-impl purrdf_hash::error::StructuredError for DefinitionOccurrence {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for DefinitionOccurrence {
+    thin_rust_error::error_visit! {
         @record self { term, segment, position, ordinal, sealed } => "gts-definition-occurrence" {
             "term" => Unsigned(self.term.index() as u128),
             "segment" => Unsigned(u128::from(self.segment)),
@@ -276,9 +276,9 @@ impl purrdf_hash::error::StructuredError for DefinitionOccurrence {
     }
 }
 
-impl purrdf_hash::error::StructuredError for DefinitionSelection {
-    fn visit<'a>(&'a self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'a>) {
-        use purrdf_hash::error::{ErrorValue, visit_list};
+impl thin_rust_error::StructuredError for DefinitionSelection {
+    fn visit<'a>(&'a self, visitor: &mut dyn thin_rust_error::ErrorVisitor<'a>) {
+        use thin_rust_error::{ErrorValue, visit_list};
         visitor.variant("gts-definition-selection");
         visitor.value(
             Some("examined"),

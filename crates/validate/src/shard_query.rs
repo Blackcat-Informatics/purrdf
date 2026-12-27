@@ -51,7 +51,7 @@ fn request(query: &str) -> SparqlRequest<'_> {
     }
 }
 
-fn refused(error: impl purrdf_hash::error::NativeError + 'static) -> RdfDiagnostic {
+fn refused(error: impl thin_rust_error::NativeError + 'static) -> RdfDiagnostic {
     crate::native_error::diagnostic("gts-shard-operation", error, None)
 }
 

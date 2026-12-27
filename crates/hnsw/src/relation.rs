@@ -104,8 +104,8 @@ struct HnswQueryFailure {
     cause: HnswError,
 }
 
-impl purrdf_hash::error::StructuredError for HnswQueryFailure {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for HnswQueryFailure {
+    thin_rust_error::error_visit! {
         @record self { context, cause } => "hnsw-query-failure" {
             "context" => Text(self.context), "cause" => Cause(&self.cause),
         }
@@ -1239,8 +1239,8 @@ mod tests {
 
     #[test]
     fn native_query_transport_retains_the_original_image_refusal() {
-        use purrdf_hash::error::ErrorValue;
         use purrdf_testkit::error_capture::Capture;
+        use thin_rust_error::ErrorValue;
 
         let original = HnswIndex::<Exact>::decode(matrix(2, 2), &[0]).unwrap_err();
         let expected = EvalError::data(format!("the HNSW search failed: {original}")).to_string();
@@ -1339,11 +1339,11 @@ mod tests {
         let fields = purrdf_testkit::error_capture::Capture::read(failure.cause());
         assert!(matches!(
             fields.field("rows"),
-            purrdf_hash::error::ErrorValue::Unsigned(16)
+            thin_rust_error::ErrorValue::Unsigned(16)
         ));
         assert!(matches!(
             fields.field("maximum"),
-            purrdf_hash::error::ErrorValue::Unsigned(15)
+            thin_rust_error::ErrorValue::Unsigned(15)
         ));
         assert!(error.to_string().contains("16 row(s)"), "got {error}");
         assert!(error.to_string().contains("15 candidate(s)"), "got {error}");

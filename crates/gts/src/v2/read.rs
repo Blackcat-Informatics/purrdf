@@ -563,7 +563,7 @@ pub(crate) enum ReportError {
     Io(std::io::Error),
 }
 
-purrdf_lex::variant_from!(ReportError { Allocation(std::collections::TryReserveError), Io(std::io::Error) });
+thin_rust_error::variant_from!(ReportError { Allocation(std::collections::TryReserveError), Io(std::io::Error) });
 
 impl From<ReportError> for std::io::Error {
     fn from(error: ReportError) -> Self {

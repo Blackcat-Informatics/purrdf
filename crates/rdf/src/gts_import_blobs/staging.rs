@@ -51,7 +51,7 @@ impl PayloadFailure {
         let kind = self.omission_kind();
         let cause = match self {
             Self::Codec(error) => retain_native_cause(error)?,
-            Self::Read(error) => retain_native_cause(purrdf_hash::error::IoFailure::from(error))?,
+            Self::Read(error) => retain_native_cause(thin_rust_error::IoFailure::from(error))?,
             Self::Sink(error) => return Err(error),
         };
         Ok((kind, DiagnosticCause::Native(cause)))

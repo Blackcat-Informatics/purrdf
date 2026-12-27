@@ -48,8 +48,8 @@ fn baseline() -> (VectorMatrix, Vec<u8>) {
 
 #[test]
 fn native_payload_fields_survive_image_and_matrix_destruction() {
-    use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
+    use thin_rust_error::ErrorValue;
 
     let (matrix, image) = baseline();
     let mut reserved = image.clone();

@@ -149,8 +149,8 @@ pub enum CurveIntersection {
     },
 }
 
-impl purrdf_hash::error::StructuredError for CurveIntersection {
-    purrdf_hash::error_visit! {
+impl thin_rust_error::StructuredError for CurveIntersection {
+    thin_rust_error::error_visit! {
         SymbolicSourceContact { left, right } => "curve-contact-symbolic-source" { "left" => Record(left), "right" => Record(right) },
         SymbolicEndpoint { left, right } => "curve-contact-symbolic-endpoint" { "left" => Record(left), "right" => Record(right) },
         Exact { left, right, point } => "curve-contact-exact" { "left" => Record(left), "right" => Record(right), "point" => Record(point) },
@@ -161,8 +161,8 @@ impl purrdf_hash::error::StructuredError for CurveIntersection {
         Coincident { reversed } => "curve-contact-coincident" { "reversed" => Boolean(*reversed) },
         BranchOverlap { left, right } => "curve-contact-branch-overlap" { "left" => Record(left), "right" => Record(right) },
         GeodesicOverlap { left, right, start, end } => "curve-contact-geodesic-overlap" {
-            "left" => List(left.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))),
-            "right" => List(right.iter().map(|value| purrdf_hash::error::ErrorValue::Record(value))), "start" => Record(start), "end" => Record(end)
+            "left" => List(left.iter().map(|value| thin_rust_error::ErrorValue::Record(value))),
+            "right" => List(right.iter().map(|value| thin_rust_error::ErrorValue::Record(value))), "start" => Record(start), "end" => Record(end)
         },
         ConstantContact { left, right, point } => "curve-contact-constant" { "left" => Record(left), "right" => Record(right), "point" => Record(point) },
         Overlap { left, right, start, end } => "curve-contact-overlap" { "left" => Record(left), "right" => Record(right), "start" => Record(start), "end" => Record(end) },

@@ -113,7 +113,7 @@ fn a_known_rule_processor_loads_and_an_unknown_one_is_refused() {
         ));
         let processor = captured.child("processor");
         assert!(
-            matches!(processor.field("iri"), purrdf_hash::error::ErrorValue::Iri(value) if value == format!("{EX}Standard"))
+            matches!(processor.field("iri"), thin_rust_error::ErrorValue::Identifier(value) if value == format!("{EX}Standard"))
         );
         let refused = run("ex:alice a ex:Person .", body, &RuleOptions::default())
             .expect_err("an unregistered processor is refused");

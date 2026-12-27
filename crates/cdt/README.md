@@ -13,7 +13,7 @@ the PurRDF RDF 1.2 query stack.
 `purrdf_cdt::TextDirection` re-exports),
 `purrdf-iri` (absolute-IRI validation), `purrdf-xsd` (the XSD value space),
 `purrdf-lex` (term syntax and the canonical literal and IRI escapers) and
-`purrdf-hash` (the uppercase hex digits of its `UCHAR` escapes).
+`thin-rust-error` (the inspection of its errors).
 It has no dependency on `purrdf-core` in either direction, which is precisely
 what lets the kernel depend on it later without a cycle. It is `#![no_std]`
 plus `alloc`, so it builds for `wasm32-unknown-unknown` like every other

@@ -33,9 +33,9 @@
 //!   composed view — freezing nothing, and shipping the bytes the materialized
 //!   flat path ships.
 
-use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
-use purrdf_hash::error::{ErrorValue, StructuredError};
 use purrdf_testkit::error_capture::Capture;
+use thin_rust_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use thin_rust_error::{ErrorValue, StructuredError};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -1096,7 +1096,7 @@ fn an_unrepresentable_quoted_triple_is_named_in_its_own_text() {
     assert_eq!(triple.code, "gts-term-triple");
     assert!(matches!(
         triple.child("subject").field("iri"),
-        ErrorValue::Iri("https://example.org/quoted-subject")
+        ErrorValue::Identifier("https://example.org/quoted-subject")
     ));
     let literal = triple.child("object");
     assert!(matches!(

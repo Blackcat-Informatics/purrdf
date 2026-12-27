@@ -42,19 +42,19 @@ pub enum DecimalConstructionError<E> {
     Storage(LimbScratchError),
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for RationalComparisonError<E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         CostOverflow => "rational-comparison-cost-overflow" {},
         Admission(error) => "rational-comparison-admission" { "cause" => Cause(error) },
     }
 }
 
-impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+impl<E: thin_rust_error::StructuredError> thin_rust_error::StructuredError
     for DecimalConstructionError<E>
 {
-    purrdf_hash::error_visit! {
+    thin_rust_error::error_visit! {
         Admission(error) => "decimal-construction-admission" { "cause" => Cause(error) },
         Storage(error) => "decimal-construction-storage" { "cause" => Cause(error) },
     }
@@ -1134,7 +1134,7 @@ fn cancelled_operand<'a>(
 #[cfg(test)]
 mod arithmetic_tests {
     use super::*;
-    use purrdf_alloc_probe::CurrentThreadWindow;
+    use thin_rust_alloc_probe::CurrentThreadWindow;
 
     fn value(n: Int, d: Int) -> Rational {
         Rational::new(Integer::from_bigint(n), Integer::from_bigint(d))
