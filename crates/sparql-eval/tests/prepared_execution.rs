@@ -241,6 +241,110 @@ fn a_prepared_execution_answers_each_binding_from_one_plan() {
     }
 }
 
+/// Every `EXISTS` of a query answers for its own body on every run of one execution.
+///
+/// From the second binding of one term kind on, the runs share one retained tree whose
+/// `EXISTS` bodies hold the bound value, and each run prepares those bodies itself. The
+/// answers a run keeps per body must never be read by another body of the same run,
+/// however many bodies the query holds and however they nest.
+#[test]
+fn every_exists_of_a_reused_execution_answers_for_its_own_body() {
+    const P: &str = "?this <http://example.org/p>";
+    const Q: &str = "?this <http://example.org/q>";
+    let ds = dataset(4);
+    let engine = NativeSparqlEngine::new();
+    // Every subject has a `p` and none has a `q`.
+    let has = |predicate: &str| format!("EXISTS {{ {predicate} ?o }}");
+    let nested =
+        |predicate: &str| format!("EXISTS {{ {P} ?o FILTER EXISTS {{ {predicate} ?n }} }}");
+    let cases = [
+        (
+            format!("FILTER({} && {} && {})", has(P), has(P), has(Q)),
+            false,
+        ),
+        (
+            format!("FILTER(!{} && !{} && {})", has(Q), has(Q), has(P)),
+            true,
+        ),
+        (
+            format!("FILTER {0} FILTER {0} FILTER NOT {1}", has(P), has(Q)),
+            true,
+        ),
+        (
+            format!(
+                "FILTER({0} && {0} && {0} && {0} && {0} && {1})",
+                has(P),
+                has(Q)
+            ),
+            false,
+        ),
+        (
+            format!("FILTER({0} && {0} && {1})", nested(P), nested(Q)),
+            false,
+        ),
+        (
+            format!("FILTER(!{0} && !{0} && {1})", nested(Q), nested(P)),
+            true,
+        ),
+        (
+            format!(
+                "OPTIONAL {{ {P} ?v FILTER({0} && {0} && {1}) }} FILTER(!BOUND(?v))",
+                has(P),
+                has(Q)
+            ),
+            true,
+        ),
+        (
+            format!(
+                "BIND(({0} && {0} && {1}) AS ?v) FILTER(!?v)",
+                has(P),
+                has(Q)
+            ),
+            true,
+        ),
+        (
+            format!(
+                "{P} ?v MINUS {{ {P} ?v FILTER({0} && {0} && {1}) }}",
+                has(P),
+                has(Q)
+            ),
+            true,
+        ),
+        (
+            format!(
+                "{P} ?v LATERAL {{ {P} ?w FILTER({0} && {0} && {1}) }}",
+                has(P),
+                has(Q)
+            ),
+            false,
+        ),
+    ];
+    for (body, expected) in cases {
+        let mut execution = engine
+            .prepare_execution(
+                &format!("SELECT ?this WHERE {{ {body} }}"),
+                None,
+                &["this"],
+                &QueryOptions::EMPTY,
+            )
+            .expect("prepare");
+        let rows: Vec<usize> = (0..4)
+            .map(|subject| {
+                execution.bind(0, iri(subject)).expect("bind");
+                engine
+                    .execute(&mut execution, &*ds, &QueryOptions::EMPTY, |outcome| {
+                        let InternedOutcome::Solutions(solutions) = outcome else {
+                            panic!("expected solutions");
+                        };
+                        solutions.len()
+                    })
+                    .expect("execute")
+            })
+            .collect();
+        assert_eq!(rows, [usize::from(expected); 4], "{body}");
+    }
+}
+
 #[test]
 fn re_running_a_prepared_execution_costs_a_pinned_constant() {
     let ds = dataset(8);
