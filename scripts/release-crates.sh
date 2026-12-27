@@ -73,6 +73,7 @@ PURRDF_RELEASE_CRATES=(
   purrdf-retrieval
   purrdf-rdf
   purrdf-conformance-kit
+  purrdf-yaml
   purrdf-slice
   purrdf-shapes
   purrdf-geo

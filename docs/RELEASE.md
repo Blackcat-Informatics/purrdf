@@ -211,6 +211,7 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 - `purrdf-retrieval`
 - `purrdf-rdf`
 - `purrdf-conformance-kit`
+- `purrdf-yaml`
 - `purrdf-slice`
 - `purrdf-shapes`
 - `purrdf-geo`

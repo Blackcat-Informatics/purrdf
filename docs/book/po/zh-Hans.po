@@ -885,6 +885,7 @@ msgid "When to depend on a sub-crate instead"
 msgstr "何时应改为依赖子 crate"
 
 #: src/getting-started/rust.md:91
+#, fuzzy
 msgid ""
 "Most applications should stop at `purrdf`. The sub-crates (`purrdf-core`, "
 "`purrdf-rdf`, `purrdf-columnar`, `purrdf-sparql-algebra`, `purrdf-sparql-"
@@ -894,9 +895,9 @@ msgid ""
 "iri`, `purrdf-lex`, `purrdf-xsd`, `purrdf-events`, `purrdf-hash`, `purrdf-"
 "wasm`) exist for consumers that want exactly one engine — for example, a "
 "tool that only needs IRI parsing can depend on `purrdf-iri` alone, whose "
-"dependencies are the first-party lexical layer `purrdf-lex` and the zero-"
-"dependency `purrdf-hash`. The crate map is in the [repository README]"
-"(https://github.com/Blackcat-Informatics/purrdf#crate-map)."
+"dependencies are the first-party lexical layer `purrdf-lex` and `thin-rust-"
+"error`. The crate map is in the [repository README](https://github.com/"
+"Blackcat-Informatics/purrdf#crate-map)."
 msgstr ""
 "大多数应用只需依赖 `purrdf`。子 crate（`purrdf-core`、`purrdf-rdf`、`purrdf-"
 "columnar`、`purrdf-sparql-algebra`、`purrdf-sparql-eval`、`purrdf-sparql-"
@@ -9942,6 +9943,13 @@ msgid ""
 "presentation. Comments, quoting, anchors and original layout require the "
 "separate [exact YAML source workflow](codecs.md#exact-yaml-source-"
 "reconstruction)."
+msgstr ""
+
+#: src/concepts/jsonld.md:540
+msgid ""
+"This conversion preserves RDF semantics rather than authored YAML "
+"presentation: comments, quoting, anchors and original layout are not "
+"retained."
 msgstr ""
 
 #: src/concepts/jsonld.md:543

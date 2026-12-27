@@ -33,8 +33,8 @@ what it uses.
    (scanners, JSON, YAML, CBOR, XML, Unicode), `purrdf-iri`, `purrdf-xsd`,
    `purrdf-events`, `purrdf-cdt`, `purrdf-layout`, `purrdf-stack`, `purrdf-par`, and the native
    `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519` and `purrdf-aes` sit on it.
-2. **Formats and containers.** `purrdf-capnp` and `purrdf-gts`, plus
-   `purrdf-jsonschema` and `purrdf-glob`.
+2. **Formats and containers.** `purrdf-capnp`, `purrdf-gts` and the lossless
+   YAML source carrier `purrdf-yaml`, plus `purrdf-jsonschema` and `purrdf-glob`.
 3. **RDF core.** `purrdf-core` holds the interned dataset kernel,
    `purrdf-rdf` the codecs and adapters, `purrdf-columnar` the Parquet codec.
 4. **Query and reasoning.** The SPARQL parser, evaluator and results writers,
@@ -55,6 +55,7 @@ what it uses.
 | Compress or decompress gzip, DEFLATE or Zstandard safely | [`purrdf-deflate`](#purrdf-deflate), [`purrdf-zstd`](#purrdf-zstd) |
 | Sign and verify with Ed25519 | [`purrdf-ed25519`](#purrdf-ed25519) |
 | Encrypt and authenticate bytes with AES-256-GCM or nonce-misuse-resistant AES-256-GCM-SIV | [`purrdf-aes`](#purrdf-aes) |
+| Parse YAML, keep every byte and rebuild the file from RDF | [`purrdf-yaml`](#purrdf-yaml) |
 | Validate a JSON document against a JSON Schema | [`purrdf-jsonschema`](#purrdf-jsonschema) |
 | Match file paths against include and exclude patterns | [`purrdf-glob`](#purrdf-glob) |
 | Parse, resolve or normalize IRIs and URLs | [`purrdf-iri`](#purrdf-iri) |
@@ -393,6 +394,24 @@ retained results and SELECT cursors.
 
 **Performance page.** [OPTIMIZATIONS](../crates/gts/OPTIMIZATIONS.md)
 
+### `purrdf-yaml`
+
+**What it is.** A YAML 1.2.2 source carrier: it describes original UTF-8 YAML presentation as RDF 1.2 metadata and reconstructs it strictly.
+
+**Why use it.** It retains complex and repeated mapping keys, tags and merge candidates as presentation metadata, and keeps non-finite numeric spellings as lexical text. `cover_spans` is a complete partition of the source, so reconstruction cannot invent or lose bytes. `Bounds` gives separate phase ceilings for syntax, partition, projection and decoding, and `decode_stream` reparses and compares the whole selected metadata graph. The schema and profile are explicit, with no implicit namespace.
+
+**Its job inside PurRDF.** It is exposed as `purrdf::yaml`. `purrdf` and `purrdf-validate` depend on it; the validate crate reads YAML sources through its `yaml_source` module.
+
+**Outside PurRDF.**
+
+- Check that a YAML file round-trips byte for byte before a tool rewrites it, using `analyze`, `encode` and `decode_stream`. You supply the file and a `Profile::standard()`.
+- Reject a hostile YAML upload under explicit `Bounds` (syntax, partition, projection and decode accounts). You supply the ceilings.
+- Walk the syntax tree through the re-exported `purrdf_yaml::syntax` to build an own linter. You supply the rules.
+
+**Pairs with.** [`purrdf-validate`](#purrdf-validate) for reporting on YAML sources; [`purrdf-lex`](#purrdf-lex) for the YAML parser it owns.
+
+**Performance page.** [OPTIMIZATIONS](../crates/yaml/OPTIMIZATIONS.md)
+
 ### `purrdf-jsonschema`
 
 **What it is.** A native JSON Schema validator for drafts 2020-12, 2019-09 and 07.
@@ -596,7 +615,7 @@ retained results and SELECT cursors.
 - A data pipeline can run `validate_complete_dataset` as a quality gate on incoming records and fail the build on a violation report; you supply the data and a shapes graph.
 - A rule author can use `purrdf_shapes::srl` to parse, check, stratify and run SPARQL 1.2 RL rule sets that derive new facts from data; you supply the rules.
 - An LLM or ingestion workflow can treat extracted statements as claims and validate them against `PreparedShapes` before accepting them; you supply the shapes.
-- A Rust service can generate typed resource models from its SHACL shapes with `rust_model::compile_rust_models`: you choose the storage of each field and name, through `ModelPaths`, the crates the generated source imports its derive, model, resource and XSD items from. The generator refuses a field it cannot store faithfully at the original shape and path. Original SHACL validation stays available through `validate_resource_graph`.
+- A Rust service can generate typed resource models from its SHACL shapes with `rust_model::compile_rust_models`: you choose the storage of each field and name, through `ModelPaths`, the paths the generated source takes its derive, model, resource and XSD items from. PurRDF provides no resource module, so you supply one with `NativeTerm`, `ModelLiteral<T>`, `ResourceRef<T>`, `Fault`, `Mapping`, `Field`, `Cardinality` and `ValueKind`; the [crate README](../crates/shapes/README.md#rust-resource-models) gives their shapes. A test compiles generated source against such a module, with a trait implementation in place of the derive macro. The generator refuses a field it cannot store faithfully at the original shape and path. Original SHACL validation stays available through `validate_resource_graph`.
 
 **Pairs with.** [purrdf-shex](#purrdf-shex) is the alternative schema language; [purrdf-datalog](#purrdf-datalog) runs its rules; [purrdf-sparql-eval](#purrdf-sparql-eval) evaluates its SPARQL constraints; [purrdf-entail](#purrdf-entail) closes data before validation when you want inferred types.
 
@@ -755,7 +774,7 @@ retained results and SELECT cursors.
 
 **Why use it.** The kernel stays structured but SARIF-free; this crate maps diagnostics and SHACL results to a source-traced, byte-deterministic SARIF log through a hand-rolled model, with no heavyweight SARIF dependency. One implementation serves every host, so SHACL validation, entailment, regime materialization, rule application, and shapes linting behave the same in each. Missing `owl:imports` are refused with a typed error rather than validated without them, and a refusal never yields a partial conformance verdict. It also defines the four versioned secure profiles (hostile document ingestion, hostile query execution, offline reasoning, authenticated GTS import): finite budgets and a network policy a caller selects by identifier and version, the same on every host.
 
-**Its job inside PurRDF.** It is the host boundary exposed as `purrdf::validate`. `purrdf`, `purrdf-cli`, `purrdf-capi`, `purrdf-wasm`, the Python binding and `purrdf-sparql-conformance` depend on it. It builds on `purrdf-shapes` and `purrdf-entail`.
+**Its job inside PurRDF.** It is the host boundary exposed as `purrdf::validate`. `purrdf`, `purrdf-cli`, `purrdf-capi`, `purrdf-wasm`, the Python binding and `purrdf-sparql-conformance` depend on it. It builds on `purrdf-shapes`, `purrdf-entail` and `purrdf-yaml`.
 
 **Outside PurRDF.**
 
@@ -765,7 +784,7 @@ retained results and SELECT cursors.
 - Bound a hostile query with `SecureProfile::select("purrdf-secure-query-execution", 1)`, then `admit` and `governor_parts`. You supply any lowered budgets.
 - Build SARIF from your own findings with `SarifLog::single_run` and `to_json_pretty`. You supply the run contents.
 
-**Pairs with.** [`purrdf-shapes`](#purrdf-shapes) for the validation engine behind it; [`purrdf-entail`](#purrdf-entail) for the regimes it materializes; [`purrdf-cli`](#purrdf-cli) for the command that prints its output.
+**Pairs with.** [`purrdf-shapes`](#purrdf-shapes) for the validation engine behind it; [`purrdf-entail`](#purrdf-entail) for the regimes it materializes; [`purrdf-yaml`](#purrdf-yaml) for YAML sources; [`purrdf-cli`](#purrdf-cli) for the command that prints its output.
 
 **Performance page.** [OPTIMIZATIONS](../crates/validate/OPTIMIZATIONS.md)
 

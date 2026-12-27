@@ -185,6 +185,7 @@ Cost on each frontier:
 | `purrdf-text` | [crates/text/OPTIMIZATIONS.md](../crates/text/OPTIMIZATIONS.md) | Omit the surface index, graph-free corpus, ranking profile, ceilings, delta updates |
 | `purrdf-retrieval` | [crates/retrieval/OPTIMIZATIONS.md](../crates/retrieval/OPTIMIZATIONS.md) | Bounded request, caller-supplied `Statistics`, stage-wise stop, reusable `Plan` |
 | `purrdf-hnsw` | [crates/hnsw/OPTIMIZATIONS.md](../crates/hnsw/OPTIMIZATIONS.md) | `Reassociated` arithmetic build, batch search, admitted search, persisted images |
+| `purrdf-yaml` | [crates/yaml/OPTIMIZATIONS.md](../crates/yaml/OPTIMIZATIONS.md) | `analyze` without projecting RDF, per-phase `Bounds` |
 | `purrdf-jsonschema` | [crates/jsonschema/OPTIMIZATIONS.md](../crates/jsonschema/OPTIMIZATIONS.md) | Shared `Metaschemas`, `is_valid` verdict only, regex `MatchLimits` |
 | `purrdf-glob` | [crates/glob/OPTIMIZATIONS.md](../crates/glob/OPTIMIZATIONS.md) | Compile once with `CompiledGlob` or `CompiledGlobSet`, `max_work`, `compile_with_storage` |
 | `purrdf-validate` | [crates/validate/OPTIMIZATIONS.md](../crates/validate/OPTIMIZATIONS.md) | Pack shapes once with `pack_shapes_product`, validate edits only, `RuleLimits` |

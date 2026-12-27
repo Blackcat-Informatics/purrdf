@@ -51,6 +51,7 @@ members = [
     "crates/text",
     "crates/validate",
     "crates/wasm-link",
+    "crates/yaml",
     "crates/xsd",
     "crates/zstd",
 ]
@@ -119,6 +120,7 @@ purrdf-stack = { path = "crates/stack", version = "6.0.0" }
 purrdf-text = { path = "crates/text", version = "6.0.0" }
 purrdf-validate = { path = "crates/validate", version = "6.0.0" }
 purrdf-xsd = { path = "crates/xsd", version = "6.0.0" }
+purrdf-yaml = { path = "crates/yaml", version = "6.0.0" }
 purrdf-zstd = { path = "crates/zstd", version = "6.0.0" }
 
 # --- external crates ---

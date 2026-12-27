@@ -248,6 +248,90 @@ fn usage_errors_are_frozen_and_exit_two() {
     purrdf_testkit::assert_golden!("command_line_usage_errors.txt", &out);
 }
 
+/// The values an option accepts, read from the refusal of a value outside its set.
+fn allowed(command: &str, option: &str) -> Vec<String> {
+    let exit = ends(&[command, option, "no-such-value"]);
+    let Some((_, listed)) = exit.stderr.split_once("allowed: ") else {
+        panic!("{command} {option} lists no values: {}", exit.stderr);
+    };
+    let listed = listed.lines().next().unwrap_or_default();
+    listed.split(", ").map(str::to_owned).collect()
+}
+
+/// The conversions the command offers are a contract: a script names these formats and
+/// profiles, so a set that shrinks or grows is a change of the interface.
+#[test]
+fn the_offered_conversions_are_the_complete_set() {
+    const RDF: [&str; 9] = [
+        "turtle",
+        "trig",
+        "ntriples",
+        "nquads",
+        "rdfxml",
+        "trix",
+        "hextuples",
+        "jsonld",
+        "yamlld",
+    ];
+    const LIFT: [&str; 10] = [
+        "lpg-csv",
+        "neo4j-csv",
+        "open-cypher",
+        "graphml",
+        "csvw-exact",
+        "croissant-1.1",
+        "ro-crate-1.3",
+        "datacite-4.6",
+        "dcat-3",
+        "frictionless-data-package-1",
+    ];
+    // These profiles are written only; no lift reads them.
+    const WRITE_ONLY: [&str; 6] = [
+        "csvw-terms",
+        "okf-terms",
+        "obo-graphs",
+        "skos",
+        "dcat-rdf",
+        "void",
+    ];
+    let set = |parts: &[&[&str]]| {
+        let mut names: Vec<String> = parts.concat().into_iter().map(str::to_owned).collect();
+        names.sort_unstable();
+        names
+    };
+    let carriers = set(&[&RDF, &["pack", "gts"]]);
+    for (command, option, expected) in [
+        ("convert", "--from", carriers.clone()),
+        ("convert", "--to", carriers.clone()),
+        (
+            "query",
+            "--results-format",
+            set(&[&["json", "xml", "csv", "tsv"], &RDF]),
+        ),
+        ("validate", "--from", carriers.clone()),
+        ("validate", "--format", set(&[&RDF, &["sarif"]])),
+        ("project", "--from", carriers),
+        ("project", "--profile", set(&[&LIFT, &WRITE_ONLY])),
+        ("lift", "--profile", set(&[&LIFT])),
+        ("lift", "--to", set(&[&RDF])),
+    ] {
+        let mut offered = allowed(command, option);
+        offered.sort_unstable();
+        assert_eq!(offered, expected, "{command} {option}");
+    }
+    let yaml_source: Vec<Vec<String>> = command_paths()
+        .into_iter()
+        .filter(|path| path.len() == 2 && path[0] == "yaml-source")
+        .collect();
+    assert_eq!(
+        yaml_source,
+        [
+            ["yaml-source", "export"].map(str::to_owned),
+            ["yaml-source", "reconstruct"].map(str::to_owned),
+        ]
+    );
+}
+
 /// One refusal and the neighbouring valid input that must still be accepted.
 struct Pair {
     refusal: &'static str,

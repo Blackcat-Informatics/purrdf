@@ -76,6 +76,10 @@ const CASES: &[(&str, &[&str])] = &[
         &["document operation exports preserve byte transport and native error ownership"],
     ),
     (
+        "yaml-source.test.mjs",
+        &["YAML source pair preserves owned bytes and rejects before bridge copy"],
+    ),
+    (
         "jsonld-configured.test.mjs",
         &[
             "configured YAML input crosses wasm-bindgen with native error records",

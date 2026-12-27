@@ -113,6 +113,7 @@ SPDX-License-Identifier: CC-BY-4.0
   - [purrdf-validate](guides/crates/validate.md)
   - [wasm-link](guides/crates/wasm-link.md)
   - [purrdf-xsd](guides/crates/xsd.md)
+  - [purrdf-yaml](guides/crates/yaml.md)
   - [purrdf-zstd](guides/crates/zstd.md)
   - [purrdf-python](guides/bindings/python.md)
   - [purrdf-rdflib](guides/bindings/python-rdflib-shadow.md)

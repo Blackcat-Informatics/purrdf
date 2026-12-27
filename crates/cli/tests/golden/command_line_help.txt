@@ -12,6 +12,7 @@ Commands:
   document-compact      Compact JSON-LD/YAML-LD document structure under an explicit output context
   document-flatten      Flatten JSON-LD/YAML-LD, optionally compacting under an output context
   document-frame        Frame original source and frame documents without constructing an RDF dataset
+  yaml-source           Export and reconstruct exact YAML presentation through RDF metadata
   word-id               Convert complete checked BLAKE3 word identities with explicit formats
   fingerprint           Present a full BLAKE3 identity with native emoji, spoken labels and randomart
   shape                 Print aggregate figures of an RDF dataset as one JSON document
@@ -82,6 +83,7 @@ Commands:
   document-compact      Compact JSON-LD/YAML-LD document structure under an explicit output context
   document-flatten      Flatten JSON-LD/YAML-LD, optionally compacting under an output context
   document-frame        Frame original source and frame documents without constructing an RDF dataset
+  yaml-source           Export and reconstruct exact YAML presentation through RDF metadata
   word-id               Convert complete checked BLAKE3 word identities with explicit formats
   fingerprint           Present a full BLAKE3 identity with native emoji, spoken labels and randomart
   shape                 Print aggregate figures of an RDF dataset as one JSON document
@@ -612,6 +614,88 @@ Arguments:
 Options:
       --request <REQUEST>
           Closed version-one request JSON path, or - for standard input
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Show this help text
+  -V, --version
+          Print the program version
+--- stderr
+
+argv: yaml-source -h
+status: 0
+--- stdout
+Export and reconstruct exact YAML presentation through RDF metadata
+
+Usage: purrdf yaml-source [OPTIONS] <COMMAND>
+
+Commands:
+  export       Export exact YAML presentation as lossless N-Quads metadata
+  reconstruct  Reconstruct exact YAML bytes after native cover and reprojection checks
+  help         Show help for this command or a named subcommand
+
+Options:
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Show this help text
+  -V, --version
+          Print the program version
+--- stderr
+
+argv: yaml-source --help
+status: 0
+--- stdout
+Export and reconstruct exact YAML presentation through RDF metadata
+
+Usage: purrdf yaml-source [OPTIONS] <COMMAND>
+
+Commands:
+  export       Export exact YAML presentation as lossless N-Quads metadata
+  reconstruct  Reconstruct exact YAML bytes after native cover and reprojection checks
+  help         Show help for this command or a named subcommand
+
+Options:
       --canonical-search <CANONICAL_SEARCH>
           Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
       --canonicalization-receipts <DEST>
@@ -4722,6 +4806,190 @@ Options:
           Print the program version
 --- stderr
 
+argv: yaml-source export -h
+status: 0
+--- stdout
+Export exact YAML presentation as lossless N-Quads metadata
+
+Usage: purrdf yaml-source export [OPTIONS] --source-iri <SOURCE_IRI> --profile <PROFILE> <INPUT> <OUTPUT>
+
+Arguments:
+  <INPUT>   
+  <OUTPUT>  
+
+Options:
+      --source-iri <SOURCE_IRI>
+          
+      --profile <PROFILE>
+          
+      --root-output <ROOT_OUTPUT>
+          Write the computed root IRI and newline to a distinct named file
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Show this help text
+  -V, --version
+          Print the program version
+--- stderr
+
+argv: yaml-source export --help
+status: 0
+--- stdout
+Export exact YAML presentation as lossless N-Quads metadata
+
+Usage: purrdf yaml-source export [OPTIONS] --source-iri <SOURCE_IRI> --profile <PROFILE> <INPUT> <OUTPUT>
+
+Arguments:
+  <INPUT>   
+  <OUTPUT>  
+
+Options:
+      --source-iri <SOURCE_IRI>
+          
+      --profile <PROFILE>
+          
+      --root-output <ROOT_OUTPUT>
+          Write the computed root IRI and newline to a distinct named file
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Show this help text
+  -V, --version
+          Print the program version
+--- stderr
+
+argv: yaml-source reconstruct -h
+status: 0
+--- stdout
+Reconstruct exact YAML bytes after native cover and reprojection checks
+
+Usage: purrdf yaml-source reconstruct [OPTIONS] --root <ROOT> --profile <PROFILE> <INPUT> <OUTPUT>
+
+Arguments:
+  <INPUT>   
+  <OUTPUT>  
+
+Options:
+      --root <ROOT>
+          
+      --profile <PROFILE>
+          
+      --max-rdf-bytes <MAX_RDF_BYTES>
+          Raw RDF acquisition limit only; excludes parser/native decode storage [used when not given: 67108864]
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Show this help text
+  -V, --version
+          Print the program version
+--- stderr
+
+argv: yaml-source reconstruct --help
+status: 0
+--- stdout
+Reconstruct exact YAML bytes after native cover and reprojection checks
+
+Usage: purrdf yaml-source reconstruct [OPTIONS] --root <ROOT> --profile <PROFILE> <INPUT> <OUTPUT>
+
+Arguments:
+  <INPUT>   
+  <OUTPUT>  
+
+Options:
+      --root <ROOT>
+          
+      --profile <PROFILE>
+          
+      --max-rdf-bytes <MAX_RDF_BYTES>
+          Raw RDF acquisition limit only; excludes parser/native decode storage [used when not given: 67108864]
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Each override selects bounded reading. Repeat for multiple resources. Both generations accept `encoded-input-bytes`, `items` and `total-decoded-bytes`. Authenticated generation 2 reads also accept `rows`. Both `serve` and `snapshot-query` accept `work`. `snapshot-query` also accepts `rows`, `encoded-frame-bytes`, `decoded-frame-bytes` and `metadata-entries`. Generation 1 accepts all of these resources plus `decoded-blob-bytes`, `terms` and `diagnostics`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Show this help text
+  -V, --version
+          Print the program version
+--- stderr
+
 argv: word-id plan -h
 status: 0
 --- stdout
@@ -6265,6 +6533,7 @@ Commands:
   document-compact      Compact JSON-LD/YAML-LD document structure under an explicit output context
   document-flatten      Flatten JSON-LD/YAML-LD, optionally compacting under an output context
   document-frame        Frame original source and frame documents without constructing an RDF dataset
+  yaml-source           Export and reconstruct exact YAML presentation through RDF metadata
   word-id               Convert complete checked BLAKE3 word identities with explicit formats
   fingerprint           Present a full BLAKE3 identity with native emoji, spoken labels and randomart
   shape                 Print aggregate figures of an RDF dataset as one JSON document

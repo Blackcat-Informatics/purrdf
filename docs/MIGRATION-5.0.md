@@ -9,8 +9,8 @@ with blank nodes, with reifiers or annotations, or with a declared empty graph
 is replaced. Upgrade the PurRDF crates together, and read the sections on stored
 digests before opening a 4.x artifact.
 
-The typed model, its derive and the typed resources are not part of PurRDF;
-[The typed model](#the-typed-model) names where they live.
+To adopt typed configuration and other model mappings in PurRDF 5.2, see
+[Adopting the model derive](#adopting-the-model-derive).
 
 ## At a glance
 
@@ -64,43 +64,85 @@ The typed model, its derive and the typed resources are not part of PurRDF;
   `EvalError::Remote` and `EvalError::ServiceUnconfigured` carry the endpoint and
   a typed `RemoteError` (see "Public types that changed shape").
 
-## The typed model
+## Adopting the model derive
 
-The typed model, its derive, the typed resources and the document crates are
-not part of PurRDF. PurRDF keeps no copy, shim or re-export of them.
+On an application type with handwritten `Encode`, `Decode` and `Describe`
+implementations, replace those implementations with `#[derive(Model)]` when
+the generated model matches your contract. Keep the existing codec selection
+and calls to `encode` and `decode`. Use the runtime's `with` attribute for a
+field that needs custom conversion. Keep a handwritten `Encode`, `Decode`
+and `Describe` implementation on a type whose mapping needs application logic
+that the derive cannot express.
 
-| Part | Home |
-|---|---|
-| `purrdf-model`, `purrdf::model::Model` | `isotrip-value` (`isotrip_value`) |
-| `purrdf-model-derive`, `#[derive(Model)]` | `isotrip-derive` |
-| `purrdf_rdf::resource`, `purrdf::resource` | `isotrip_rdf::resource` |
-| `purrdf-json`, `purrdf-toml`, `purrdf-yaml`, `purrdf-org`, `purrdf-markdown`, `purrdf-mime` | `isotrip-json`, `isotrip-toml`, `isotrip-yaml`, `isotrip-org`, `isotrip-markdown`, `isotrip-mime` |
-| `purrdf_model::json_record!` and `purrdf_model::json` record helpers | `purrdf_lex::json_record!`, `purrdf_lex::json::record` |
-| `purrdf_model::layout` | `purrdf_layout`, `purrdf::layout` |
+- With a direct dependency on `purrdf-model`, import `purrdf_model::Model`.
+  For a renamed dependency, set `#[model(crate = ::your_runtime)]` to its
+  import path.
+- With only `purrdf` as a direct dependency, import `purrdf::model::Model`
+  and set `#[model(crate = ::purrdf::model)]`. The generated implementations
+  use the types and traits at that runtime path.
 
-The isotrip crates are at version 0.1.0.
+For a named record field, `rename = "host"` sets the canonical member name
+used on writes. Pair it with `alias = "server"` to keep reading the old
+spelling. A record that supplies both spellings supplies the same field twice
+and is refused. A consumer that requires the old output name still needs an
+explicit migration. `default` uses the field type's `Default`, and
+`default = path` calls a zero-argument function when the field is absent. A
+present `null` or invalid value goes through normal decoding. For positional
+fields the derive supplies defaults only for omitted trailing members.
 
-### SHACL over resource graphs
+Compare existing accepted inputs and emitted bytes for each codec before
+switching a persisted or exchanged model. Include cases for old spellings,
+omitted fields and the forms that must still be refused. The runnable wire
+configuration example reads the old `server` spelling, supplies a default
+port and checks the new JSON bytes and CBOR round trip. Run it with
+`cargo run -p purrdf-model --example wire_config`. The independent codec
+example exercises handwritten and derived mappings through the same codec.
+[Wire configuration](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/model/examples/wire_config.rs) ·
+[Independent codec](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/model/examples/independent_codec.rs) ·
+[Supported declarations and attributes](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/model/README.md#derive-a-model)
 
-`purrdf_shapes::rust_model::validate_resource_graph` validates one explicitly
-selected graph of a shared dataset with a `PreparedShapes` reference and
-returns its report or a `RustModelError`. Reuse the same preparation across
-resource graphs.
+### Streaming and structured refusals
 
-The shapes product functions of `purrdf_validate`, such as
-`validate_with_shapes_product`, refuse with `ShapesProductRefusal`. Match
-`ShapesProductRefusal::Request` to receive a shared `CompleteValidationError`
-for a refused validation request, and keep admission refusals separate from
-request failures.
+For a line or length framed transport, give the model reader a payload
+limit per record. Finish with the borrowed value before requesting another
+frame. Stage a frame once and resume `drain_async` after cancellation.
+The [streaming example](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/model/README.md#stream-independent-documents)
+shows the corresponding synchronous loop.
 
-`purrdf_shapes::rust_model::compile_rust_models` emits Rust source for the
-typed model. It names the crates of the derive macro, the typed model, the
-resource mapping and the XSD types through `ModelPaths`, which has no default.
+Inspect a model failure through `StructuredError` to retain the field path,
+numeric operands and native causes. Match `ShapesProductRefusal::Request`
+to receive a shared `CompleteValidationError` for a refused validation
+request. Keep admission refusals separate from request failures.
+Projection JSON decoding retains the constructor error and the field pointer.
+
+### Named resources and source edits
+
+To use the same named record in documents and RDF, add
+`#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]`.
+Supply the predicate mapping and graph explicitly. Pass a shared dataset
+and a `PreparedShapes` reference to `validate_resource_graph`. Reuse
+the same preparation across resource graphs. Select `ModelLiteral<T>`
+for canonical scalar values and `NativeTerm` for lexical identity. Use
+`ResourceRef<T>` for a link to a separately stored resource.
+The [SHACL example](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/docs/examples/shacl-rust-model/README.md) shows how to
+read and edit a shared reference in a named graph.
 
 For SHACL blank nodes, pass raw labels through
 `scope.qualify_label(label)` when constructing a `Term::BlankNode`.
 Lookup treats an encoded scope as part of the identity. This also
 protects a raw label that happens to resemble a scope envelope.
+
+Use `Bytes` when the representation requires a binary scalar. A
+`Vec<u8>` remains a sequence of integers. For JSON, TOML or YAML with
+significant source formatting, parse a document and call
+`document.edit::<Config>(&profile, &changes)` with paths into the original
+source. The [source editing cases](https://github.com/Blackcat-Informatics/purrdf/blob/fddc38f678c0b5da682d93d4200b608b4b33ece2/crates/purrdf/tests/model_source_edits.rs)
+show field insertion at the root and below it, array member replacement and located conflicts.
+
+PurRDF 6.0 removes the typed edit `purrdf_yaml::Document::edit` and keeps the
+YAML source conversion. `isotrip_yaml::Document::edit` is the home of the edit
+once code that uses PurRDF 6 can depend on that crate.
+PurRDF's YAML source conversion will be backed by isotrip from the release that follows the kernel's.
 
 ## The canonical line sequence
 

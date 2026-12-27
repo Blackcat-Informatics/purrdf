@@ -138,8 +138,10 @@ mod word_id;
 
 #[cfg(test)]
 mod round_trip;
+mod yaml_source;
 pub use source::RawReadError;
 pub use word_id::Failure as WordIdFailure;
+pub use yaml_source::Failure as YamlSourceFailure;
 
 // The one derivation of a filesystem input's RFC-8089 `file://` retrieval IRI, re-exported
 // so the integration tests assert against the pipeline's own function instead of keeping a
@@ -618,6 +620,15 @@ fn dispatch_with_request(
                 output,
                 canonical,
             )
+        }
+        Command::YamlSource { command } => {
+            cli::refuse_document_flags(
+                &ledger_target,
+                jsonld_options.as_ref(),
+                "yaml-source accepts no loss ledger",
+                "yaml-source accepts no JSON-LD options",
+            )?;
+            command.run(canonical)
         }
         Command::WordId { command } => {
             cli::refuse_document_flags(

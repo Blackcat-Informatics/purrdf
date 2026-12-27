@@ -90,6 +90,9 @@ cover what the build does for a caller and how a caller shapes use of it.
   needed.
 - Use `maxAnswers`, `maxIntermediateCells` and `maxScratchBytes` to cap a query's
   answer sequence, largest intermediate bag and scratch arena.
+- `yamlSourceExport` copies the source bytes into the bridge and checks the selected
+  source-byte ceiling before copying; bridge copies, host buffers and dataset
+  snapshots are separate and are not bounded by one combined ceiling.
 - The engine is in-memory only; there is no persistent store on this target.
 
 ## Trade-offs

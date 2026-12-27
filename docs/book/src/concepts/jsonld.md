@@ -537,8 +537,9 @@ mode, context, base and options, the output is deterministic. The optional
 `yaml_schema_url` selects the YAML language-server header, independently of RDF
 meaning.
 
-This conversion preserves RDF semantics rather than authored YAML presentation:
-comments, quoting, anchors and original layout are not retained.
+This conversion preserves RDF semantics rather than authored YAML presentation.
+Comments, quoting, anchors and original layout require the separate
+[exact YAML source workflow](codecs.md#exact-yaml-source-reconstruction).
 
 ## RDF 1.2 carrier additions
 

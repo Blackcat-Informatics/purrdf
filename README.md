@@ -223,6 +223,13 @@ vector producer registrations.
 
 ## Documents, carriers and storage
 
+**A YAML document can be a graph of itself.**
+[`purrdf-yaml`](./crates/yaml/) covers original YAML presentation, including
+ordered occurrences, tags and aliases in its acyclic source profile. It requires
+an explicit profile, binds identity to the profile's law and the source bytes, and
+reconstructs the source byte for byte. This source carrier is separate from
+YAML-LD semantic processing.
+
 [`purrdf-glob`](./crates/glob/) compiles Unicode patterns over explicit
 literal or IRI lexical surfaces with deterministic work refusal.
 
@@ -573,6 +580,7 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-hash`](./crates/hash/) | Hashes and shared identity kernels. |
 | [`purrdf-deflate`](./crates/deflate/) | Native deterministic DEFLATE/gzip. |
 | [`purrdf-zstd`](./crates/zstd/) | Native Zstandard frames and deterministic FastCOVER dictionary training. |
+| [`purrdf-yaml`](./crates/yaml/) | Lossless YAML document model and RDF cover. |
 | [`purrdf-ed25519`](./crates/ed25519/) | Ed25519 signing and strict verification. |
 | [`purrdf-aes`](./crates/aes/) | AES-256-GCM and AES-256-GCM-SIV authenticated encryption. |
 | [`purrdf-stack`](./crates/stack/) | Native/WASM stack admission. |

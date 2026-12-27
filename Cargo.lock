@@ -127,6 +127,7 @@ dependencies = [
  "purrdf-text",
  "purrdf-validate",
  "purrdf-xsd",
+ "purrdf-yaml",
  "thin-rust-alloc-probe",
  "thin-rust-error",
 ]
@@ -783,6 +784,7 @@ dependencies = [
  "purrdf-stack",
  "purrdf-testkit",
  "purrdf-xsd",
+ "purrdf-yaml",
  "thin-rust-alloc-probe",
  "thin-rust-error",
 ]
@@ -816,6 +818,18 @@ dependencies = [
  "purrdf-lex",
  "purrdf-testkit",
  "thin-rust-alloc-probe",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "purrdf-yaml"
+version = "6.0.0"
+dependencies = [
+ "purrdf-core",
+ "purrdf-hash",
+ "purrdf-lex",
+ "purrdf-rdf",
+ "purrdf-testkit",
  "thin-rust-error",
 ]
 

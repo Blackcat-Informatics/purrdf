@@ -31,12 +31,11 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 - Breaking: the document crates leave PurRDF for isotrip, each with its
   umbrella module. `purrdf-json` and `purrdf::json` move to `isotrip-json`,
-  `purrdf-toml` and `purrdf::toml` to `isotrip-toml`, `purrdf-yaml` and
-  `purrdf::yaml` to `isotrip-yaml`, `purrdf-org` and `purrdf::org` to
-  `isotrip-org`, `purrdf-markdown` and `purrdf::markdown` to
+  `purrdf-toml` and `purrdf::toml` to `isotrip-toml`, `purrdf-org` and
+  `purrdf::org` to `isotrip-org`, `purrdf-markdown` and `purrdf::markdown` to
   `isotrip-markdown`, and `purrdf-mime` and `purrdf::mime` to `isotrip-mime`.
   Each isotrip crate is at version 0.1.0. PurRDF keeps no shim, re-export or
-  copy and does not depend on isotrip.
+  copy of them.
 - Breaking: the typed model leaves PurRDF. `purrdf-model` and the typed-model
   items of `purrdf::model` move to `isotrip-value` (`isotrip_value`), and
   `purrdf-model-derive` with `#[derive(Model)]` moves to `isotrip-derive`. The
@@ -50,17 +49,14 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `purrdf_model::layout` is `purrdf_layout`, and `purrdf::model::layout` is
   `purrdf::layout`.
 - Breaking: the typed resources `purrdf_rdf::resource` and `purrdf::resource`
-  move to `isotrip_rdf::resource`, and
-  `purrdf_shapes::rust_model::emit_resource_shapes` with
-  `ResourceShapeBinding` leaves with them.
-- Breaking: YAML source export and reconstruction move to `isotrip-yaml`. This
-  removes `purrdf_validate::yaml_source`, the `purrdf yaml-source` command, the
-  Python `yaml_source_export`, `yaml_source_reconstruct` and `YamlSourceExport`
-  class, the JavaScript `yamlSourceExport`, `yamlSourceReconstruct`,
-  `YamlSourceExport` class and `YamlSourceFailure` interface, and the C
-  `purrdf_yaml_source_export` and `purrdf_yaml_source_reconstruct`. The C ABI
-  moves to 0.25.0. The JavaScript `YamlSourceCause` class stays: it is the
-  native cause of the JSON-LD and YAML-LD document operations.
+  are removed, and so are
+  `purrdf_shapes::rust_model::emit_resource_shapes` and
+  `ResourceShapeBinding`. No published crate replaces them.
+- Breaking: `purrdf_yaml::Document::edit` is removed, because it edits through
+  the typed model. `isotrip_yaml::Document::edit` is its home once code that
+  uses PurRDF 6 can depend on that crate. The YAML source conversion stays with
+  its command, its Python, JavaScript and C functions and the C ABI 0.24.0.
+  PurRDF's YAML source conversion will be backed by isotrip from the release that follows the kernel's.
 - Breaking: the `purrdf-conformance-kit` records `inventory::{Input,
   ServiceInput, ExpectedSpec, Suite}`, `outcome::{Observation, Record}` and
   `reviews::{Artifact, Case, Index}` no longer derive the typed model's
@@ -105,7 +101,8 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 - Breaking: `purrdf_shapes::rust_model::compile_rust_models` takes the crate
   paths of the generated source's derive macro, typed model, resource mapping
   and XSD types in `ModelPaths`, with no default; an empty or malformed path is
-  refused as `RustModelError::Binding`.
+  refused as `RustModelError::Binding`. PurRDF provides no resource module, so
+  the caller supplies one.
 - Breaking: `purrdf_lex::json_record!` decodes every record through the
   declared-order index, and its field names are constant expressions. An
   unsigned field reads the JSON number `-0` as zero.

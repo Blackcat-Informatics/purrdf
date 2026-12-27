@@ -39,9 +39,13 @@ Project commitments:
   the function, such as SHACL and ShEx validation or RDF and RDFS entailment.
   General-purpose parts get no entry: digests and ciphers, the argument
   parser, the allocation probe, error inspection, the typed model, the
-  document crates and Datalog. An entry sits in a crate above the crates the
-  other project builds on and is published after that project, so no
-  dependency cycle forms.
+  document crates for JSON, TOML, Org, Markdown and MIME, and Datalog. An
+  entry sits in a crate above the crates the other project builds on and is
+  published after that project, so no dependency cycle forms.
+* **Conversions are part of the RDF 1.2 base.** A caller of the RDF 1.2
+  functions can expect the conversion functions to be available from the same
+  base. The YAML source conversion is one of them: it stays in PurRDF with
+  every surface it has, whichever crate backs it.
 * **Low optionality, hard failures.** The build has no optional components,
   conditional imports or optional packages, and nothing swallows an error. Fail
   early with an actionable message. This is a rule about the build and its
@@ -210,7 +214,7 @@ holds the detail):
 | `purrdf-slice` | Slice catalog, artifacts, ownership analysis |
 | `purrdf-geo`, `purrdf-geo-kernel` | Geographic functions over an exact geometry and geodesy kernel |
 | `purrdf-text`, `purrdf-retrieval` | Full-text search with exact BM25; ranked retrieval plans and fusion |
-| `purrdf-jsonschema`, `purrdf-glob` | JSON Schema validation; glob patterns |
+| `purrdf-yaml`, `purrdf-jsonschema`, `purrdf-glob` | Lossless YAML documents and source conversion; JSON Schema validation; glob patterns |
 | `purrdf-layout` | Fixed-width state layouts: declarations, compiled images and their schema and physical identities |
 | `purrdf-validate` | The string boundary every language binding and host routes through |
 | `purrdf-hash` | The root of the crate graph: digests, the fixed-key table hasher, shared small kernels |

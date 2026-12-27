@@ -3,12 +3,12 @@
 
 //! Rust resource models from SHACL.
 //!
-//! Three contracts are held here. The emitted Rust source is byte-stable and
+//! Four contracts are held here. The emitted Rust source is byte-stable and
 //! independent of the order of the caller's decisions. It names only the crate
-//! paths the caller supplies. Every refusal of the generator fails on the
-//! invalid input and succeeds on its nearest valid neighbour. Refusals are
-//! identified through the structured error inspection, never through rendered
-//! text.
+//! paths the caller supplies. It compiles against a resource module the caller
+//! writes. Every refusal of the generator fails on the invalid input and
+//! succeeds on its nearest valid neighbour. Refusals are identified through the
+//! structured error inspection, never through rendered text.
 
 use purrdf_core::RdfDatasetBuilder;
 use purrdf_shapes::engine::parse_shapes;
@@ -475,4 +475,294 @@ fn generated_source_is_stable_and_order_independent() {
     });
     assert_eq!(sources[0], sources[1], "decision order changed the source");
     purrdf_testkit::assert_golden!("rust_model_resources.golden.txt", &sources[0]);
+}
+
+// ---------------------------------------------------------------------------
+// Generated source compiled against a caller's own module
+// ---------------------------------------------------------------------------
+
+/// A complete resource module of the caller, with every item the generated
+/// source names and nothing else from the generator's side.
+#[expect(
+    unreachable_pub,
+    reason = "written as the public module a caller would supply"
+)]
+mod supplied {
+    /// Stands at the derive position; see [`generated_models`].
+    pub trait Model {
+        /// The field names in declaration order.
+        const NAMES: &'static [&'static str];
+    }
+
+    /// The model module's binary scalar.
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Bytes(pub Vec<u8>);
+
+    pub mod resource {
+        use purrdf_xsd::XsdDatatype;
+        use std::marker::PhantomData;
+
+        /// Any RDF term, kept in this module's own spelling.
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct NativeTerm(pub String);
+
+        /// A literal read into `T`.
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct ModelLiteral<T>(pub T);
+
+        /// A link to a separately stored `T`.
+        #[derive(Debug, PartialEq, Eq)]
+        pub struct ResourceRef<T> {
+            pub iri: String,
+            pub class: PhantomData<T>,
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Cardinality {
+            Scalar,
+            Optional,
+            Set,
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ValueKind<'a> {
+            Native,
+            Literal {
+                datatype: XsdDatatype,
+                rust: &'static str,
+            },
+            Reference {
+                class: &'a str,
+            },
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Field<'a> {
+            pub name: &'a str,
+            pub predicate: &'a str,
+            pub cardinality: Cardinality,
+            pub value: ValueKind<'a>,
+        }
+
+        /// The Rust types this module stores a literal in.
+        pub trait Scalar {
+            const RUST: &'static str;
+        }
+
+        macro_rules! scalars {
+            ($($ty:ty),+) => {$(
+                impl Scalar for $ty {
+                    const RUST: &'static str = stringify!($ty);
+                }
+            )+};
+        }
+        scalars!(String, bool, i128, u128, f32, f64);
+        impl Scalar for super::Bytes {
+            const RUST: &'static str = "Bytes";
+        }
+
+        impl<'a> Field<'a> {
+            pub const fn literal<T: Scalar>(
+                name: &'a str,
+                predicate: &'a str,
+                cardinality: Cardinality,
+                datatype: XsdDatatype,
+            ) -> Self {
+                Self {
+                    name,
+                    predicate,
+                    cardinality,
+                    value: ValueKind::Literal {
+                        datatype,
+                        rust: T::RUST,
+                    },
+                }
+            }
+        }
+
+        #[derive(Debug)]
+        pub struct Mapping<'a> {
+            pub class: &'a str,
+            pub fields: &'a [Field<'a>],
+        }
+
+        #[derive(Debug)]
+        pub struct Fault;
+
+        impl<'a> Mapping<'a> {
+            pub fn new(class: &'a str, fields: &'a [Field<'a>]) -> Result<Self, Fault> {
+                if class.is_empty() {
+                    return Err(Fault);
+                }
+                Ok(Self { class, fields })
+            }
+        }
+    }
+}
+
+/// The paths of the module above.
+const SUPPLIED: ModelPaths<'static> = ModelPaths {
+    derive: "crate::supplied::Model",
+    model: "crate::supplied",
+    resource: "crate::supplied::resource",
+    xsd: "::purrdf_xsd",
+};
+
+/// Declare the generated items, with a trait implementation in place of the
+/// derive. Only a procedural macro crate can define a derive and its `model`
+/// attribute, and a test target cannot be one. Every other token of the
+/// generated source reaches the compiler unchanged.
+macro_rules! generated_models {
+    ($(
+        #[doc = $class_doc:literal]
+        #[derive($derive:path)]
+        #[model(crate = $model:path, resource = $resource:path)]
+        pub struct $name:ident {
+            $(#[doc = $field_doc:literal] pub $field:ident: $ty:ty,)*
+        }
+        impl $target:ident { $($body:tt)* }
+    )*) => {$(
+        #[doc = $class_doc]
+        #[derive(Debug)]
+        pub struct $name {
+            $(#[doc = $field_doc] pub $field: $ty,)*
+        }
+        impl $derive for $name {
+            const NAMES: &'static [&'static str] = &[$(stringify!($field)),*];
+        }
+        impl $target { $($body)* }
+    )*};
+}
+
+#[expect(
+    unreachable_pub,
+    clippy::struct_field_names,
+    reason = "the generator writes public items and names every field `field_*`"
+)]
+mod generated {
+    include!("golden/rust_model_supplied.golden.txt");
+}
+
+/// Shapes that use every representation and every cardinality.
+const EVERY_FORM: &str = "ex:BookShape a sh:NodeShape ; sh:targetClass ex:Book ; sh:property\n\
+        [ sh:path ex:author ; sh:class ex:Person ; sh:minCount 1 ; sh:maxCount 1 ],\n\
+        [ sh:path ex:editor ; sh:class ex:Person ],\n\
+        [ sh:path ex:binary ; sh:datatype xsd:hexBinary ; sh:maxCount 1 ],\n\
+        [ sh:path ex:digest ; sh:datatype xsd:base64Binary ; sh:minCount 1 ; sh:maxCount 1 ],\n\
+        [ sh:path ex:flag ; sh:datatype xsd:boolean ; sh:maxCount 1 ],\n\
+        [ sh:path ex:limit ; sh:datatype xsd:nonNegativeInteger ; sh:maxCount 1 ],\n\
+        [ sh:path ex:note ],\n\
+        [ sh:path ex:rank ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 ],\n\
+        [ sh:path ex:ratio ; sh:datatype xsd:float ; sh:maxCount 1 ],\n\
+        [ sh:path ex:title ; sh:datatype xsd:string ],\n\
+        [ sh:path ex:weight ; sh:datatype xsd:double ; sh:maxCount 1 ] .\n\
+    ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person .\n";
+
+/// The caller supplies the resource module: generated source that uses every
+/// representation and cardinality compiles against a module written here, and
+/// each generated mapping reaches that module's own constructor.
+#[test]
+fn generated_source_compiles_against_a_module_the_caller_supplies() {
+    use supplied::Model;
+    use supplied::resource::{Cardinality, ModelLiteral, NativeTerm, ResourceRef, ValueKind};
+
+    let choices = [
+        choose(AUTHOR, Representation::Reference),
+        choose("https://example.org/editor", Representation::Reference),
+        choose("https://example.org/binary", Representation::Binary),
+        choose("https://example.org/digest", Representation::Binary),
+        choose("https://example.org/flag", Representation::Boolean),
+        choose(LIMIT, Representation::UnsignedInteger),
+        choose(RANK, Representation::SignedInteger),
+        choose("https://example.org/ratio", Representation::Float),
+        choose("https://example.org/title", Representation::Text),
+        choose("https://example.org/weight", Representation::Double),
+    ];
+    // The file compiled above is exactly what the generator writes today.
+    compile_with(EVERY_FORM, &choices, &SUPPLIED, |result| {
+        let source = result.expect("the shapes compile");
+        purrdf_testkit::assert_golden!(
+            "rust_model_supplied.golden.txt",
+            &format!("generated_models! {{\n{source}}}\n")
+        );
+    });
+
+    let generated::ModelBook {
+        field_author,
+        field_binary,
+        field_digest,
+        field_editor,
+        field_flag,
+        field_limit,
+        field_note,
+        field_rank,
+        field_ratio,
+        field_title,
+        field_weight,
+    } = generated::ModelBook {
+        field_author: ResourceRef {
+            iri: "https://example.org/ada".to_owned(),
+            class: std::marker::PhantomData::<generated::ModelPerson>,
+        },
+        field_binary: Some(ModelLiteral(supplied::Bytes(vec![0, 255]))),
+        field_digest: ModelLiteral(supplied::Bytes(vec![7])),
+        field_editor: Vec::new(),
+        field_flag: Some(ModelLiteral(true)),
+        field_limit: Some(ModelLiteral(u128::MAX)),
+        field_note: vec![NativeTerm("_:0".to_owned())],
+        field_rank: ModelLiteral(i128::MIN),
+        field_ratio: Some(ModelLiteral(0.5_f32)),
+        field_title: vec![ModelLiteral("Notes".to_owned())],
+        field_weight: Some(ModelLiteral(0.5_f64)),
+    };
+    assert_eq!(field_author.iri, "https://example.org/ada");
+    assert_eq!(field_author.class, std::marker::PhantomData);
+    assert_eq!(
+        field_binary,
+        Some(ModelLiteral(supplied::Bytes(vec![0, 255])))
+    );
+    assert_eq!(field_digest, ModelLiteral(supplied::Bytes(vec![7])));
+    assert!(field_editor.is_empty());
+    assert_eq!(field_flag, Some(ModelLiteral(true)));
+    assert_eq!(field_limit, Some(ModelLiteral(u128::MAX)));
+    assert_eq!(field_note, [NativeTerm("_:0".to_owned())]);
+    assert_eq!(field_rank, ModelLiteral(i128::MIN));
+    assert_eq!(field_ratio, Some(ModelLiteral(0.5_f32)));
+    assert_eq!(field_title, [ModelLiteral("Notes".to_owned())]);
+    assert_eq!(field_weight, Some(ModelLiteral(0.5_f64)));
+
+    let mapping = generated::ModelBook::mapping().expect("the module accepts the mapping");
+    assert_eq!(mapping.class, BOOK);
+    let names: Vec<&str> = mapping.fields.iter().map(|field| field.name).collect();
+    assert_eq!(names, generated::ModelBook::NAMES);
+    let seen: Vec<_> = mapping
+        .fields
+        .iter()
+        .map(|field| {
+            let kind = match field.value {
+                ValueKind::Native => "native",
+                ValueKind::Literal { rust, .. } => rust,
+                ValueKind::Reference { class } => class,
+            };
+            (field.predicate, field.cardinality, kind)
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (AUTHOR, Cardinality::Scalar, PERSON),
+            ("https://example.org/binary", Cardinality::Optional, "Bytes"),
+            ("https://example.org/digest", Cardinality::Scalar, "Bytes"),
+            ("https://example.org/editor", Cardinality::Set, PERSON),
+            ("https://example.org/flag", Cardinality::Optional, "bool"),
+            (LIMIT, Cardinality::Optional, "u128"),
+            ("https://example.org/note", Cardinality::Set, "native"),
+            (RANK, Cardinality::Scalar, "i128"),
+            ("https://example.org/ratio", Cardinality::Optional, "f32"),
+            ("https://example.org/title", Cardinality::Set, "String"),
+            ("https://example.org/weight", Cardinality::Optional, "f64"),
+        ]
+    );
+    let person = generated::ModelPerson::mapping().expect("the module accepts the mapping");
+    assert_eq!((person.class, person.fields.len()), (PERSON, 0));
 }

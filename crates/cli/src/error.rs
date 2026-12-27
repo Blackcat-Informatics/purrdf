@@ -168,6 +168,8 @@ pub enum CliError {
     },
     /// A native allocation refusal while measuring aggregate shape figures.
     ShapeStorage(std::collections::TryReserveError),
+    /// Original source-carrier boundary, acquisition or RDF refusal.
+    YamlSource(Box<crate::YamlSourceFailure>),
     /// Original RDF parse or serialization diagnostic and native cause.
     Diagnostic(RdfDiagnostic),
     /// Original output-target open, write or flush failure.
@@ -308,7 +310,8 @@ impl CliError {
             | Self::GlobSetMatch(_)
             | Self::GlobRdf(_)
             | Self::GlobRdfStorage(_) => 1,
-            Self::Diagnostic(_)
+            Self::YamlSource(_)
+            | Self::Diagnostic(_)
             | Self::DocumentInput { .. }
             | Self::GtsInput { .. }
             | Self::ShapeGtsRead { .. }
@@ -335,6 +338,7 @@ impl fmt::Display for CliError {
                 "shape: the input could not be read as gts; no detail is printed, because it could quote the input",
             ),
             Self::ShapeStorage(_) => f.write_str("shape: working storage for the figures was refused"),
+            Self::YamlSource(error) => error.fmt(f),
             Self::Diagnostic(error) => error.fmt(f),
             Self::OutputIo(error) => error.fmt(f),
             Self::PartialOutputRemoved { original, path } => write!(
@@ -415,6 +419,7 @@ impl std::error::Error for CliError {
             Self::GtsInput { cause, .. } => Some(cause.as_ref()),
             Self::ShapeGtsRead { original, .. } => Some(original.as_ref()),
             Self::ShapeStorage(cause) => Some(cause),
+            Self::YamlSource(error) => Some(&**error),
             Self::Diagnostic(error) => Some(error),
             Self::ShaclProfileRequest { cause, .. } => Some(cause),
             Self::ShaclRecursionRequest(cause) => Some(cause),
@@ -622,6 +627,7 @@ impl thin_rust_error::StructuredError for CliError {
             "original" => Cause(&**original),
         },
         ShapeStorage(cause) => "cli-shape-storage" { "cause" => Cause(cause) },
+        YamlSource(cause) => "cli-yaml-source" { "cause" => Cause(&**cause) },
         Diagnostic(cause) => "cli-diagnostic" { "cause" => Cause(cause) },
         OutputIo(cause) => "cli-output-io" { "cause" => Cause(cause) },
         PartialOutputRemoved { original, path } => "cli-partial-output-removed" {

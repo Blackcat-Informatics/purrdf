@@ -221,6 +221,10 @@ name = "purrdf-datalog"
 deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-par"]
 
 [[crate]]
+name = "purrdf-yaml"
+deps = ["purrdf-core", "purrdf-hash", "purrdf-lex"]
+
+[[crate]]
 name = "purrdf-glob"
 deps = ["purrdf-core", "purrdf-hash", "purrdf-iri", "purrdf-lex"]
 
@@ -389,6 +393,7 @@ deps = [
     "purrdf-sparql-eval",
     "purrdf-sparql-results",
     "purrdf-xsd",
+    "purrdf-yaml",
 ]
 
 [[crate]]
@@ -415,6 +420,7 @@ deps = [
     "purrdf-sparql-eval",
     "purrdf-sparql-results",
     "purrdf-text",
+    "purrdf-yaml",
     "purrdf-glob",
     "purrdf-regex",
     "purrdf-validate",

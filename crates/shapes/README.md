@@ -822,8 +822,29 @@ original parsed SHACL, not a JSON Schema projection. The generated source
 imports its derive macro, typed model, resource mapping and XSD types through
 the crate paths the caller names in `ModelPaths`; the library has no default
 for any of them, and an empty or malformed path is refused as
-`RustModelError::Binding`. Direct writable
-predicates become fields, with stable generated names for classes and fields.
+`RustModelError::Binding`.
+
+PurRDF provides no resource module. The caller supplies one with these items:
+
+| Item | Shape the generated source relies on |
+|---|---|
+| `NativeTerm` | a type for a field that keeps the native RDF term |
+| `ModelLiteral<T>` | a generic type over `String`, `bool`, `i128`, `u128`, `f32`, `f64` and the model's `Bytes` |
+| `ResourceRef<T>` | a generic type over another generated struct |
+| `Fault` | the error type of `Mapping::new` |
+| `Cardinality` | the variants `Scalar`, `Optional` and `Set` |
+| `ValueKind` | the variants `Native` and `Reference { class }`, where `class` is a `&'static str` |
+| `Field<'static>` | the public fields `name`, `predicate`, `cardinality` and `value`, and the constant function `Field::literal::<T>(name, predicate, cardinality, datatype)` |
+| `Mapping<'static>` | `Mapping::new(class, fields)`, which returns `Result<Mapping, Fault>` |
+
+The typed model supplies `Bytes`, and the XSD path supplies `XsdDatatype`. The
+derive macro accepts the attribute `model(crate = path, resource = path)`; what
+else it needs from those modules is part of its own contract. The test
+`generated_source_compiles_against_a_module_the_caller_supplies` compiles
+generated source against such a module with a trait implementation in place of
+the derive attribute.
+
+Direct writable predicates become fields, with stable generated names for classes and fields.
 Choose a native RDF term, compatible canonical XSD scalar, or typed resource
 reference for fields whose declared domain requires a representation decision.
 Refusals name the original property shape and path, or the ontology class and
