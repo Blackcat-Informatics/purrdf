@@ -671,11 +671,12 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
     /// covered through growth and the source capacity is released after destruction.
     ///
     /// # Errors
-    /// Returns checked layout, allocator or original admission refusal. A refused
-    /// growth destroys `source`, attempts its refund and leaves `destination` with
-    /// the elements moved before the refusal; a refused refund does not replace
-    /// that cause. A refused refund after every element has moved is returned and
-    /// retains its conservative grant.
+    /// Returns checked layout, allocator, progress or original admission refusal.
+    /// A refusal while elements move, by a growth, a progress checkpoint or the
+    /// refund of a replaced destination buffer, destroys `source`, attempts its
+    /// refund and leaves `destination` with the elements moved before it. A
+    /// refused refund does not replace an earlier cause, and is returned where it
+    /// is the first. Each refused refund retains its conservative grant.
     pub fn append<T>(
         &mut self,
         destination: &mut Vec<T>,
@@ -1218,7 +1219,8 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
     /// Append borrowed UTF-8 after admitting any amortized buffer growth.
     /// The original text survives every refusal unchanged, a progress refusal
     /// between chunks of `suffix` included. A buffer grown before a progress
-    /// refusal keeps its new capacity, which stays admitted.
+    /// refusal keeps its new capacity, which stays admitted. A refused refund of
+    /// the replaced buffer leaves the text in the new one and both admitted.
     /// Its nonempty buffer must already belong to this memory's live total.
     ///
     /// # Errors
@@ -1276,7 +1278,8 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
     }
 
     /// Append through the shared lexical emitters, admitting physical growth
-    /// before allocation and retaining the first failed fragment's cause.
+    /// before allocation and retaining the first failed fragment's cause. The
+    /// fragments written before that refusal stay in `text`.
     ///
     /// # Errors
     /// Returns checked layout overflow, admission refusal or allocator refusal.
