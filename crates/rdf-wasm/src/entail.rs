@@ -834,11 +834,11 @@ pub(crate) fn explain_conclusion_impl(
 /// stated conclusion its own premises do not license shows up as differing lines
 /// rather than a silent `checked true`.
 ///
-/// Throws for `rdf` and `rdfs`, four of whose rules conclude about a FRESH blank
-/// node: an existential head has no Datalog semantics, so a "proof" of such a step
-/// could only be believed. Also throws for a conclusion that is neither asserted nor
-/// derived — a hard error, because there is nothing to explain and an empty answer
-/// would read as though there were.
+/// Throws for a conclusion that is neither asserted nor derived — a hard error,
+/// because there is nothing to explain and an empty answer would read as though
+/// there were. Under `rdf` and `rdfs`, what the checkable rules derive is explained,
+/// and the refusal of anything else names it existential: a rule that concludes
+/// about a FRESH blank node might derive it, and has no checkable proof term.
 #[wasm_bindgen(js_name = entailExplainConclusion)]
 pub fn entail_explain_conclusion(
     document: &str,

@@ -252,6 +252,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   to every workspace that uses it for the `wasm32` target, and such a workspace
   chooses its own release. The WebAssembly lanes build with the release
   `Cargo.lock` holds and refuse a `wasm-bindgen` command of any other.
+- An explanation under `rdf` or `rdfs` names the rule that derived its conclusion.
+  Since 0.10.0 it named another rule of the table, although the proof itself passed
+  its check: the chain `Cat` below `Mammal` below `Animal` gave `rdfs7` where
+  `rdfs11` derives it, and `rdfD2` was reported as `rdfD1`. The rule labels of these
+  explanations therefore change: `ChaseProof::rules` in Rust and the `rule` lines of
+  `explain-conclusion` in C, JavaScript and Python. Conclusions, premises, step
+  counts and proof digests are the same, and the other regimes were not affected.
+  Obtain again any rule label of an `rdf` or `rdfs` explanation that was stored or
+  acted on.
 - The time and memory of an OWL-RL or D closure no longer grow with the square of the
   distinct literals in the graph. Before, the closure compared every pair of literals and
   stored a fact for each pair of different ones. It now sorts the literals by value, and

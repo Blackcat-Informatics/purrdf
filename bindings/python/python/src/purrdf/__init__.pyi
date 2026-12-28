@@ -3028,8 +3028,9 @@ class entail:
     # WHY one triple of a chase closure holds: which rules, from which premises.
     # `conclusion` is ONE N-Quads statement. The certificate's `derived-*` lines
     # are what the CHECKER re-derived from the proof term and the clause program,
-    # not what the proof claims. Raises ValueError for RDF and RDFS, four of whose
-    # rules have existential heads with no checkable proof term.
+    # not what the proof claims. Raises ValueError for a conclusion that is neither
+    # asserted nor derived; under RDF and RDFS that refusal names it existential (a
+    # blank-node-minting rule with no checkable proof term might derive it).
     @staticmethod
     def explain_conclusion(
         data: str, regime: RegimeLike, conclusion: str
