@@ -65,9 +65,9 @@ SPDX license-list corpus, matching the canonical text at
 `license.coscl.org.cn/MulanPSL2`) and re-verified by `scripts/check-licenses.py`.
 
 Unless you explicitly state otherwise, any contribution intentionally
-submitted for inclusion in the work shall be licensed as above
-(MIT OR Apache-2.0 OR MulanPSL-2.0), without any additional terms or
-conditions.
+submitted for inclusion in the work is licensed as above
+(MIT OR Apache-2.0 OR MulanPSL-2.0). The contributor agreement in the section
+Contributions applies in addition.
 
 ## Third-party material (carve-out)
 

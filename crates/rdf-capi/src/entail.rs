@@ -907,9 +907,10 @@ pub unsafe extern "C" fn purrdf_entail_justify(
 /// premises do not license shows up as differing lines rather than a silent
 /// `checked true`. **Free BOTH with `purrdf_buffer_free`.**
 ///
-/// `rdf` and `rdfs` are refused by name: four of their rules conclude about a FRESH
-/// blank node, an existential head has no Datalog semantics, and a "proof" of such
-/// a step could only be believed.
+/// Under `rdf` and `rdfs`, a conclusion that the checkable rules derive is explained
+/// and its proof checked. One that is neither asserted nor derived by them is refused
+/// by name as existential: a rule that concludes about a FRESH blank node might
+/// derive it, and a "proof" of such a step could only be believed.
 ///
 /// # Safety
 /// `document`, `regime` and `conclusion` must be non-null, NUL-terminated C

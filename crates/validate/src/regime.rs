@@ -3516,10 +3516,12 @@ fn render_justification(
 /// # Errors
 ///
 /// A malformed document; a `conclusion` that is not one statement; an unknown
-/// regime spelling; `rdf` or `rdfs`, whose four blank-node-minting rules have
-/// existential heads with no Datalog semantics and therefore no checkable proof
-/// term; a conclusion that is neither asserted nor derived; or a proof that does
-/// not re-derive, which is an engine defect made visible rather than shipped.
+/// regime spelling; a conclusion that is neither asserted nor derived; or a proof
+/// that does not re-derive, which is an engine defect made visible rather than
+/// shipped. Under `rdf` and `rdfs`, a conclusion that the checkable rules derive is
+/// explained; one that is neither asserted nor derived by them is refused by name
+/// as existential, because one of the regime's blank-node-minting rules, which have
+/// no checkable proof term, might derive it.
 pub fn explain_conclusion_to_string(
     document: &str,
     regime: &str,
