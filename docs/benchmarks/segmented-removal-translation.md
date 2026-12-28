@@ -104,7 +104,8 @@ memory from the cache. A sweep over `layered_` stacks with removals only sets th
 share of the live-byte ceiling that it may hold. The sweep has four reads, 1, 4
 and 16 images, 16 and 64 cache blocks, and ceilings from 64 KiB to 1,024 KiB in
 steps of 16 KiB, which is 1,464 runs. Requests are the sum over the 899 runs that
-every build completes.
+every build completes. The build with no memo refuses one of the 900 runs that
+complete before.
 
 | Share of the ceiling | Runs that complete | Read requests | Refused, but complete without a memo |
 | --- | ---: | ---: | ---: |
@@ -119,7 +120,7 @@ A half is the least share that loses nothing. A smaller one starts over empty mo
 often and repeats lookups. Every refusal in the last column is a read of bound
 reifiers over 16 images that needs request 8,193, where the request ledger
 doubles its buffer and the ceiling has no room for that. In this sweep, no run
-that completes before is refused with any share. That does not hold for stacks
+that completes before is refused with a memo of any share. That does not hold for stacks
 without removals, which are not part of it, nor for every ceiling between its
 steps, as the next section shows. With a half, 72 of the 899 runs make more
 requests than before, because fewer lookups change which blocks were used last.
