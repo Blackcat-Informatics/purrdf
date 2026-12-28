@@ -121,13 +121,18 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   sources it was. The first annotation of a reifier probes the reifier streams
   from the oldest source; further annotations of it probe none. The same entries
   serve repeated reads, such as the inner pattern of a `FILTER NOT EXISTS`. The
-  memo is charged to the query's live-byte ceiling and holds at most a quarter
-  of it. When it cannot grow, it starts over empty. A read or reservation that
-  finds no block to evict takes the memo's bytes before it is refused. The
-  memo's bytes are not available to cached blocks, so a query whose live-byte
-  ceiling is the limit on its cache can read some blocks again.
-  A scan whose terms do not repeat pays for entries it uses once: its peak
-  memory is higher.
+  memo is charged to the query's live-byte ceiling and holds at most half of
+  it, the least share that loses no answer in the
+  [measured reads](../../docs/benchmarks/segmented-removal-translation.md). When
+  it cannot grow, it starts over empty. A read or reservation that needs bytes
+  takes the memo's before it evicts a block, so the memo's own bytes displace no
+  block and refuse nothing. Fewer lookups do change which blocks were used last.
+  A read can therefore fetch some blocks again. Those requests count against its
+  request and I/O byte limits, and their records against its live-byte ceiling.
+  Peak memory is higher where the memo saves few requests: by 1.3% to 15.1% in
+  the measured reads of a single source, by 6.7% in one layered read, and by
+  20.9% in a scan whose terms do not repeat, which pays for entries it uses once.
+  It is lower in the other layered reads.
 - **Segmented stack estimates.** `SegmentedStackQuery` answers two estimates.
   `cardinality_estimate` is what an admission decision compares with a ceiling:
   a layered stack counts its rows, and a single source takes an `Exact`

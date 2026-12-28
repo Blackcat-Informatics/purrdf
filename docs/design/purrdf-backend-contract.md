@@ -881,12 +881,14 @@ absence, and for each reifier and graph, whether a declaration applies and as of
 which sources one did. Lookups by value therefore follow the distinct terms and
 sources a query touches, and the reifier streams are probed for the first
 annotation of a reifier in a graph only. Both hold while the memo has room. It
-is charged to the operation and holds at most a quarter of the live-byte
-ceiling. It is optional storage: when it cannot grow it starts over empty, and
-it gives its bytes back before the operation refuses a reservation. A residency
-refusal of the memo alone fails nothing. Every other failure is the operation's
-failure. Only a completed lookup may prove absence. A read or admission failure
-never enters the memo, and the original operation and final descriptor checks
+is charged to the operation and holds at most half of the live-byte ceiling. It
+is optional storage: when it cannot grow it starts over empty, and it gives its
+bytes back before the operation evicts a block or refuses a reservation. A
+residency refusal of the memo alone fails nothing. The memo does change which
+blocks were used last, so the blocks a query reads again can differ. The request
+and I/O byte limits count every such read, and the live-byte ceiling its record.
+Every other failure is the operation's failure. Only a completed lookup may
+prove absence. A read or admission failure never enters the memo, and the original operation and final descriptor checks
 still govern the result.
 The [stack memo benchmark](../benchmarks/segmented-removal-translation.md)
 records read requests, instructions, allocation traffic and peak memory.

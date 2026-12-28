@@ -7,8 +7,8 @@
 //! and source indexes mean something in one view only, so every key names its view.
 //!
 //! Every entry can be derived again, so the memo is optional storage. It grows
-//! only into spare live bytes, up to a quarter of the caller's ceiling, and a
-//! read or reservation that needs its bytes takes them back before it is refused.
+//! only into spare live bytes, up to half of the caller's ceiling, and a read or
+//! reservation that needs its bytes takes them back before any block is evicted.
 
 use std::ops::Range;
 
@@ -21,7 +21,13 @@ use crate::hash::table::HashTable;
 use crate::hash::{hash_of, reserve_table_with_memory};
 
 /// The part of the live-byte ceiling the memo may hold, as a divisor.
-const CEILING_SHARE: u64 = 4;
+///
+/// The memo never displaces a block, so the share only bounds what one query
+/// retains. In the reads of `docs/benchmarks/segmented-removal-translation.md` a
+/// half is the least share that loses nothing: the whole ceiling gives the same
+/// request counts. A quarter starts over empty more often, so it repeats lookups
+/// and refuses reads that a half answers.
+const CEILING_SHARE: u64 = 2;
 
 /// A growing buffer is replaced by one of at most twice its bytes, and both are
 /// live during the copy, so growth stays within three times the retained bytes.
@@ -223,52 +229,68 @@ impl StackMemo {
 
     /// Admit room for `growth`. When the share or the spare live bytes are used
     /// up, start over empty, so that recent answers are the ones kept. False
-    /// when not even that fits: the caller then goes on without remembering.
+    /// when not even that fits: the memo is then empty, and the caller goes on
+    /// without remembering.
+    ///
+    /// An attempt that is refused can have charged some of its buffers. Those
+    /// bytes are returned and give no reason to try again: there are at most two
+    /// attempts, and the second one starts empty.
+    fn admit(&mut self, growth: Growth) -> Result<bool, SegmentedError> {
+        let held = self.bytes() != 0;
+        if self.try_admit(growth)? {
+            return Ok(true);
+        }
+        self.release()?;
+        if held && self.try_admit(growth)? {
+            return Ok(true);
+        }
+        self.release()?;
+        Ok(false)
+    }
+
+    /// One attempt to admit room for `growth` beside what is held.
     ///
     /// Only a residency refusal is answered here, because it refuses nothing the
     /// query needs. Every other failure is returned.
-    fn admit(&mut self, growth: Growth) -> Result<bool, SegmentedError> {
+    fn try_admit(&mut self, growth: Growth) -> Result<bool, SegmentedError> {
         let required =
             |held: usize, added: usize| held.checked_add(added).ok_or(StorageError::SizeOverflow);
-        loop {
-            let translations = required(self.translations.len(), growth.translations)?;
-            let declarations = required(self.declarations.len(), growth.declarations)?;
-            let lapsed = required(self.lapsed.len(), growth.lapsed)?;
-            if translations <= self.translations.capacity()
-                && declarations <= self.declarations.capacity()
-                && lapsed <= self.lapsed.capacity()
-            {
-                return Ok(true);
-            }
-            if self.bytes().saturating_mul(GROWTH_FACTOR) <= self.ceiling {
-                let admitted = self.storage.run(|memory| {
-                    reserve_table_with_memory(
-                        &mut self.translations,
-                        translations,
-                        |entry| hash_of(&entry.key),
-                        memory,
-                    )?;
-                    reserve_table_with_memory(
-                        &mut self.declarations,
-                        declarations,
-                        |entry| hash_of(&entry.key),
-                        memory,
-                    )?;
-                    let capacity = purrdf_lex::allocation::growth_capacity::<LapsedSpan>(
-                        self.lapsed.capacity(),
-                        lapsed,
-                    )?;
-                    memory.reserve(&mut self.lapsed, capacity)
-                });
-                match admitted {
-                    Ok(()) => return Ok(true),
-                    Err(SegmentedError::Residency { .. }) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            if !self.release()? {
-                return Ok(false);
-            }
+        let translations = required(self.translations.len(), growth.translations)?;
+        let declarations = required(self.declarations.len(), growth.declarations)?;
+        let lapsed = required(self.lapsed.len(), growth.lapsed)?;
+        if translations <= self.translations.capacity()
+            && declarations <= self.declarations.capacity()
+            && lapsed <= self.lapsed.capacity()
+        {
+            return Ok(true);
+        }
+        if self.bytes().saturating_mul(GROWTH_FACTOR) > self.ceiling {
+            return Ok(false);
+        }
+        let admitted = self.storage.run(|memory| {
+            reserve_table_with_memory(
+                &mut self.translations,
+                translations,
+                |entry| hash_of(&entry.key),
+                memory,
+            )?;
+            reserve_table_with_memory(
+                &mut self.declarations,
+                declarations,
+                |entry| hash_of(&entry.key),
+                memory,
+            )?;
+            let capacity = purrdf_lex::allocation::growth_capacity::<LapsedSpan>(
+                self.lapsed.capacity(),
+                lapsed,
+            )?;
+            memory.reserve(&mut self.lapsed, capacity)
+        });
+        match admitted {
+            // First buffers have a least size, which a small share does not hold.
+            Ok(()) => Ok(self.bytes() <= self.ceiling),
+            Err(SegmentedError::Residency { .. }) => Ok(false),
+            Err(error) => Err(error),
         }
     }
 }
@@ -278,7 +300,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::super::SegmentedStackQuery;
+    use super::super::{SegmentedOperation, SegmentedStackQuery};
     use super::*;
     use crate::ir::segmented::{SegmentedBytes, SegmentedProvider, SegmentedSnapshot};
     use crate::term_fixture::iri;
@@ -323,8 +345,9 @@ mod tests {
 
     /// Four sealed layers that each remove one note of the layer before, and a
     /// head. The notes of a reifier are spread over all of them; the head or the
-    /// oldest layer declares it.
-    fn snapshot(enabled: &Arc<AtomicBool>) -> SegmentedStackSnapshot {
+    /// oldest layer declares it. With `lapsed` the oldest layer declares every
+    /// reifier and the head removes every declaration.
+    fn snapshot(enabled: &Arc<AtomicBool>, lapsed: bool) -> SegmentedStackSnapshot {
         let note = |reifier: usize, note: usize| {
             [
                 iri(&format!("reifier/{reifier}")),
@@ -346,10 +369,21 @@ mod tests {
                     note(source, source - 1).map(|value| removals.intern_value(&value).unwrap());
                 removals.push_quad(s, p, o, None).unwrap();
             }
+            if lapsed && source == 4 {
+                let p = removals
+                    .intern_value(&TermValue::iri(purrdf_iri::vocab::rdf::REIFIES))
+                    .unwrap();
+                let o = removals.intern_value(&target).unwrap();
+                for reifier in 0..REIFIERS {
+                    let s = removals.intern_value(&note(reifier, 0)[0]).unwrap();
+                    removals.push_quad(s, p, o, None).unwrap();
+                }
+            }
             let metadata =
                 SegmentedLayerMetadata::new((source > 0).then(|| removals.freeze().unwrap()), None)
                     .unwrap();
-            let declared = (0..REIFIERS).filter(|reifier| [0, 4][reifier % 2] == source);
+            let declared = (0..REIFIERS)
+                .filter(|reifier| [0, if lapsed { 0 } else { 4 }][reifier % 2] == source);
             let notes = (0..REIFIERS).flat_map(|reifier| {
                 (0..NOTES)
                     .filter(move |index| index % 5 == source)
@@ -436,7 +470,7 @@ mod tests {
     /// probes the distinct reifiers: reading the same rows again adds neither.
     #[test]
     fn lookups_and_probes_follow_distinct_keys_not_rows() {
-        let snapshot = snapshot(&Arc::default());
+        let snapshot = snapshot(&Arc::default(), false);
         let query = snapshot.query(limits(4_000_000)).unwrap();
         let rows = annotations(&query).unwrap();
         // Each removal takes the one note of its layer's predecessor.
@@ -454,37 +488,122 @@ mod tests {
 
     /// The smallest live-byte ceiling that completes the read has no room for the
     /// memo at its peak. The query answers the same rows and only repeats lookups;
-    /// one byte less refuses what the read itself needs.
+    /// one byte less refuses what the read itself needs. So does a read whose
+    /// declarations were all removed.
     #[test]
     fn a_ceiling_without_room_for_the_memo_keeps_every_row() {
-        let snapshot = snapshot(&Arc::default());
-        let run = |live_bytes| {
-            let query = snapshot.query(limits(live_bytes))?;
-            let first = annotations(&query)?;
-            let second = annotations(&query)?;
-            Ok::<_, SegmentedError>((first, second, work(&query)))
+        for lapsed in [false, true] {
+            let snapshot = snapshot(&Arc::default(), lapsed);
+            let run = |live_bytes| {
+                let query = snapshot.query(limits(live_bytes))?;
+                let read = || {
+                    let mut rows = annotations(&query)?;
+                    let ordinary: Vec<_> = query.quads().collect();
+                    query.check_ready()?;
+                    for row in ordinary {
+                        rows.push((REIFIERS, query.term_value(row.o)?.value().clone()));
+                    }
+                    Ok::<_, SegmentedError>(rows)
+                };
+                Ok::<_, SegmentedError>((read()?, read()?, work(&query)))
+            };
+            let (rows, again, roomy) = run(4_000_000).unwrap();
+            assert_eq!(rows, again);
+            // Each removal takes one note. Every note a declaration applied to is
+            // ordinary once that declaration is removed; the head's never had one.
+            assert_eq!(rows.len(), REIFIERS * NOTES - 4);
+            let ordinary = rows.iter().filter(|row| row.0 == REIFIERS).count();
+            assert_eq!(
+                ordinary,
+                if lapsed {
+                    REIFIERS * (NOTES - 1) - 4
+                } else {
+                    0
+                }
+            );
+            let (mut refused, mut admitted) = (0, 4_000_000);
+            while admitted - refused > 1 {
+                let middle = refused + (admitted - refused) / 2;
+                if run(middle).is_ok() {
+                    admitted = middle;
+                } else {
+                    refused = middle;
+                }
+            }
+            let (first, second, tight) = run(admitted).unwrap();
+            assert_eq!((&first, &second), (&rows, &rows));
+            assert!(
+                tight.0 > roomy.0,
+                "the memo is given up: {tight:?} against {roomy:?}"
+            );
+            assert!(matches!(
+                run(refused),
+                Err(SegmentedError::Residency { .. } | SegmentedError::PinnedBlocks)
+            ));
+        }
+    }
+
+    /// A reservation that needs the memo's bytes takes them and evicts no block.
+    #[test]
+    fn the_memo_gives_way_before_a_cached_block() {
+        let snapshot = snapshot(&Arc::default(), false);
+        let query = snapshot
+            .query(SegmentedReadLimits::new(
+                4_000_000,
+                64,
+                1_000_000,
+                1 << 32,
+                4,
+            ))
+            .unwrap();
+        let rows = annotations(&query).unwrap();
+        let remembered = query.operation.inspect_memo(StackMemo::bytes);
+        assert_ne!(remembered, 0);
+        let live = query.operation.evidence(()).live_bytes();
+        let held = query
+            .operation
+            .reserve_workspace(4_000_000 - live + remembered)
+            .unwrap();
+        assert_eq!(query.operation.inspect_memo(StackMemo::bytes), 0);
+        assert_eq!(query.operation.evidence(()).evictions(), 0);
+        drop(held);
+        assert_eq!(annotations(&query).unwrap(), rows);
+    }
+
+    /// The spans of a removed declaration need a second buffer, and the spare live
+    /// bytes can hold the first one only. With every number of spare bytes the memo
+    /// remembers the check whole, or keeps nothing and returns what it took.
+    #[test]
+    fn a_partly_admitted_declaration_is_given_up() {
+        // Buffer sizes are multiples of eight, so no window lies between two steps.
+        const STEP: usize = 8;
+        let base = match SegmentedOperation::new(limits(0)) {
+            Err(SegmentedError::Residency { requested, .. }) => requested,
+            other => panic!("no byte is admitted: {other:?}"),
         };
-        let (rows, again, roomy) = run(4_000_000).unwrap();
-        assert_eq!(rows, again);
-        let (mut refused, mut admitted) = (0, 4_000_000);
-        while admitted - refused > 1 {
-            let middle = refused + (admitted - refused) / 2;
-            if run(middle).is_ok() {
-                admitted = middle;
+        let reifier = GlobalTermId::from_index(0).unwrap();
+        let (mut remembered, mut given_up) = (0, 0);
+        for spare in (0..4096).step_by(STEP) {
+            let operation = SegmentedOperation::new(limits(base + spare)).unwrap();
+            let (known, bytes) = operation
+                .with_memo(|memo| {
+                    let view = memo.open_view()?;
+                    memo.remember_declaration(view, reifier, None, Some(&[0..1, 2..3]))?;
+                    Ok((
+                        memo.declaration_lapsed(view, reifier, None, 0),
+                        memo.bytes(),
+                    ))
+                })
+                .unwrap();
+            if known == Some(true) {
+                assert!(bytes > 0 && bytes <= (base + spare) / CEILING_SHARE);
+                remembered += 1;
             } else {
-                refused = middle;
+                assert_eq!((known, bytes), (None, 0), "{spare} spare bytes");
+                given_up += 1;
             }
         }
-        let (first, second, tight) = run(admitted).unwrap();
-        assert_eq!((&first, &second), (&rows, &rows));
-        assert!(
-            tight.0 > roomy.0,
-            "the memo is given up: {tight:?} against {roomy:?}"
-        );
-        assert!(matches!(
-            run(refused),
-            Err(SegmentedError::Residency { .. } | SegmentedError::PinnedBlocks)
-        ));
+        assert!(remembered > 0 && given_up > 0);
     }
 
     /// A lookup that a provider failure ends is not an absence. The same lookup
@@ -492,7 +611,7 @@ mod tests {
     #[test]
     fn a_failed_read_is_never_remembered() {
         let enabled = Arc::new(AtomicBool::new(false));
-        let snapshot = snapshot(&enabled);
+        let snapshot = snapshot(&enabled, false);
         let source = SegmentedStackSource::Layer(0);
         for fails in [true, false] {
             let query = snapshot.query(limits(4_000_000)).unwrap();

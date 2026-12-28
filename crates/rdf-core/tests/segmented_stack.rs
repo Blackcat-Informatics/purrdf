@@ -2153,7 +2153,7 @@ fn layered_annotation_reads_match_one_source_in_rows_and_order() {
         rows.sort();
         rows
     };
-    for (sealed, removals) in [(4, false), (4, true), (5, true)] {
+    for (sealed, removals) in [(1, true), (4, false), (4, true), (5, true), (16, true)] {
         let chronicle = sources(sealed, REIFIERS, removals);
         let rows = effective(&chronicle);
         assert_eq!(

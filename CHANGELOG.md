@@ -277,9 +277,11 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   and layer. Within one query, a term is looked up by value once in each source,
   and the layers are probed for a reifier's declaration once in each graph, while
   the query's live-byte ceiling has room to remember the answers. What is
-  remembered is charged to that ceiling, holds at most a quarter of it, and is
-  given up before a read or reservation is refused. It counts in
-  `SegmentedEvidence::bookkeeping_bytes`. Rows and their order are unchanged.
+  remembered is charged to that ceiling, holds at most half of it, and is given
+  up before a cached block is evicted. It counts in
+  `SegmentedEvidence::bookkeeping_bytes`. Peak memory is higher for a single
+  source and for scans whose terms do not repeat, and lower for most layered
+  reads. Rows and their order are unchanged.
 - Planning over a `SegmentedStackQuery` reads fewer rows. A single source
   takes an exact statistic as the estimate for an unbound subject, and divides
   a join by the source's dictionary size, not by the terms planning happened

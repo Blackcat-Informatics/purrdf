@@ -490,7 +490,7 @@ impl State {
             };
             // State is already locked. Evict here rather than installing a
             // reservation backlink that would recursively acquire that lock.
-            // Optional routing must fit spare capacity without evicting payloads.
+            // Optional routing must fit without evicting payloads.
             let can_evict = matches!(
                 buffer,
                 ReaderBuffer::Requests
@@ -499,9 +499,8 @@ impl State {
                         ..
                     }
             );
-            if can_evict
-                && matches!(&result, Err(SegmentedError::Residency { .. }))
-                && self.evict_one()?
+            if matches!(&result, Err(SegmentedError::Residency { .. }))
+                && self.free_bytes(can_evict)?
             {
                 continue;
             }
@@ -531,10 +530,16 @@ fn make_room(
                     < usize::try_from(slots).map_err(|_| SegmentedError::AddressExhausted)?
             }
         };
-        if requested <= budget.limit && slots_available {
+        let bytes_available = requested <= budget.limit;
+        if bytes_available && slots_available {
             return Ok(());
         }
-        if !state.evict_one()? {
+        let freed = if bytes_available {
+            state.evict_one()?
+        } else {
+            state.free_bytes(true)?
+        };
+        if !freed {
             let error = if state.cache.is_empty() {
                 SegmentedError::Residency {
                     requested,

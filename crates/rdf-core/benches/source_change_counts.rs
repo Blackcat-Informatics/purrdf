@@ -32,8 +32,11 @@
 //!   the selected reifiers without an annotation under another predicate
 //!   (`absent`). The rows are one resident head (`head`), one image (`image`),
 //!   or 1, 4 or 16 images under a head; `_removals` adds removals to each source
-//!   after the first, and its single sources hold the rows that remain. The
-//!   witness is the number of provider read requests with eight cache blocks.
+//!   after the first. `head_<images>_removals` and `image_<images>_removals` hold
+//!   the rows that remain of the stack of that many images as one source. The
+//!   witness is the number of provider read requests with eight cache blocks. An
+//!   `absent` row needs a population of 49, which is the least that selects a
+//!   reifier.
 //! * `feed_layers`: the change feed after replacing that image with one whose
 //!   middle row changed.
 //! * `feed_head`: the same change in a resident head.
@@ -300,14 +303,18 @@ fn run_statement_probe(count: usize, annotation: bool, window: &CountWindow<'_>)
 }
 
 /// The variants of the `layered_` rows after the shape name.
-const LAYERED: [&str; 10] = [
+const LAYERED: [&str; 14] = [
     "head",
     "image",
     "1",
     "4",
     "16",
-    "head_removals",
-    "image_removals",
+    "head_1_removals",
+    "image_1_removals",
+    "head_4_removals",
+    "image_4_removals",
+    "head_16_removals",
+    "image_16_removals",
     "1_removals",
     "4_removals",
     "16_removals",
@@ -328,11 +335,17 @@ fn run_layered(row: &str, count: usize, window: &CountWindow<'_>) -> Option<(u64
         .find(|&(shape, variant)| layered_name(shape, variant) == row)?;
     let limits = SegmentedReadLimits::new(1 << 30, 8, 200_000_000, 1 << 40, 32);
     let reifiers = count.div_ceil(16);
-    let (carrier, removals) = variant
-        .split_once('_')
-        .map_or((variant, false), |(carrier, _)| (carrier, true));
-    // The single sources hold the effective rows of the sixteen-layer chronicle.
-    let sealed_layers = carrier.parse().unwrap_or(16);
+    assert!(
+        shape != layered_annotations::Shape::Absent || reifiers >= 4,
+        "an absent row needs 49 rows: the fourth reifier is the first it selects"
+    );
+    let (variant, removals) = variant
+        .strip_suffix("_removals")
+        .map_or((variant, false), |rest| (rest, true));
+    // A single source holds the effective rows of the chronicle of its depth.
+    // Without removals those rows are the same at every depth.
+    let (carrier, depth) = variant.split_once('_').unwrap_or((variant, variant));
+    let sealed_layers = depth.parse().unwrap_or(16);
     let chronicle = sources(sealed_layers, reifiers, removals);
     let rows = effective(&chronicle);
     let rows = rows.each_ref().map(Vec::as_slice);
