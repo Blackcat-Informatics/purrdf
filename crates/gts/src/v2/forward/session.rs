@@ -52,6 +52,7 @@ use super::{
     UncommittedFrameTail,
 };
 
+mod direct;
 mod dispatch_report;
 mod end_output;
 mod frame;
@@ -1038,6 +1039,9 @@ impl EndChain<'_> {
         signatures: &SignatureInputs<'_>,
         extent: EndExtent<'_>,
     ) -> Result<u64, ReadFailure> {
+        budget
+            .payload_mode
+            .admit_frame(&envelope, self.registry, extent.offset)?;
         let prior_omitted = self.seals.before(
             self.registry,
             Some(&envelope),
@@ -1845,7 +1849,7 @@ impl<'keys> Stream<'keys> {
     }
 
     /// Return to the state of [`Stream::starting_at`] for the segment that
-    /// begins at `origin`, with the same capacity, credits and signature inputs.
+    /// begins at `origin`, keeping capacity, credits, signature inputs and payload mode.
     /// The restarted stream is a new read: it begins with the credits the
     /// stream was created with and debits its key-input schedule again.
     ///
@@ -2766,7 +2770,7 @@ impl<'keys> Stream<'keys> {
                 cadence: stream.then(Cadence::default),
                 profile_parity: stream.then(ParityCadence::default),
                 base_direct: &NO_PAYLOADS,
-                direct: DirectPayloads::new(header.registry_version(), 0),
+                direct: budget.payload_mode.targets(header.registry_version()),
                 carrier: crate::v2::certification::admission::Carrier::default(),
                 summaries: crate::v2::summary::Intervals::default(),
                 summary_store: crate::v2::summary::Store::default(),
@@ -3716,6 +3720,7 @@ impl<'keys> Stream<'keys> {
             }
         }
         let envelope = item.frame().and_then(FrameCapture::envelope);
+        self.admit_direct_frame(envelope.as_ref(), item.prefix.start())?;
         let mut links = self
             .segment
             .as_ref()
@@ -4478,6 +4483,9 @@ impl<'keys> Stream<'keys> {
         let header = item.elided_opener();
         let (prefix, capture) = item.into_parts();
         let envelope = capture.as_deref().and_then(FrameCapture::envelope);
+        if links.is_none() {
+            self.admit_direct_frame(envelope.as_ref(), prefix.start())?;
+        }
         let links = links.unwrap_or_else(|| {
             self.segment
                 .as_ref()
@@ -4894,7 +4902,7 @@ impl<'keys> Stream<'keys> {
             carrier: crate::v2::certification::admission::Carrier::default(),
             summaries: crate::v2::summary::Intervals::default(),
             summary_store: crate::v2::summary::Store::default(),
-            direct: DirectPayloads::new(registry, 0),
+            direct: self.context.payload_mode.targets(registry),
         };
         self.segment = Some(try_boxed(segment)?);
         emit(Event::Opener(observation));

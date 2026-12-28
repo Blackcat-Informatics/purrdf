@@ -7,7 +7,10 @@
 
 use core::num::NonZeroU64;
 
-use purrdf_gts::v2::forward::{Event, PayloadVerdict, ResultCursor, SegmentProgressChange, Stream};
+use purrdf_gts::v2::forward::{
+    BlobRecord, DirectOnlyRefusal, Event, PayloadVerdict, ResultCursor, SegmentProgressChange,
+    Stream, Value,
+};
 use std::borrow::Cow;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
@@ -15,7 +18,7 @@ use purrdf_gts::v2::{
     FrameField, FrameRecordFinding, FrameType, Header, Item, Line, LinkState, MalformedReason,
     ParityFindingKind, PayloadBudget, PayloadCapacity, PayloadDamage, PayloadDamageReason,
     PayloadOutcome, PayloadRefusal, PayloadReuse, PayloadState, PayloadUnchecked, RangeContent,
-    RangeQuery, RangeReason, RangeTarget, RdfFold, RdfGraph, ReadCapacity, ReadGraph,
+    RangeQuery, RangeReason, RangeTarget, RdfFold, RdfGraph, ReadCapacity, ReadFailure, ReadGraph,
     ReuseCounters, SegmentWriteError, SegmentWriter, Term, read, read_range,
 };
 use purrdf_hash::hex;
@@ -344,6 +347,103 @@ fn a_reference_reads_like_its_direct_form_and_is_smaller() {
     };
     assert_eq!(summary(&direct), summary(&reference));
     assert_eq!(forward(&direct, capacity), forward(&reference, capacity));
+}
+
+/// Direct-only reads deliver the same verified units and commits, and stop
+/// on a reference before delivering the referenced unit.
+#[test]
+fn a_direct_only_stream_verifies_blobs_and_refuses_references() {
+    let payload = [0x31; 128];
+    let write = |mut writer: SegmentWriter<Vec<u8>>| {
+        writer.add_blob(&payload, None).unwrap();
+        writer.add_blob(&payload, None).unwrap();
+        writer.add_commit().unwrap();
+        writer.into_inner()
+    };
+    let direct = write(SegmentWriter::new(Vec::new()).unwrap());
+    let reference =
+        write(SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(16, 1 << 16)).unwrap());
+    let capacity = ReadCapacity::default();
+    let read = |mut stream: Stream<'_>, bytes: &[u8]| {
+        let mut units = Vec::new();
+        let result = bytes.chunks(17).try_for_each(|chunk| {
+            stream.feed(chunk, |event| {
+                if let Event::Arrival(_, Value::Blob(BlobRecord::Unit { bytes, .. })) = event {
+                    units.push(bytes.to_vec());
+                }
+            })
+        });
+        (units, stream.sealed_end(), result)
+    };
+    let (units, end, result) = read(Stream::direct_only(capacity), &direct);
+    result.unwrap();
+    let (ordinary, ordinary_end, result) = read(Stream::new(capacity), &reference);
+    result.unwrap();
+    assert_eq!(units.len(), 2);
+    assert_eq!(units, ordinary);
+    assert_eq!(end, Some(direct.len() as u64));
+    assert_eq!(ordinary_end, Some(reference.len() as u64));
+
+    let older = include_bytes!("fixtures/v2/P2/registry__signature__unknown.bin");
+    let (older_units, older_end, result) = read(Stream::direct_only(capacity), older);
+    result.unwrap();
+    let (ordinary_units, ordinary_end, result) = read(Stream::new(capacity), older);
+    result.unwrap();
+    assert_eq!(older_units.len(), 1);
+    assert_eq!((older_units, older_end), (ordinary_units, ordinary_end));
+
+    let opener = Item::first(&reference).unwrap().unwrap().bytes().len();
+    let first = Item::first(&reference[opener..])
+        .unwrap()
+        .unwrap()
+        .bytes()
+        .len();
+    let (accepted, end, refused) = read(Stream::direct_only(capacity), &reference);
+    assert_eq!(accepted, units[..1]);
+    assert_eq!(end, None);
+    assert!(matches!(
+        refused,
+        Err(ReadFailure::DirectOnly {
+            offset,
+            reason: DirectOnlyRefusal::Reference(0),
+        }) if offset == (opener + first) as u64
+    ));
+}
+
+/// Direct-only verification refuses a closing index. The same frame is
+/// admitted and compared by the ordinary forward reader.
+#[test]
+fn a_direct_only_stream_refuses_a_closing_index() {
+    let mut writer = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
+    writer.add_blob(b"indexed unit", None).unwrap();
+    writer.add_commit().unwrap();
+    writer
+        .close_indexed(
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .unwrap();
+    let bytes = writer.into_inner();
+    let capacity = ReadCapacity::default();
+    let mut ordinary = Stream::new(capacity);
+    let mut verified = false;
+    ordinary
+        .feed(&bytes, |event| {
+            if let Event::Fold(frame) = event
+                && frame.frame_type == Some(FrameType::StructuralIndex as u64)
+            {
+                verified = frame.checks.payload == PayloadVerdict::Verified;
+            }
+        })
+        .unwrap();
+    assert!(verified);
+    assert!(matches!(
+        Stream::direct_only(capacity).feed(&bytes, |_| {}),
+        Err(ReadFailure::DirectOnly {
+            reason: DirectOnlyRefusal::FrameType(code),
+            ..
+        }) if code == FrameType::StructuralIndex as u64
+    ));
 }
 
 fn check(bytes: &[u8]) -> (Option<MalformedReason>, PayloadState<'_>) {

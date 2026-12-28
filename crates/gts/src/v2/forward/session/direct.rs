@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+use std::sync::Arc;
+
+use super::{ForwardWork, NO_KEYS, PayloadMode, ReaderClaim, Stream};
+use crate::v2::{FrameEnvelope, ReadCapacity, ReadFailure, ReadWork};
+
+impl<'keys> Stream<'keys> {
+    /// Start a generation 2 stream for direct Blob, Terms, Quads and Commit
+    /// frames. Admitted frames have the same verification and ordered events
+    /// as in a stream created with [`Self::new`].
+    ///
+    /// The reader retains verification state and releases payload bytes when
+    /// it no longer needs the frame. It keeps no payload history for
+    /// references. Use [`Self::new`] for other frame types or for references.
+    ///
+    /// [`Self::feed`] ends the stream with [`ReadFailure::DirectOnly`] when it
+    /// encounters a stored reference or another frame type. A refused frame
+    /// cannot serve as the witness for a pending link.
+    #[must_use]
+    pub fn direct_only(limits: ReadCapacity) -> Self {
+        let signatures = Arc::default();
+        let work = ForwardWork::begin(ReadWork::default(), &signatures, None);
+        let mut stream = Self::with_shared_signatures(
+            limits,
+            signatures,
+            &NO_KEYS,
+            PayloadMode::DirectOnly,
+            work,
+        );
+        stream.readers = ReaderClaim::SecondOnly;
+        stream
+    }
+
+    pub(super) fn admit_direct_frame(
+        &self,
+        frame: Option<&FrameEnvelope<'_>>,
+        offset: u64,
+    ) -> Result<(), ReadFailure> {
+        if let (Some(frame), Some(segment)) = (frame, &self.segment) {
+            self.context
+                .payload_mode
+                .admit_frame(frame, segment.registry, offset)?;
+        }
+        Ok(())
+    }
+}

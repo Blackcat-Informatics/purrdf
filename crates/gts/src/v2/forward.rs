@@ -50,6 +50,7 @@ pub use dictionary::{ResolvedTerm, TermValue};
 pub use frame_at::{FrameAtError, FrameDictionary, FrameRead, read_frame_at, read_frame_at_with};
 pub use index::{Claim, PrefixClaim};
 pub use opener::{OpenerState, SegmentOpener};
+pub use payload::DirectOnlyRefusal;
 pub use result::{
     ContentFinding, FrameChecks, FrameFindings, FrameFold, FrameFoldChange, FrameFoldResult,
     ItemFinding, ItemFindingChange, OpaqueReason, OpenerChange, PayloadVerdict, PointChange,

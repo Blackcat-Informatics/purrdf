@@ -784,6 +784,13 @@ pub enum ReadFailure {
     },
     /// The graph records an omission without a more specific retained cause.
     OmittedContent,
+    /// A frame is outside the direct-only forward reader's admitted set.
+    DirectOnly {
+        /// Byte offset of the refused frame.
+        offset: u64,
+        /// Frame property that caused the refusal.
+        reason: crate::v2::forward::DirectOnlyRefusal,
+    },
     /// A previous feed failed and ended the forward stream.
     ForwardStopped,
     /// The total byte length of the forward source exceeds the wire position range.
@@ -911,6 +918,9 @@ impl fmt::Display for ReadFailure {
                 f,
                 "generation 1 handoff needs {required} original input bytes, received {available}"
             ),
+            Self::DirectOnly { offset, reason } => {
+                write!(f, "the direct-only GTS stream refuses {reason} at byte {offset}")
+            }
             Self::ForwardStopped => f.write_str("a previous feed ended the forward stream"),
             Self::ForwardInputTooLong => {
                 f.write_str("the forward source exceeds the 64-bit GTS byte position range")
