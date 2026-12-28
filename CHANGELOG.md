@@ -242,6 +242,14 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Fixed
 
+- A refused operation of `purrdf_lex::allocation` leaves the account and the value as
+  documented. `Memory::append` and `Memory::sort_by` refund the buffers they destroy,
+  and `SharedOwned::retain_current` returns the account to the admitted total when its
+  allocation fails. `Memory::push_heap` keeps every entry, the new one included, when the
+  refund of the old buffer is refused. `Memory::format` and `format_with_progress` refund
+  the partial text and report a refused write even when the `Display` ignores it, where
+  they returned truncated text. `Memory::push_str` and `push_str_with_progress` restore the
+  original text after a refused progress checkpoint, where a part of the suffix remained.
 - `purrdf-capnp` requires `capnp` 0.28.8, and the lock file holds it. The
   requirement was 0.28.6. Release 0.28.7 prevents a type confusion on an
   ill-formed list of lists, and 0.28.8 corrects the answer of `is_canonical` for
