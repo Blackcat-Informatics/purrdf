@@ -632,12 +632,13 @@ mod tests {
                     .annotation_quads_for_pattern(None, Some(id), crate::GraphMatch::Any)
                     .count();
             enabled.store(false, Ordering::Relaxed);
-            let remembered = query
-                .operation
-                .inspect_memo(|memo| memo.translation(query.view, source, id));
+            let (remembered, held) = query.operation.inspect_memo(|memo| {
+                let held = (memo.translations.len(), memo.declarations.len());
+                (memo.translation(query.view, source, id), held)
+            });
             if fails {
                 assert_eq!(query.check_ready(), Err(REFUSAL));
-                assert_eq!(remembered, None);
+                assert_eq!(held, (0, 0), "the refused lookup is the first one");
                 assert!(annotations(&query).is_err(), "the failure stays");
             } else {
                 assert_eq!(query.check_ready(), Ok(()));

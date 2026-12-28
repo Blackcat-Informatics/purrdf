@@ -303,7 +303,9 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   up before a cached block is evicted. It counts in
   `SegmentedEvidence::bookkeeping_bytes`. Peak memory is higher for a single
   source and for scans whose terms do not repeat, and lower for most layered
-  reads. Rows and their order are unchanged.
+  reads. More reads complete under a given ceiling, but a read that runs close to
+  its ceiling can now be refused, because it can read some blocks again. Rows and
+  their order are unchanged.
 - Planning over a `SegmentedStackQuery` reads fewer rows. A single source
   takes an exact statistic as the estimate for an unbound subject, and divides
   a join by the source's dictionary size, not by the terms planning happened

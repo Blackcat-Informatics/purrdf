@@ -2130,7 +2130,9 @@ fn cardinality_estimates_bound_the_scan_and_count_only_what_statistics_cannot() 
 /// source's annotation stream before its ordinary one, in that source's own order.
 /// Repeating a read within one query changes nothing.
 fn layered_annotation_reads_match_one_source_in_rows_and_order() {
-    use layered_annotations::{SHAPES, Source, effective, read, resident, sources, stack};
+    use layered_annotations::{
+        SHAPES, Source, declaration, effective, quad, read, resident, sources, stack,
+    };
     use purrdf_core::{QuadValues, SegmentedResidentHead, SegmentedStackQuery};
 
     const REIFIERS: usize = 24;
@@ -2153,8 +2155,38 @@ fn layered_annotation_reads_match_one_source_in_rows_and_order() {
         rows.sort();
         rows
     };
-    for (sealed, removals) in [(1, true), (4, false), (4, true), (5, true), (16, true)] {
-        let chronicle = sources(sealed, REIFIERS, removals);
+    // Every even source declares both reifiers, and every odd one removes them. The
+    // last declaration of `reifier/1` stays, so its old annotations apply again.
+    // `reifier/0` lapses in ten separate spans, more than one check remembers.
+    let rewritten = || {
+        let mut chronicle = vec![Source::default(); 20];
+        for (at, source) in chronicle.iter_mut().enumerate() {
+            for name in ["reifier/0", "reifier/1"] {
+                let binding = declaration(name, None);
+                if at % 2 == 0 {
+                    source.reifiers.push(binding);
+                } else if at != 19 || name == "reifier/0" {
+                    source.removed.push(binding);
+                }
+            }
+        }
+        for name in ["reifier/0", "reifier/1"] {
+            chronicle[0]
+                .annotations
+                .push(quad(name, "note/0", "object/0", None));
+            chronicle[2]
+                .annotations
+                .push(quad(name, "note/1", "object/1", None));
+        }
+        chronicle[1]
+            .ordinary
+            .push(quad("plain", "note/0", "object/0", None));
+        chronicle
+    };
+    let cases = [(1, true), (4, false), (4, true), (5, true), (16, true)]
+        .map(|(sealed, removals)| (removals, sources(sealed, REIFIERS, removals)));
+    for (removals, chronicle) in cases.into_iter().chain([(true, rewritten())]) {
+        let sealed = chronicle.len() - 1;
         let rows = effective(&chronicle);
         assert_eq!(
             removals,

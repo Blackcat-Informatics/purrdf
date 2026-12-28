@@ -886,10 +886,11 @@ is optional storage: when it cannot grow it starts over empty, and it gives its
 bytes back before the operation evicts a block or refuses a reservation. A
 residency refusal of the memo alone fails nothing. The memo does change which
 blocks were used last, so the blocks a query reads again can differ. The request
-and I/O byte limits count every such read, and the live-byte ceiling its record.
+and I/O byte limits count every such read, and the live-byte ceiling its record,
+so a query can be refused at limits under which it completes without the memo.
 Every other failure is the operation's failure. Only a completed lookup may
-prove absence. A read or admission failure never enters the memo, and the original operation and final descriptor checks
-still govern the result.
+prove absence. A read or admission failure never enters the memo, and the
+original operation and final descriptor checks still govern the result.
 The [stack memo benchmark](../benchmarks/segmented-removal-translation.md)
 records read requests, instructions, allocation traffic and peak memory.
 

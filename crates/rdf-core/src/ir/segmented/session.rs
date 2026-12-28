@@ -201,6 +201,21 @@ struct Budget {
 }
 impl Budget {
     fn reserve(self: &Arc<Self>, bytes: u64) -> Result<SegmentedReservation, SegmentedError> {
+        self.charge(bytes)?;
+        Ok(SegmentedReservation {
+            budget: Arc::clone(self),
+            bytes,
+            control: 0,
+            cache: None,
+            base: None,
+        })
+    }
+
+    /// Lock order: a holder of `State` can take this lock. Nothing takes `State`
+    /// while it holds this one, which covers arithmetic only: no value is dropped
+    /// and no foreign code runs under it. A reservation's drop takes this lock
+    /// alone, so blocks and reservations can be dropped under `State`.
+    fn charge(&self, bytes: u64) -> Result<(), SegmentedError> {
         let mut state = lock_read_state(&self.state);
         let requested = state
             .live
@@ -215,13 +230,7 @@ impl Budget {
         state.live = requested;
         state.peak = state.peak.max(requested);
         drop(state);
-        Ok(SegmentedReservation {
-            budget: Arc::clone(self),
-            bytes,
-            control: 0,
-            cache: None,
-            base: None,
-        })
+        Ok(())
     }
 }
 
@@ -274,23 +283,18 @@ impl crate::WorkspaceReservation for SegmentedReservation {
             return Ok(());
         }
         let growth = bytes - self.bytes;
-        if let Some(cache) = self.cache.as_ref().and_then(std::sync::Weak::upgrade) {
-            make_room(&mut lock_read_state(&cache), &self.budget, growth, None)?;
+        // This can be the last owner of `State`. Its drop returns the bytes of the
+        // cached blocks, so it comes after both guards.
+        let cache = self.cache.as_ref().and_then(std::sync::Weak::upgrade);
+        if let Some(cache) = &cache {
+            let mut state = lock_read_state(cache);
+            make_room(&mut state, &self.budget, growth, None)?;
+            // Still under `State`: no other reader takes the room before the charge.
+            self.budget.charge(growth)?;
+            drop(state);
+        } else {
+            self.budget.charge(growth)?;
         }
-        let mut state = lock_read_state(&self.budget.state);
-        let requested = state
-            .live
-            .checked_add(growth)
-            .ok_or(SegmentedError::AddressExhausted)?;
-        if requested > self.budget.limit {
-            return Err(SegmentedError::Residency {
-                requested,
-                limit: self.budget.limit,
-            });
-        }
-        state.live = requested;
-        state.peak = state.peak.max(requested);
-        drop(state);
         self.bytes = bytes;
         Ok(())
     }
@@ -570,12 +574,24 @@ fn reserve_workspace(
     base: &Arc<SegmentedReservation>,
     bytes: u64,
 ) -> Result<SegmentedReservation, SegmentedError> {
-    make_room(&mut lock_read_state(state), budget, bytes, None)?;
-    budget.reserve(bytes).map(|mut reservation| {
-        reservation.cache = Some(Arc::downgrade(state));
-        reservation.base = Some(Arc::clone(base));
-        reservation
-    })
+    let mut reservation = reserve_with_room(state, budget, bytes)?;
+    reservation.cache = Some(Arc::downgrade(state));
+    reservation.base = Some(Arc::clone(base));
+    Ok(reservation)
+}
+
+/// Reclaim and charge under one hold of `State`. Every growth of the account runs
+/// under that lock, so no other reader takes the room in between.
+fn reserve_with_room(
+    state: &Mutex<State>,
+    budget: &Arc<Budget>,
+    bytes: u64,
+) -> Result<SegmentedReservation, SegmentedError> {
+    let mut state = lock_read_state(state);
+    make_room(&mut state, budget, bytes, None)?;
+    let reservation = budget.reserve(bytes);
+    drop(state);
+    reservation
 }
 
 /// Snapshot evidence shares the bounded ledger allocation. Its exact prefix and
@@ -947,8 +963,7 @@ impl SegmentedOperation {
         let descriptor = (|| {
             let bytes = u64::try_from(size_of::<SegmentedSession>())
                 .map_err(|_| SegmentedError::AddressExhausted)?;
-            make_room(&mut lock_read_state(&self.state), &self.budget, bytes, None)?;
-            self.budget.reserve(bytes)
+            reserve_with_room(&self.state, &self.budget, bytes)
         })()
         .or_else(|error| latch_error(&self.state, error))?;
         let identity = (|| {

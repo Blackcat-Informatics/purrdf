@@ -119,16 +119,30 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   address of a term in each source it searched, or its proven absence there. It
   also remembers whether a reifier is declared in a graph, and as of which
   sources it was. The first annotation of a reifier probes the reifier streams
-  from the oldest source; further annotations of it probe none. The same entries
+  from the oldest source; further annotations of it probe none. A term not seen
+  before is still looked up by value once in each source searched. A declaration
+  that lapsed in more than eight separate spans of sources is answered but not
+  remembered. The same entries
   serve repeated reads, such as the inner pattern of a `FILTER NOT EXISTS`. The
   memo is charged to the query's live-byte ceiling and holds at most half of
   it, the least share that loses no answer in the
-  [measured reads](../../docs/benchmarks/segmented-removal-translation.md). When
+  [measured reads](../../docs/benchmarks/segmented-removal-translation.md) of
+  stacks with removals. When
   it cannot grow, it starts over empty. A read or reservation that needs bytes
   takes the memo's before it evicts a block, so the memo's own bytes displace no
   block and refuse nothing. Fewer lookups do change which blocks were used last.
   A read can therefore fetch some blocks again. Those requests count against its
   request and I/O byte limits, and their records against its live-byte ceiling.
+  A read that completes without the memo can therefore be refused at the same
+  limits. The largest measured case is the ordinary pattern over 16 images and a
+  head without removals, with 64 cache blocks. It takes 4,354 requests in place of
+  3,568, the request ledger doubles its buffer at 4,096, and the least live-byte
+  ceiling that completes rises from 292,872 to 393,584 bytes. Over 73,632 runs of
+  52 reads on 16 stacks, 37,710 complete with the memo and 31,062 before it, and 83
+  that completed before are refused. Give a query that runs close to its live-byte
+  ceiling more room. Under a tight ceiling the memo is given up again and again,
+  and removal checks then repeat lookups by value. The fixed charge of each
+  operation is 184 bytes higher.
   Peak memory is higher where the memo saves few requests: by 1.3% to 15.1% in
   the measured reads of a single source, by 6.7% in one layered read, and by
   20.9% in a scan whose terms do not repeat, which pays for entries it uses once.

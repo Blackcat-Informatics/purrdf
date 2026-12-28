@@ -201,49 +201,43 @@ impl<T: Eq + std::hash::Hash> Seen<T> {
     }
 }
 
+/// The most merged spans one declaration check collects.
+///
+/// Two merged spans have at least one source between them, and the last one ends
+/// at a later source that removes, so a stack of `n` sources has at most `n / 2`.
+/// This holds every span of sixteen sealed layers under a head. In a deeper stack
+/// more spans need a declaration written and removed in turn nine times.
+const LAPSED_SPANS: usize = 8;
+
 /// The spans over which removed declarations of one reifier applied, merged as
 /// they arrive in ascending order of their first source.
 ///
-/// Only the memo needs them, so a residency refusal gives them up and the check
-/// that collects them goes on.
+/// Only the memo needs them, so they are held inline and charge nothing: a check
+/// that reads further sources evicts no block for them. When they do not fit, the
+/// check gives the same answer and is not remembered.
 #[derive(Default)]
 struct Lapsed {
-    spans: Vec<LapsedSpan>,
-    storage: Option<QueryStorage>,
-    refused: bool,
+    spans: [LapsedSpan; LAPSED_SPANS],
+    len: usize,
+    exceeded: bool,
 }
 
 impl Lapsed {
-    fn push(
-        &mut self,
-        span: LapsedSpan,
-        operation: &SegmentedOperation,
-    ) -> Result<(), SegmentedError> {
-        if self.refused {
-            return Ok(());
-        }
-        if let Some(last) = self.spans.last_mut()
+    fn push(&mut self, span: LapsedSpan) {
+        if let Some(last) = self.spans[..self.len].last_mut()
             && span.start <= last.end
         {
             last.end = last.end.max(span.end);
-            return Ok(());
+        } else if let Some(free) = self.spans.get_mut(self.len) {
+            *free = span;
+            self.len += 1;
+        } else {
+            self.exceeded = true;
         }
-        let storage = match &mut self.storage {
-            Some(storage) => storage,
-            storage => storage.insert(QueryStorage::new(operation)?),
-        };
-        match storage.run(|memory| memory.reserve_for_push(&mut self.spans)) {
-            Ok(()) => self.spans.push(span),
-            Err(SegmentedError::Residency { .. } | SegmentedError::PinnedBlocks) => {
-                self.refused = true;
-            }
-            Err(error) => return Err(error),
-        }
-        Ok(())
     }
 
     fn spans(&self) -> Option<&[LapsedSpan]> {
-        (!self.refused).then_some(self.spans.as_slice())
+        (!self.exceeded).then_some(&self.spans[..self.len])
     }
 }
 
@@ -667,7 +661,7 @@ impl SegmentedStackQuery<'_> {
                     break 'sources;
                 };
                 applied |= (source..removed).contains(&layer);
-                lapsed.push(source..removed, &self.operation)?;
+                lapsed.push(source..removed);
             }
         }
         // A failed probe ends its rows early. Nothing found before it is an answer.
