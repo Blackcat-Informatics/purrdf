@@ -5,9 +5,10 @@
 
 //! Property-path regression benchmarks.
 //!
-//! `path_range/large_exact_coprime_cycles` powers a large exact range. The start node fans into cycles of pairwise-coprime lengths. Their combined frontier
-//! period is the product of those lengths, while the binary-power evaluator is bounded by
-//! graph nodes and the 32 bits of the range exponent.
+//! `path_range/large_exact_coprime_cycles` powers a large exact range. The start node
+//! fans into cycles of pairwise-coprime lengths. Their combined frontier period is the
+//! product of those lengths, while the binary-power evaluator is bounded by graph nodes
+//! and the 32 bits of the range exponent.
 //!
 //! `path_endpoints` reads part trees through `partOf+` with a constant start, with a start
 //! or an end that another pattern binds to one node, and with every start or end bound.

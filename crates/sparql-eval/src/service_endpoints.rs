@@ -327,8 +327,14 @@ impl<I: purrdf_core::ViewTermId> EndpointFrames<I> {
         Ok(())
     }
 
+    /// Drop the frames above `depth`. With none left, the array and its grant are
+    /// released, the array first, so that an operator's records hold no memory after it.
     pub(crate) fn truncate(&mut self, depth: usize) {
         self.frames.truncate(depth);
+        if self.frames.is_empty() {
+            self.frames = Vec::new();
+            self.allocation = None;
+        }
     }
 
     pub(crate) fn clone_admitted(
@@ -1292,14 +1298,6 @@ fn binding_for<'c, I>(
     frame_for(frames, variable).map(|frame| &frame.binding)
 }
 
-/// Evaluate `right`, the right operand of a group join, an `OPTIONAL` or a `MINUS` whose
-/// left operand produced `left`, with every variable-endpoint `SERVICE` in a direct
-/// position of `right` answered over the endpoints `left` binds, and every property path
-/// in a direct position evaluated at the nodes `left` binds. `role` names the operator.
-///
-/// # Errors
-///
-/// Whatever evaluating `right` raises.
 /// Setup owns the depth before any fallible append can call caller admission.
 struct EndpointDepth(usize);
 impl<D: DatasetView + Sync> crate::eval::ResidentAbort<D> for EndpointDepth {
@@ -1308,10 +1306,21 @@ impl<D: DatasetView + Sync> crate::eval::ResidentAbort<D> for EndpointDepth {
     }
 }
 
+/// Evaluate `right`, the right operand of a group join, an `OPTIONAL` or a `MINUS` whose
+/// left operand produced `left`, with every variable-endpoint `SERVICE` in a direct
+/// position of `right` answered over the endpoints `left` binds, and every property path
+/// in a direct position evaluated at the nodes `left` binds. `role` names the operator.
+/// `ordered` states that the rows of `right` reach the result in their own order, as in a
+/// join that runs its right operand first.
+///
+/// # Errors
+///
+/// Whatever evaluating `right` raises.
 pub(crate) fn enter_right_operand<D: DatasetView + Sync>(
     left: &SolutionSeq<D::Id>,
     right: &GraphPattern,
     role: FrameRole,
+    ordered: bool,
     ctx: &mut EvalCtx<'_, D>,
 ) -> Result<usize, EvalError> {
     let depth = enter_endpoints(left, right, role, ctx)?;
@@ -1319,7 +1328,7 @@ pub(crate) fn enter_right_operand<D: DatasetView + Sync>(
         child: Some(EndpointDepth(depth)),
         ctx,
     };
-    crate::path::enter_bound_paths(left, right, guard.ctx)?;
+    crate::path::enter_bound_paths(left, right, ordered, guard.ctx)?;
     // The caller publishes this depth immediately, as below.
     let _ = guard.child.take();
     Ok(depth)

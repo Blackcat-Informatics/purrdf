@@ -41,6 +41,19 @@ pub(crate) struct BoundPath<I> {
     path: usize,
     end: PathEnd,
     nodes: BoundNodes<I>,
+    /// Whether the operand's rows reach the result in their own order: the join runs
+    /// its right operand first and keeps the order of the operand holding the path.
+    ordered: bool,
+}
+
+/// Whether any record of `path` was made where the path's own row order reaches the
+/// result.
+pub(super) fn ordered_ends<'c, I: 'c>(
+    mut frames: impl Iterator<Item = &'c BoundPath<I>>,
+    path: &PropertyPathExpression,
+) -> bool {
+    let path = std::ptr::from_ref(path) as usize;
+    frames.any(|frame| frame.path == path && frame.ordered)
 }
 
 /// The smallest recorded node set for one endpoint of `path`. Nested joins can each
@@ -75,22 +88,52 @@ fn column_nodes<I: ViewTermId>(
         if let Some(SolutionTerm::Existing(node)) = row[column]
             && nodes.last() != Some(&node)
         {
+            // Duplicates go before the array grows, so that its capacity follows the
+            // distinct nodes and not the rows: it grows only while more than half of
+            // it is distinct.
+            if nodes.len() == nodes.capacity() {
+                nodes.as_mut_slice().sort_unstable();
+                nodes.dedup();
+            }
             nodes.push(node)?;
         }
     }
     nodes.as_mut_slice().sort_unstable();
     nodes.dedup();
-    SharedWorkspace::new_admitted(nodes, workspace).map(Some)
+    // The record keeps exactly its nodes.
+    let mut exact = AdmittedVec::with_capacity(nodes.len(), workspace)?;
+    for &node in &nodes {
+        exact.push_reserved(node);
+    }
+    drop(nodes);
+    SharedWorkspace::new_admitted(exact, workspace).map(Some)
+}
+
+/// Live bytes a record needs beyond its nodes: its frame slot and the header of its shared
+/// node array.
+const RECORD_MARGIN: u64 = 4096;
+
+/// Whether the live-byte limit leaves room to record a column of `rows` rows: the array
+/// that collects its nodes, which compaction keeps within twice the distinct nodes, the
+/// exact copy, and [`RECORD_MARGIN`]. A record is optional: without the room, the path is
+/// evaluated over the whole relation, as if no join bound it.
+fn room_for_record<I>(rows: usize, workspace: &crate::WorkspaceCapability) -> bool {
+    let bytes = (rows as u64).saturating_mul(3 * size_of::<I>() as u64);
+    workspace
+        .live_room()
+        .is_none_or(|room| room >= bytes.saturating_add(RECORD_MARGIN))
 }
 
 /// Record, for every path in a direct position of `operand`, the nodes `left` binds its
-/// variable endpoints to. The caller owns the frame depth and drops the records with it.
+/// variable endpoints to. `ordered` states that the rows of `operand` reach the result in
+/// their own order. The caller owns the frame depth and drops the records with it.
 ///
 /// Evidence reports what a query consulted, so an execution that collects it keeps the
 /// whole relation.
 pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
     left: &SolutionSeq<D::Id>,
     operand: &GraphPattern,
+    ordered: bool,
     ctx: &mut EvalCtx<'_, D>,
 ) -> Result<(), EvalError> {
     if ctx.evidence_input.is_some() || left.schema.is_empty() || !ctx.may_hold_path(operand) {
@@ -104,9 +147,9 @@ pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
     // The columns read so far: every path that names one shares its nodes.
     let mut columns: AdmittedVec<(usize, Option<BoundNodes<D::Id>>)> = AdmittedVec::new(&growth);
     while let Some(node) = next.take().or_else(|| pending.pop()) {
-        // Dropping rows must not change what a stateful expression draws for the rest.
-        let pure =
-            |expression| crate::parallel::is_parallel_safe(expression, ctx.safety_registries());
+        // Dropping rows must not change what a stateful expression draws for the rest. In
+        // a substituted copy an `EXISTS` placeholder is judged by the body it stands for.
+        let pure = |expression| ctx.expression_is_parallel_safe(expression);
         let children: &[&GraphPattern] = match node {
             GraphPattern::Path {
                 subject: TermPattern::Variable(subject),
@@ -121,7 +164,11 @@ pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
                     let nodes = if let Some((_, nodes)) = known {
                         nodes.clone()
                     } else {
-                        let nodes = column_nodes(left, column, &growth)?;
+                        let nodes = if room_for_record::<D::Id>(left.rows.len(), &growth) {
+                            column_nodes(left, column, &growth)?
+                        } else {
+                            None
+                        };
                         columns.push((column, nodes.clone()))?;
                         nodes
                     };
@@ -131,6 +178,7 @@ pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
                                 path: std::ptr::from_ref(path) as usize,
                                 end,
                                 nodes,
+                                ordered,
                             },
                             &growth,
                         )?;
@@ -187,7 +235,10 @@ pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
 ///
 /// The join still runs as written, in the row order of the path. An inline table of
 /// several objects would reorder the derivations of a repetition-free path, so the object
-/// qualifies only for a single row.
+/// qualifies only for a single row. Evaluating the table first holds it while the path is
+/// evaluated, so it is done only where the execution admits holdings that save work
+/// ([`crate::WorkspaceCapability::admits_extra_holdings`]); otherwise the join keeps its
+/// operand order.
 pub(crate) fn binds_left_path<D: DatasetView + Sync>(
     left: &GraphPattern,
     right: &GraphPattern,
@@ -218,5 +269,7 @@ pub(crate) fn binds_left_path<D: DatasetView + Sync>(
                     .all(|row| row.get(column).is_some_and(Option::is_some))
             })
     };
-    ctx.evidence_input.is_none() && (binds(subject) || bindings.len() == 1 && binds(object))
+    ctx.evidence_input.is_none()
+        && ctx.growth.admits_extra_holdings()
+        && (binds(subject) || bindings.len() == 1 && binds(object))
 }
