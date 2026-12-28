@@ -199,25 +199,31 @@ impl StackMemo {
     }
 
     /// Remember a completed declaration check if there is room. `lapsed` holds
-    /// ascending disjoint spans, or is `None` while a declaration applies.
+    /// ascending disjoint spans in two parts, or is `None` while a declaration
+    /// applies.
     pub(super) fn remember_declaration(
         &mut self,
         view: ViewKey,
         reifier: GlobalTermId,
         graph: Option<GlobalTermId>,
-        lapsed: Option<&[LapsedSpan]>,
+        lapsed: Option<[&[LapsedSpan]; 2]>,
     ) -> Result<(), SegmentedError> {
-        let spans = lapsed.unwrap_or_default();
+        let [first, rest] = lapsed.unwrap_or_default();
+        let spans = first
+            .len()
+            .checked_add(rest.len())
+            .ok_or(StorageError::SizeOverflow)?;
         if self.declaration_lapsed(view, reifier, graph, 0).is_none()
             && self.admit(Growth {
                 declarations: 1,
-                lapsed: spans.len(),
+                lapsed: spans,
                 ..Growth::default()
             })?
         {
             let key = (view, reifier, graph);
             let start = self.lapsed.len();
-            self.lapsed.extend_from_slice(spans);
+            self.lapsed.extend_from_slice(first);
+            self.lapsed.extend_from_slice(rest);
             let lapsed = lapsed.map(|_| start..self.lapsed.len());
             self.declarations
                 .insert_unique(hash_of(&key), Declaration { key, lapsed }, |entry| {
@@ -300,6 +306,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use super::super::view::{LAPSED_SPANS, Lapsed};
     use super::super::{SegmentedOperation, SegmentedStackQuery};
     use super::*;
     use crate::ir::segmented::{SegmentedBytes, SegmentedProvider, SegmentedSnapshot};
@@ -345,9 +352,13 @@ mod tests {
 
     /// Four sealed layers that each remove one note of the layer before, and a
     /// head. The notes of a reifier are spread over all of them; the head or the
-    /// oldest layer declares it. With `lapsed` the oldest layer declares every
-    /// reifier and the head removes every declaration.
-    fn snapshot(enabled: &Arc<AtomicBool>, lapsed: bool) -> SegmentedStackSnapshot {
+    /// oldest layer declares it.
+    ///
+    /// With `lapsed` spans, the oldest layer declares every reifier and the head
+    /// removes every declaration. For more than one span the stack is deeper: every
+    /// second source declares each reifier again and the one after it removes that.
+    fn snapshot(enabled: &Arc<AtomicBool>, lapsed: usize) -> SegmentedStackSnapshot {
+        let last = (2 * lapsed).saturating_sub(1).max(4);
         let note = |reifier: usize, note: usize| {
             [
                 iri(&format!("reifier/{reifier}")),
@@ -362,14 +373,14 @@ mod tests {
         };
         let mut stack = SegmentedStack::default();
         let mut layers = Vec::new();
-        for source in 0..=4 {
+        for source in 0..=last {
             let mut removals = RdfDatasetBuilder::new();
-            if source > 0 {
+            if (1..=4).contains(&source) {
                 let [s, p, o] =
                     note(source, source - 1).map(|value| removals.intern_value(&value).unwrap());
                 removals.push_quad(s, p, o, None).unwrap();
             }
-            if lapsed && source == 4 {
+            if lapsed > 0 && (source == last || (source % 2 == 1 && source / 2 + 1 < lapsed)) {
                 let p = removals
                     .intern_value(&TermValue::iri(purrdf_iri::vocab::rdf::REIFIES))
                     .unwrap();
@@ -382,14 +393,19 @@ mod tests {
             let metadata =
                 SegmentedLayerMetadata::new((source > 0).then(|| removals.freeze().unwrap()), None)
                     .unwrap();
-            let declared = (0..REIFIERS)
-                .filter(|reifier| [0, if lapsed { 0 } else { 4 }][reifier % 2] == source);
+            let declared = (0..REIFIERS).filter(|reifier| {
+                if lapsed == 0 {
+                    [0, last][reifier % 2] == source
+                } else {
+                    source % 2 == 0 && source / 2 < lapsed
+                }
+            });
             let notes = (0..REIFIERS).flat_map(|reifier| {
                 (0..NOTES)
                     .filter(move |index| index % 5 == source)
                     .map(move |index| note(reifier, index))
             });
-            if source == 4 {
+            if source == last {
                 let mut head = RdfDatasetBuilder::new();
                 for reifier in declared {
                     let s = head.intern_value(&note(reifier, 0)[0]).unwrap();
@@ -462,28 +478,47 @@ mod tests {
         Ok(rows)
     }
 
+    /// Every row: the annotations of every reifier, then the ordinary rows.
+    fn every_row(
+        query: &SegmentedStackQuery<'_>,
+    ) -> Result<Vec<(usize, TermValue)>, SegmentedError> {
+        let mut rows = annotations(query)?;
+        let ordinary: Vec<_> = query.quads().collect();
+        query.check_ready()?;
+        for row in ordinary {
+            rows.push((REIFIERS, query.term_value(row.o)?.value().clone()));
+        }
+        Ok(rows)
+    }
+
     fn work(query: &SegmentedStackQuery<'_>) -> (usize, usize) {
         query.operation.with_memo(|memo| Ok(memo.work)).unwrap()
     }
 
     /// Lookups by value follow the distinct terms and sources, and declaration
-    /// probes the distinct reifiers: reading the same rows again adds neither.
+    /// probes the distinct reifiers: reading the same rows again adds neither. The
+    /// number of spans in which a declaration lapsed does not matter.
     #[test]
     fn lookups_and_probes_follow_distinct_keys_not_rows() {
-        let snapshot = snapshot(&Arc::default(), false);
-        let query = snapshot.query(limits(4_000_000)).unwrap();
-        let rows = annotations(&query).unwrap();
-        // Each removal takes the one note of its layer's predecessor.
-        assert_eq!(rows.len(), REIFIERS * NOTES - 4);
-        let (lookups, probes) = work(&query);
-        let distinct = query
-            .operation
-            .with_memo(|memo| Ok(memo.translations.len()))
-            .unwrap();
-        assert_eq!(lookups, distinct, "one lookup for each term and source");
-        assert!(probes <= REIFIERS * query.source_count());
-        assert_eq!(annotations(&query).unwrap(), rows);
-        assert_eq!(work(&query), (lookups, probes));
+        for lapsed in [0, 1, 9, 13] {
+            let snapshot = snapshot(&Arc::default(), lapsed);
+            let query = snapshot.query(limits(4_000_000)).unwrap();
+            let rows = every_row(&query).unwrap();
+            // Each removal takes the one note of its layer's predecessor.
+            assert_eq!(rows.len(), REIFIERS * NOTES - 4);
+            let (lookups, probes) = work(&query);
+            let distinct = query
+                .operation
+                .with_memo(|memo| Ok(memo.translations.len()))
+                .unwrap();
+            assert_eq!(lookups, distinct, "one lookup for each term and source");
+            assert!(
+                probes <= REIFIERS * query.source_count(),
+                "{probes} probes for {lapsed} spans"
+            );
+            assert_eq!(every_row(&query).unwrap(), rows);
+            assert_eq!(work(&query), (lookups, probes));
+        }
     }
 
     /// The smallest live-byte ceiling that completes the read has no room for the
@@ -492,20 +527,11 @@ mod tests {
     /// declarations were all removed.
     #[test]
     fn a_ceiling_without_room_for_the_memo_keeps_every_row() {
-        for lapsed in [false, true] {
+        for lapsed in [0, 1] {
             let snapshot = snapshot(&Arc::default(), lapsed);
             let run = |live_bytes| {
                 let query = snapshot.query(limits(live_bytes))?;
-                let read = || {
-                    let mut rows = annotations(&query)?;
-                    let ordinary: Vec<_> = query.quads().collect();
-                    query.check_ready()?;
-                    for row in ordinary {
-                        rows.push((REIFIERS, query.term_value(row.o)?.value().clone()));
-                    }
-                    Ok::<_, SegmentedError>(rows)
-                };
-                Ok::<_, SegmentedError>((read()?, read()?, work(&query)))
+                Ok::<_, SegmentedError>((every_row(&query)?, every_row(&query)?, work(&query)))
             };
             let (rows, again, roomy) = run(4_000_000).unwrap();
             assert_eq!(rows, again);
@@ -513,14 +539,7 @@ mod tests {
             // ordinary once that declaration is removed; the head's never had one.
             assert_eq!(rows.len(), REIFIERS * NOTES - 4);
             let ordinary = rows.iter().filter(|row| row.0 == REIFIERS).count();
-            assert_eq!(
-                ordinary,
-                if lapsed {
-                    REIFIERS * (NOTES - 1) - 4
-                } else {
-                    0
-                }
-            );
+            assert_eq!(ordinary, lapsed * (REIFIERS * (NOTES - 1) - 4));
             let (mut refused, mut admitted) = (0, 4_000_000);
             while admitted - refused > 1 {
                 let middle = refused + (admitted - refused) / 2;
@@ -546,7 +565,7 @@ mod tests {
     /// A reservation that needs the memo's bytes takes them and evicts no block.
     #[test]
     fn the_memo_gives_way_before_a_cached_block() {
-        let snapshot = snapshot(&Arc::default(), false);
+        let snapshot = snapshot(&Arc::default(), 0);
         let query = snapshot
             .query(SegmentedReadLimits::new(
                 4_000_000,
@@ -570,9 +589,9 @@ mod tests {
         assert_eq!(annotations(&query).unwrap(), rows);
     }
 
-    /// The spans of a removed declaration need a second buffer, and the spare live
-    /// bytes can hold the first one only. With every number of spare bytes the memo
-    /// remembers the check whole, or keeps nothing and returns what it took.
+    /// A declaration that lapsed in more spans than a check holds inline needs a
+    /// list, and then two buffers of the memo. With every number of spare live bytes
+    /// the memo remembers every span, or nothing is kept and its bytes come back.
     #[test]
     fn a_partly_admitted_declaration_is_given_up() {
         // Buffer sizes are multiples of eight, so no window lies between two steps.
@@ -582,28 +601,45 @@ mod tests {
             other => panic!("no byte is admitted: {other:?}"),
         };
         let reifier = GlobalTermId::from_index(0).unwrap();
-        let (mut remembered, mut given_up) = (0, 0);
+        let (mut remembered, mut given_up, mut without_list) = (0, 0, 0);
         for spare in (0..4096).step_by(STEP) {
             let operation = SegmentedOperation::new(limits(base + spare)).unwrap();
+            let live = operation.evidence(()).live_bytes();
+            // Every even source up to the last one.
+            let mut lapsed = Lapsed::default();
+            for at in 0..=LAPSED_SPANS + 1 {
+                lapsed.push(2 * at..2 * at + 1, &operation).unwrap();
+            }
+            let Some(spans) = lapsed.spans() else {
+                assert_eq!(operation.evidence(()).live_bytes(), live);
+                without_list += 1;
+                continue;
+            };
             let (known, bytes) = operation
                 .with_memo(|memo| {
                     let view = memo.open_view()?;
-                    memo.remember_declaration(view, reifier, None, Some(&[0..1, 2..3]))?;
-                    Ok((
-                        memo.declaration_lapsed(view, reifier, None, 0),
-                        memo.bytes(),
-                    ))
+                    memo.remember_declaration(view, reifier, None, Some(spans))?;
+                    let known: Vec<_> = (0..=2 * LAPSED_SPANS + 3)
+                        .filter_map(|source| memo.declaration_lapsed(view, reifier, None, source))
+                        .collect();
+                    Ok((known, memo.bytes()))
                 })
                 .unwrap();
-            if known == Some(true) {
+            if known.is_empty() {
+                assert_eq!(bytes, 0, "{spare} spare bytes");
+                given_up += 1;
+            } else {
+                assert!(
+                    known
+                        .iter()
+                        .enumerate()
+                        .all(|(at, &known)| known == (at % 2 == 0))
+                );
                 assert!(bytes > 0 && bytes <= (base + spare) / CEILING_SHARE);
                 remembered += 1;
-            } else {
-                assert_eq!((known, bytes), (None, 0), "{spare} spare bytes");
-                given_up += 1;
             }
         }
-        assert!(remembered > 0 && given_up > 0);
+        assert!(remembered > 0 && given_up > 0 && without_list > 0);
     }
 
     /// A lookup that a provider failure ends is not an absence. The same lookup
@@ -611,7 +647,7 @@ mod tests {
     #[test]
     fn a_failed_read_is_never_remembered() {
         let enabled = Arc::new(AtomicBool::new(false));
-        let snapshot = snapshot(&enabled, false);
+        let snapshot = snapshot(&enabled, 0);
         let source = SegmentedStackSource::Layer(0);
         for fails in [true, false] {
             let query = snapshot.query(limits(4_000_000)).unwrap();

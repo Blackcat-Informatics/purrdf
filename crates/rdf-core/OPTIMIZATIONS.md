@@ -121,14 +121,16 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   sources it was. The first annotation of a reifier probes the reifier streams
   from the oldest source; further annotations of it probe none. A term not seen
   before is still looked up by value once in each source searched. A declaration
-  that lapsed in more than eight separate spans of sources is answered but not
-  remembered. The same entries
-  serve repeated reads, such as the inner pattern of a `FILTER NOT EXISTS`. The
-  memo is charged to the query's live-byte ceiling and holds at most half of
-  it, the least share that loses no answer in the
+  is remembered whatever the number of separate spans of sources in which it
+  lapsed, while the memo has room. The check itself holds eight spans without a
+  reservation, which is enough for 16 images and a head. Further spans go to a
+  list on the live-byte account that can evict a block. If the list has no room,
+  the check gives the same answer and is not remembered. The same entries serve
+  repeated reads, such as the inner pattern of a `FILTER NOT EXISTS`. The memo is
+  charged to the query's live-byte ceiling and holds at most half of it, the least
+  share that loses no answer in the
   [measured reads](../../docs/benchmarks/segmented-removal-translation.md) of
-  stacks with removals. When
-  it cannot grow, it starts over empty. A read or reservation that needs bytes
+  stacks with removals. When it cannot grow, it starts over empty. A read or reservation that needs bytes
   takes the memo's before it evicts a block, so the memo's own bytes displace no
   block and refuse nothing. Fewer lookups do change which blocks were used last.
   A read can therefore fetch some blocks again. Those requests count against its

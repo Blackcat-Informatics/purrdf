@@ -201,43 +201,76 @@ impl<T: Eq + std::hash::Hash> Seen<T> {
     }
 }
 
-/// The most merged spans one declaration check collects.
+/// The merged spans that one declaration check holds without a reservation.
 ///
 /// Two merged spans have at least one source between them, and the last one ends
 /// at a later source that removes, so a stack of `n` sources has at most `n / 2`.
 /// This holds every span of sixteen sealed layers under a head. In a deeper stack
 /// more spans need a declaration written and removed in turn nine times.
-const LAPSED_SPANS: usize = 8;
+pub(super) const LAPSED_SPANS: usize = 8;
 
 /// The spans over which removed declarations of one reifier applied, merged as
 /// they arrive in ascending order of their first source.
 ///
-/// Only the memo needs them, so they are held inline and charge nothing: a check
-/// that reads further sources evicts no block for them. When they do not fit, the
-/// check gives the same answer and is not remembered.
+/// The first `LAPSED_SPANS` are held inline and charge nothing. Only those after
+/// them go to a list on the query's live-byte account. The list reserves as any
+/// workspace does: it takes the memo's bytes first, and then it can evict a block.
+///
+/// Only the memo needs the spans. A residency refusal of the list therefore gives
+/// up all of them, and the check that collects them goes on to the same answer.
 #[derive(Default)]
-struct Lapsed {
-    spans: [LapsedSpan; LAPSED_SPANS],
+pub(super) struct Lapsed {
+    inline: [LapsedSpan; LAPSED_SPANS],
     len: usize,
-    exceeded: bool,
+    // The list dies before its admission owner.
+    list: Vec<LapsedSpan>,
+    storage: Option<QueryStorage>,
+    refused: bool,
 }
 
 impl Lapsed {
-    fn push(&mut self, span: LapsedSpan) {
-        if let Some(last) = self.spans[..self.len].last_mut()
+    pub(super) fn push(
+        &mut self,
+        span: LapsedSpan,
+        operation: &SegmentedOperation,
+    ) -> Result<(), SegmentedError> {
+        if self.refused {
+            return Ok(());
+        }
+        let last = match self.list.last_mut() {
+            Some(last) => Some(last),
+            None => self.inline[..self.len].last_mut(),
+        };
+        if let Some(last) = last
             && span.start <= last.end
         {
             last.end = last.end.max(span.end);
-        } else if let Some(free) = self.spans.get_mut(self.len) {
+            return Ok(());
+        }
+        if let Some(free) = self.inline.get_mut(self.len) {
             *free = span;
             self.len += 1;
-        } else {
-            self.exceeded = true;
+            return Ok(());
         }
+        let storage = match &mut self.storage {
+            Some(storage) => storage,
+            storage => storage.insert(QueryStorage::new(operation)?),
+        };
+        match storage.run(|memory| memory.reserve_for_push(&mut self.list)) {
+            Ok(()) => self.list.push(span),
+            Err(SegmentedError::Residency { .. } | SegmentedError::PinnedBlocks) => {
+                self.list = Vec::new();
+                self.storage = None;
+                self.refused = true;
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
-    fn spans(&self) -> Option<&[LapsedSpan]> {
-        (!self.exceeded).then_some(&self.spans[..self.len])
+    /// Every span, in two ascending parts, or `None` when they were given up.
+    pub(super) fn spans(&self) -> Option<[&[LapsedSpan]; 2]> {
+        (!self.refused).then_some([&self.inline[..self.len], &self.list])
     }
 }
 
@@ -626,7 +659,9 @@ impl SegmentedStackQuery<'_> {
     ///
     /// The first row of a reifier in a graph probes the reifier streams from the
     /// oldest source until a surviving declaration, so in the worst case all of
-    /// them. The memo then answers for every layer.
+    /// them. The memo then answers for every layer, while it has room for the check
+    /// and, past `LAPSED_SPANS` spans, the list of `Lapsed` had room too. Otherwise
+    /// the next row probes again.
     fn declaration_lapsed(
         &self,
         layer: usize,
@@ -661,19 +696,23 @@ impl SegmentedStackQuery<'_> {
                     break 'sources;
                 };
                 applied |= (source..removed).contains(&layer);
-                lapsed.push(source..removed);
+                lapsed.push(source..removed, &self.operation)?;
             }
         }
         // A failed probe ends its rows early. Nothing found before it is an answer.
         self.operation.ready()?;
-        let spans = if applies {
-            Some(None)
-        } else {
-            lapsed.spans().map(Some)
-        };
-        if let Some(spans) = spans {
+        let remember = |spans| {
             self.operation
-                .with_memo(|memo| memo.remember_declaration(self.view, reifier, graph, spans))?;
+                .with_memo(|memo| memo.remember_declaration(self.view, reifier, graph, spans))
+        };
+        if applies {
+            // No span is needed, so the memo can have the list's bytes.
+            drop(lapsed);
+            remember(None)?;
+        } else if let Some(spans) = lapsed.spans() {
+            // The list holds the only copy of its spans, so it stays until the memo
+            // has them, and goes when this check returns.
+            remember(Some(spans))?;
         }
         Ok(applied && !applies)
     }

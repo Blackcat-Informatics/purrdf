@@ -2157,7 +2157,8 @@ fn layered_annotation_reads_match_one_source_in_rows_and_order() {
     };
     // Every even source declares both reifiers, and every odd one removes them. The
     // last declaration of `reifier/1` stays, so its old annotations apply again.
-    // `reifier/0` lapses in ten separate spans, more than one check remembers.
+    // `reifier/0` lapses in ten separate spans, more than a check holds inline, and
+    // has an annotation in the first two and in the last.
     let rewritten = || {
         let mut chronicle = vec![Source::default(); 20];
         for (at, source) in chronicle.iter_mut().enumerate() {
@@ -2178,6 +2179,9 @@ fn layered_annotation_reads_match_one_source_in_rows_and_order() {
                 .annotations
                 .push(quad(name, "note/1", "object/1", None));
         }
+        chronicle[18]
+            .annotations
+            .push(quad("reifier/0", "note/2", "object/2", None));
         chronicle[1]
             .ordinary
             .push(quad("plain", "note/0", "object/0", None));

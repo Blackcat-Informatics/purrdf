@@ -104,7 +104,9 @@ impl State {
     }
 
     /// Free live bytes: first those of the stack memo, then those of one block.
-    /// What a query remembers therefore evicts no block, and refuses nothing.
+    /// What a query remembers therefore evicts no block, and refuses nothing. The
+    /// list that a declaration check with many spans collects is not in the memo:
+    /// it is a workspace reservation, and those can evict a block.
     /// A block is evicted only where `blocks` allows it.
     pub(super) fn free_bytes(&mut self, blocks: bool) -> Result<bool, SegmentedError> {
         Ok(self.memo.release()? || (blocks && self.evict_one()?))
