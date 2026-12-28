@@ -69,8 +69,8 @@ GIT_CLIFF_VERSION := 2.13.1
 # binaryen (wasm-opt / wasm-dis) is pinned so the optimized npm artifact is
 # byte-reproducible across machines. `wasm-pkg` hard-fails if the local wasm-opt
 # does not report this version, exactly like the git-cliff pin above. The CI
-# wasm-toolchain composite action reads this same value, so the pin lives in one
-# place.
+# binaryen-toolchain composite action reads this same value, so the pin lives in
+# one place.
 BINARYEN_VERSION := 130
 
 # mdbook-i18n-helpers — the gettext preprocessor, the .pot extractor and the

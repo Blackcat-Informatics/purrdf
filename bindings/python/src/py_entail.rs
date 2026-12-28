@@ -725,11 +725,12 @@ fn justify(
 /// proof claims — so a proof whose stated conclusion its own premises do not license
 /// shows up as differing lines rather than a silent `checked true`.
 ///
-/// Raises `ValueError` for `RDF` and `RDFS`, four of whose rules conclude about a
-/// FRESH blank node: an existential head has no Datalog semantics, so a "proof" of
-/// such a step could only be believed. Also for a conclusion that is neither
-/// asserted nor derived — a hard error, because there is nothing to explain and an
-/// empty answer would read as though there were.
+/// Raises `ValueError` for a conclusion that is neither asserted nor derived — a
+/// hard error, because there is nothing to explain and an empty answer would read as
+/// though there were. Under `RDF` and `RDFS`, what the checkable rules derive is
+/// explained, and the refusal of anything else names it existential: a rule that
+/// concludes about a FRESH blank node might derive it, and has no checkable proof
+/// term.
 #[pyfunction]
 #[pyo3(signature = (data, regime, conclusion))]
 fn explain_conclusion(

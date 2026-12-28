@@ -2751,9 +2751,9 @@ export function entailJustify(
  * `conclusion` is ONE N-Quads statement; its graph, if it names one, selects the
  * closure to explain.
  *
- * Throws for `rdf` and `rdfs` (four of whose rules conclude about a fresh blank
- * node with no checkable proof term), or for a conclusion that is neither asserted
- * nor derived.
+ * Throws for a conclusion that is neither asserted nor derived. Under `rdf` and
+ * `rdfs` that refusal names it existential (a rule concluding about a fresh blank
+ * node, with no checkable proof term, might derive it).
  */
 export function entailExplainConclusion(
   document: string,

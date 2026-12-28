@@ -128,10 +128,11 @@ pub enum ExplainError {
     /// of it does either, and the shrinking search would return the empty set — an answer
     /// that reads as "nothing is needed" and means the opposite.
     NotEntailed,
-    /// The lane is evaluated by the RESTRICTED CHASE, whose derivations are not checkable
-    /// proof terms.
+    /// The conclusion is neither asserted nor derived by the checkable rules of a lane
+    /// evaluated by the RESTRICTED CHASE, so a rule with no checkable proof term might
+    /// derive it.
     ///
-    /// `RDF` and `RDFS` state four rules — `rdfD1`, `rdfD1a`, `rdfs14`, `rdfs14a` — whose
+    /// `RDF` states `rdfD1` and `rdfD1a`, and `RDFS` also `rdfs14` and `rdfs14a`, whose
     /// conclusion is about a FRESH blank node. An existentially quantified head has no
     /// Datalog semantics, so [`ProofArena::check`] has no head to instantiate and no
     /// substitution to instantiate it under: a "proof" of such a step could only be believed,
@@ -2034,73 +2035,42 @@ mod tests {
     /// AN EXISTENTIAL RULE IN THE TABLE DOES NOT REFUSE THE REGIME.
     ///
     /// Both branches, because the interesting failure is over-refusal rather than
-    /// under-refusal. `Rdfs` carries four existential rules out of eighteen, and an earlier
-    /// revision rejected the whole regime on their account — so `Cat ⊑ Animal`, derived purely
-    /// by `rdfs11`, could not be explained under `rdfs` while the identical conclusion
-    /// explained fine under `owl-rl`. The refusal now depends on the CONCLUSION, not the table.
+    /// under-refusal. `Rdfs` carries four existential rules out of eighteen, and the refusal
+    /// depends on the CONCLUSION, not the table: `Cat ⊑ Animal` is derived purely by `rdfs11`,
+    /// so it is explained, and the explanation names that rule. A conclusion no Datalog rule
+    /// reaches, including `Cat ⊑ Animal` with either link of the chain removed, is refused as
+    /// [`ExplainError::Existential`] rather than reported as a non-entailment.
     #[test]
     fn an_existential_rule_elsewhere_in_the_table_does_not_refuse_the_conclusion() {
+        let explain = |ds: &RdfDataset, subject: &str, object: &str| {
+            explain_conclusion(
+                ds,
+                Regime::Rdfs,
+                None,
+                &TermValue::iri(subject),
+                &TermValue::iri(SUB),
+                &TermValue::iri(object),
+            )
+        };
         let ds = chain();
 
         // Derivable by an ordinary Datalog rule: explained, and the proof checks.
-        let proof = explain_conclusion(
-            &ds,
-            Regime::Rdfs,
-            None,
-            &TermValue::iri(CAT),
-            &TermValue::iri(SUB),
-            &TermValue::iri(ANIMAL),
-        )
-        .expect("rdfs11 derives it and rdfs11 is a Datalog rule");
+        let proof = explain(&ds, CAT, ANIMAL).expect("rdfs11 derives it");
+        assert_eq!(proof.rules(), [RuleId::Rdfs11]);
         assert!(proof.check().is_ok(), "the returned proof must re-derive");
 
-        // Not reachable through the Datalog subset. The regime HAS existential rules, so one
-        // of them may be what derives it and this checker cannot produce a term for such a
-        // step — refused by name rather than reported as "not entailed", which would be a
-        // different and false answer.
-        let error = explain_conclusion(
-            &ds,
-            Regime::Rdfs,
-            None,
-            &TermValue::iri(FISH),
-            &TermValue::iri(SUB),
-            &TermValue::iri(CAT),
-        )
-        .expect_err("no Datalog rule derives it");
-        assert!(
-            matches!(error, ExplainError::Existential(Regime::Rdfs)),
-            "{error}"
-        );
-    }
-
-    /// The rule an explanation names is the rule of the clause the proof used, and a
-    /// missing link is refused as unexplainable rather than reported as not entailed.
-    ///
-    /// With either link removed no Datalog rule reaches `Cat ⊑ Animal`. The explainer
-    /// cannot certify a non-entailment for a regime that also states existential rules, so
-    /// its contract there is [`ExplainError::Existential`].
-    #[test]
-    fn a_subclass_chain_is_explained_by_rdfs11() {
-        let explain = |triples: &[(&str, &str, &str)]| {
-            explain_conclusion(
-                &dataset(triples),
-                Regime::Rdfs,
-                None,
-                &TermValue::iri(CAT),
-                &TermValue::iri(SUB),
-                &TermValue::iri(ANIMAL),
-            )
-        };
+        // Not reachable through the Datalog subset, from the whole chain or with either link
+        // removed. One of the existential rules may be what derives it and this checker cannot
+        // produce a term for such a step, so it is refused by name.
         let lower = (CAT, SUB, MAMMAL);
         let upper = (MAMMAL, SUB, ANIMAL);
         let sibling = (FISH, SUB, ANIMAL);
-
-        let proof = explain(&[lower, upper, sibling]).expect("transitivity derives it");
-        assert_eq!(proof.rules(), [RuleId::Rdfs11]);
-        assert!(proof.check().is_ok());
-
-        for triples in [[lower, sibling], [upper, sibling]] {
-            let error = explain(&triples).expect_err("a link is missing");
+        for (ds, subject, object) in [
+            (ds, FISH, CAT),
+            (dataset(&[lower, sibling]), CAT, ANIMAL),
+            (dataset(&[upper, sibling]), CAT, ANIMAL),
+        ] {
+            let error = explain(&ds, subject, object).expect_err("no Datalog rule derives it");
             assert!(
                 matches!(error, ExplainError::Existential(Regime::Rdfs)),
                 "{error}"
