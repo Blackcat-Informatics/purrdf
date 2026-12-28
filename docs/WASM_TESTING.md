@@ -315,6 +315,8 @@ criterion and law, the unchanged default, and the typed zero-work refusal.
 Runner preflight exercises planted failure, rejected flags and sealed host
 imports. After preflight, `PURRDF_TEST_REQUIRE_EXACT=1` requires each named case
 exactly once; missing, ignored, duplicate or skipped selections fail.
+The runner requires the `wasm-bindgen` command of the release `Cargo.lock`
+holds, printed by `helper-census --wasm-bindgen-release`, and refuses any other.
 
 | Package / target | Build | Exact retained cases | Concrete obligation |
 | --- | --- | --- | --- |

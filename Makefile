@@ -93,6 +93,9 @@ metadata: ## Regenerate + verify workspace metadata and generated artifacts.
 	$(MAKE) license-bundles
 
 SHARED_JOB_HOMES := docs/SHARED-JOB-HOMES.md
+# Prints the wasm-bindgen release Cargo.lock holds; with `--check OUTPUT`, fails
+# unless that `wasm-bindgen --version` output names it.
+WASM_BINDGEN_RELEASE = env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo run -q --locked -p helper-census -- --wasm-bindgen-release
 
 .PHONY: write-shared-job-homes check-shared-job-homes
 write-shared-job-homes: ## Regenerate the reference from the shared-job ledger.
@@ -929,16 +932,12 @@ doctor: ## Report which build pins this machine actually enforces (never gates; 
 		echo "NOT installed — \`make wasm\` SKIPs; 'rustup target add wasm32-unknown-unknown'"; \
 	fi
 	@printf 'wasm-bindgen CLI:                    '
-	@PIN=$$(sed -n 's/^wasm-bindgen = "=\([0-9][0-9.]*\)"$$/\1/p' Cargo.toml); \
-	if ! command -v wasm-bindgen >/dev/null 2>&1; then \
-		echo "absent — \`make wasm-test\` SKIP; install wasm-bindgen-cli $$PIN"; \
+	@if ! command -v wasm-bindgen >/dev/null 2>&1; then \
+		echo "absent — \`make wasm-test\` SKIP; install wasm-bindgen-cli $$($(WASM_BINDGEN_RELEASE))"; \
+	elif FOUND=$$($(WASM_BINDGEN_RELEASE) --check "$$(wasm-bindgen --version)"); then \
+		echo "$$FOUND on PATH — the wasm32 test runner (scripts/wasm-test-runner.sh) runs for real"; \
 	else \
-		FOUND=$$(wasm-bindgen --version | sed -n 's/^wasm-bindgen \([0-9][0-9.]*\).*$$/\1/p'); \
-		if [ "$$FOUND" = "$$PIN" ]; then \
-			echo "$$FOUND on PATH — the wasm32 test runner (scripts/wasm-test-runner.sh) runs for real"; \
-		else \
-			echo "$$FOUND on PATH, but Cargo.toml pins $$PIN — the wasm32 test runner refuses it; install wasm-bindgen-cli $$PIN"; \
-		fi; \
+		echo "$$(wasm-bindgen --version) on PATH is refused by the wasm32 test runner (scripts/wasm-test-runner.sh)"; \
 	fi
 	@printf 'node:                                '
 	@command -v node >/dev/null 2>&1 && node --version || echo "absent — make check and make test FAIL; the wasm test harness SKIPs"
@@ -1005,7 +1004,7 @@ wasm-test: ## Execute WASM dispatch, SIMD kernels, shadow-stack, host-interface 
 		fi; \
 	elif ! command -v wasm-bindgen >/dev/null 2>&1; then \
 		if [ -n "$${CI:-}" ]; then echo "FAIL: the wasm-bindgen CLI is absent in CI"; exit 1; fi; \
-		echo "SKIP: the wasm-bindgen CLI is not on PATH — install wasm-bindgen-cli $$(sed -n 's/^wasm-bindgen = \"=\([0-9][0-9.]*\)\"$$/\1/p' Cargo.toml) to enable"; \
+		echo "SKIP: the wasm-bindgen CLI is not on PATH — install wasm-bindgen-cli $$($(WASM_BINDGEN_RELEASE)) to enable"; \
 	elif ! command -v node >/dev/null 2>&1; then \
 		if [ -n "$${CI:-}" ]; then echo "FAIL: node absent in CI"; exit 1; fi; \
 		echo "SKIP: node not on PATH — the wasm test harness runs the module in Node"; \
@@ -1141,7 +1140,8 @@ wasm-pkg: ## Build the purrdf npm/ESM package (release wasm + wasm-bindgen web b
 	@# byte size depended on the builder's USERNAME. Both varying roots are
 	@# remapped onto fixed tokens. CARGO_HOME may be relocated, so its default is
 	@# only a fallback.
-	@# wasm-bindgen-cli must match the crate's exact wasm-bindgen pin (see [workspace.dependencies]).
+	@# wasm-bindgen-cli must be the wasm-bindgen release Cargo.lock holds.
+	@$(WASM_BINDGEN_RELEASE) --check "$$(wasm-bindgen --version)" >/dev/null
 	@# Shared target paths can be published by another Cargo flag variant after a
 	@# build returns. Capture Cargo's registered link output from a new private
 	@# target directory and bindgen that exact file; never discover it in the shared target.

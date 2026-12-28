@@ -36,7 +36,7 @@ Other version locations:
 Edits are line-scoped so file formatting and comments are preserved (only the
 version value changes). Deps that inherit via ``version.workspace = true`` and
 external deps (no ``path``) are never touched, and unrelated ``0.2.x`` strings
-(e.g. ``wasm-bindgen = "=0.2.125"``) carry no ``path`` so they are inert here.
+(e.g. ``wasm-bindgen = "0.2.131"``) carry no ``path`` so they are inert here.
 Usage::
 
     python3 scripts/set-version.py 0.3.0

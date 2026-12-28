@@ -53,7 +53,8 @@ scanners' native reports.
 - **Installed release tools.** [`.github/advisory-tools.toml`](../.github/advisory-tools.toml)
   maps each acquisition key of `release-downloads.tsv` to a package whose
   advisories are checked, or states why no advisory data exists. A release
-  download missing from the ledger fails the audit.
+  download missing from the ledger fails the audit. `wasm-bindgen-cli` takes its
+  version from the `wasm-bindgen` release `Cargo.lock` holds.
 - **Snapshots.** Both databases are pinned by commit (`RUSTSEC_REVISION`,
   `GHSA_REVISION`). A missing, mismatched or older-than-seven-days snapshot fails
   the run; move the pin to a reviewed upstream commit. A run for a tag judges
@@ -610,7 +611,7 @@ switches to **npm trusted publishing** (OIDC) automatically:
 | Environment | `(none)` |
 
 The workflow verifies the tag against `crates/rdf-wasm/js/package.json`,
-builds the wasm artifact with the pinned `wasm-bindgen-cli` and `wasm-opt`
+builds the wasm artifact with the `wasm-bindgen-cli` of the locked release and the pinned `wasm-opt`
 (`make wasm-pkg`), installs the pinned npm dev tools with `npm ci`, runs
 the npm package gate (`npm run check`:
 TypeScript, Node, and packed-tarball smoke), packs the
