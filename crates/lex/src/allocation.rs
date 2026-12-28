@@ -671,7 +671,11 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
     /// covered through growth and the source capacity is released after destruction.
     ///
     /// # Errors
-    /// Returns checked layout, allocator or original admission refusal.
+    /// Returns checked layout, allocator or original admission refusal. A refused
+    /// growth destroys `source`, attempts its refund and leaves `destination` with
+    /// the elements moved before the refusal; a refused refund does not replace
+    /// that cause. A refused refund after every element has moved is returned and
+    /// retains its conservative grant.
     pub fn append<T>(
         &mut self,
         destination: &mut Vec<T>,
@@ -681,13 +685,13 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
             let previous = std::mem::replace(destination, source);
             return self.release_vec(previous);
         }
-        let capacity = source.capacity();
-        self.extend(destination, source)?;
-        self.release_bytes(
-            Layout::array::<T>(capacity)
-                .map_err(|_| StorageError::SizeOverflow)?
-                .size(),
-        )
+        let bytes = Layout::array::<T>(source.capacity())
+            .map_err(|_| StorageError::SizeOverflow)?
+            .size();
+        // `extend` owns the source, so it is destroyed on success and refusal.
+        let moved = self.extend(destination, source);
+        let refund = self.release_bytes(bytes);
+        moved.and(refund)
     }
 
     /// Release a concrete layout only after destroying its original allocation.
@@ -966,7 +970,10 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
     /// Successful replacement destroys the old buffer before refunding it.
     ///
     /// # Errors
-    /// Returns checked layout, admission, allocator or refund refusal.
+    /// Returns checked layout, admission, allocator or refund refusal. No entry is
+    /// ever lost: a refund refusal after replacement leaves every original entry
+    /// and `value` in the new buffer and may retain a conservative grant for the
+    /// destroyed old buffer.
     pub fn push_heap<T: Ord>(
         &mut self,
         heap: &mut std::collections::BinaryHeap<T>,
@@ -983,8 +990,10 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
             let mut original = core::mem::take(heap).into_vec();
             replacement.append(&mut original);
             drop(original);
-            self.release_bytes(previous)?;
+            let refund = self.release_bytes(previous);
             *heap = std::collections::BinaryHeap::from(replacement);
+            heap.push(value);
+            return refund;
         }
         heap.push(value);
         Ok(())
@@ -1024,6 +1033,9 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
     ///
     /// # Errors
     /// Returns checked index layout, allocator or original admission refusal.
+    /// Both index buffers are destroyed and their refunds attempted, and the first
+    /// refusal is returned. `values` is unchanged unless the only refusal is the
+    /// refund that follows the completed sort, which leaves it sorted.
     pub fn sort_by<T>(
         &mut self,
         values: &mut [T],
@@ -1037,12 +1049,16 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
         order.extend(0..values.len());
         order.sort_unstable_by(|a, b| compare(&values[*a], &values[*b]).then(a.cmp(b)));
         let mut destinations = Vec::new();
-        self.reserve(&mut destinations, values.len())?;
+        if let Err(cause) = self.reserve(&mut destinations, values.len()) {
+            return self.release_vec_after(order, Err(cause));
+        }
         destinations.resize(values.len(), 0);
         for (destination, original) in order.iter().copied().enumerate() {
             destinations[original] = destination;
         }
-        self.release_vec(order)?;
+        if let Err(cause) = self.release_vec(order) {
+            return self.release_vec_after(destinations, Err(cause));
+        }
         for first in 0..values.len() {
             while destinations[first] != first {
                 let next = destinations[first];
@@ -1200,11 +1216,13 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
     }
 
     /// Append borrowed UTF-8 after admitting any amortized buffer growth.
-    /// The original text survives admission or allocator refusal unchanged.
+    /// The original text survives every refusal unchanged, a progress refusal
+    /// between chunks of `suffix` included. A buffer grown before a progress
+    /// refusal keeps its new capacity, which stays admitted.
     /// Its nonempty buffer must already belong to this memory's live total.
     ///
     /// # Errors
-    /// Returns checked layout overflow, admission refusal or allocator refusal.
+    /// Returns checked layout overflow, admission, allocator or progress refusal.
     pub fn push_str(&mut self, text: &mut String, suffix: &str) -> Result<(), StorageError> {
         let required = text
             .len()
@@ -1215,13 +1233,17 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
             self.reserve_string(text, capacity)?;
         }
         if self.storage.progress_enabled() {
+            let original = text.len();
             let mut start = 0;
             while start < suffix.len() {
                 let mut end = start.saturating_add(256).min(suffix.len());
                 while !suffix.is_char_boundary(end) {
                     end -= 1;
                 }
-                self.storage.checkpoint((end - start) as u64)?;
+                if let Err(cause) = self.storage.checkpoint((end - start) as u64) {
+                    text.truncate(original);
+                    return Err(cause);
+                }
                 text.push_str(&suffix[start..end]);
                 start = end;
             }
@@ -1232,7 +1254,8 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
     }
 
     /// Append UTF-8 with bounded progress checks through the original account.
-    /// Existing destination bytes remain admitted if a later extent is refused.
+    /// This is [`Memory::push_str`]: the original text survives every refusal
+    /// unchanged, and its buffer stays admitted at its current capacity.
     /// # Errors
     /// Returns the first physical or progress refusal.
     pub fn push_str_with_progress(
@@ -1278,6 +1301,9 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
     ///
     /// # Errors
     /// Preserves physical failures and distinguishes a formatter's own failure.
+    /// A refused write is an error even when the Display implementation ignores
+    /// it. On failure the partial text is destroyed and its refund attempted; a
+    /// refused refund does not replace the first cause.
     pub fn format(&mut self, value: &(impl fmt::Display + ?Sized)) -> Result<String, StorageError> {
         self.format_native(value, false)
     }
@@ -1286,7 +1312,8 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
     /// Native error construction stays governed until its payload is ready;
     /// no caller publication poll is added after a returned native failure.
     /// # Errors
-    /// Returns the original formatting, storage or progress refusal.
+    /// Returns the original formatting, storage or progress refusal, with the
+    /// same partial-text cleanup as [`Memory::format`].
     pub fn format_with_progress(
         &mut self,
         value: &(impl fmt::Display + ?Sized),
@@ -1307,10 +1334,15 @@ impl<'a, S: Admission + ?Sized> Memory<'a, S> {
             failure: None,
             progress,
         };
-        match write!(&mut sink, "{value}") {
-            Ok(()) => Ok(text),
-            Err(_) => Err(sink.failure.unwrap_or(StorageError::FormattingFailed)),
-        }
+        let written = write!(&mut sink, "{value}");
+        // A stored refusal wins over what Display returned, which may be Ok.
+        let cause = match (sink.failure, written) {
+            (Some(cause), _) => cause,
+            (None, Err(_)) => StorageError::FormattingFailed,
+            (None, Ok(())) => return Ok(text),
+        };
+        let _ = self.release_string(text);
+        Err(cause)
     }
 
     /// Copy borrowed text into an admitted, fallibly allocated UTF-8 destination.
@@ -1627,8 +1659,9 @@ mod original_scope_regressions {
 
 #[cfg(test)]
 mod original_failure_cleanup_regressions {
-    use super::{Admission, Memory, StorageError};
+    use super::{Admission, Ceiling, Memory, StorageError};
     use core::cell::Cell;
+    use core::fmt;
 
     struct Payload<'a> {
         destroyed: &'a Cell<bool>,
@@ -1752,5 +1785,212 @@ mod original_failure_cleanup_regressions {
         assert_eq!(result, Err(StorageError::AdmissionFailed));
         assert!(destroyed.get());
         assert_eq!(storage.attempted, Some(0));
+    }
+
+    /// Refused growth destroys the appended source, so its layout is refunded.
+    #[test]
+    fn refused_append_refunds_the_destroyed_source() {
+        for (limit, appended) in [(8, false), (16, true)] {
+            let mut storage = Ceiling(limit);
+            let mut memory = Memory::new(&mut storage);
+            let mut destination = Vec::<u32>::new();
+            memory.reserve(&mut destination, 1).unwrap();
+            destination.push(1);
+            let mut source = Vec::<u32>::new();
+            memory.reserve(&mut source, 1).unwrap();
+            source.push(2);
+            let result = memory.append(&mut destination, source);
+            if appended {
+                result.unwrap();
+                assert_eq!(destination, [1, 2]);
+            } else {
+                assert_eq!(result, Err(StorageError::AdmissionFailed));
+                assert_eq!(destination, [1]);
+            }
+            assert_eq!(
+                memory.admitted_bytes(),
+                destination.capacity() * size_of::<u32>()
+            );
+            memory.release_vec(destination).unwrap();
+            assert_eq!(memory.admitted_bytes(), 0);
+        }
+    }
+
+    /// A refused refund of the replaced heap buffer keeps every entry, the
+    /// inserted one included, in the replacement.
+    #[test]
+    fn refused_heap_refund_keeps_every_entry() {
+        let destroyed = Cell::new(true);
+        let mut storage = RefuseShrink {
+            destroyed: &destroyed,
+            live: 0,
+            attempted: None,
+        };
+        let mut memory = Memory::new(&mut storage);
+        let mut heap = std::collections::BinaryHeap::new();
+        for value in 0_u32..4 {
+            memory.push_heap(&mut heap, value).unwrap();
+        }
+        assert_eq!(
+            memory.push_heap(&mut heap, 4),
+            Err(StorageError::AdmissionFailed)
+        );
+        // The conservative grant covers the four-slot buffer's refused refund.
+        let retained = (heap.capacity() + 4) * size_of::<u32>();
+        assert_eq!(heap.into_sorted_vec(), [0, 1, 2, 3, 4]);
+        assert_eq!(memory.admitted_bytes(), retained);
+    }
+
+    /// A refused second index buffer must not leave the first one charged.
+    #[test]
+    fn refused_sort_index_reservation_refunds_the_first_buffer() {
+        for (indexes, sorted) in [(2, false), (4, true)] {
+            let mut storage = Ceiling(indexes * size_of::<usize>());
+            let mut memory = Memory::new(&mut storage);
+            let mut values = [2, 1];
+            let result = memory.sort_by(&mut values, Ord::cmp);
+            if sorted {
+                result.unwrap();
+                assert_eq!(values, [1, 2]);
+            } else {
+                assert_eq!(result, Err(StorageError::AdmissionFailed));
+                assert_eq!(values, [2, 1]);
+            }
+            assert_eq!(memory.admitted_bytes(), 0);
+        }
+    }
+
+    /// Refuses the first shrink only, so a later refund shows whether it ran.
+    struct RefuseFirstShrink {
+        live: usize,
+        refused: bool,
+    }
+    impl Admission for RefuseFirstShrink {
+        fn resize(&mut self, next: usize) -> Result<(), StorageError> {
+            if next < self.live && !self.refused {
+                self.refused = true;
+                return Err(StorageError::AdmissionFailed);
+            }
+            self.live = next;
+            Ok(())
+        }
+    }
+
+    /// A refused refund of one sort index buffer does not skip the other's.
+    #[test]
+    fn refused_sort_index_refund_still_refunds_the_other_buffer() {
+        let mut storage = RefuseFirstShrink {
+            live: 0,
+            refused: false,
+        };
+        let mut memory = Memory::new(&mut storage);
+        let mut values = [2, 1];
+        assert_eq!(
+            memory.sort_by(&mut values, Ord::cmp),
+            Err(StorageError::AdmissionFailed)
+        );
+        assert_eq!(values, [2, 1]);
+        assert_eq!(memory.admitted_bytes(), 2 * size_of::<usize>());
+    }
+
+    /// Writes its parts in order and either reports or ignores a write error.
+    struct Parts {
+        parts: &'static [&'static str],
+        ignore_errors: bool,
+    }
+    impl fmt::Display for Parts {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            for part in self.parts {
+                let written = formatter.write_str(part);
+                if !self.ignore_errors {
+                    written?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn formatted(ignore_errors: bool) {
+        for progress in [false, true] {
+            for (parts, fits) in [(&["12345678", "9"][..], false), (&["12345678"][..], true)] {
+                let mut storage = Ceiling(8);
+                let mut memory = Memory::new(&mut storage);
+                let value = Parts {
+                    parts,
+                    ignore_errors,
+                };
+                let result = if progress {
+                    memory.format_with_progress(&value)
+                } else {
+                    memory.format(&value)
+                };
+                if fits {
+                    let text = result.unwrap();
+                    assert_eq!(text, "12345678");
+                    memory.release_string(text).unwrap();
+                } else {
+                    assert_eq!(result, Err(StorageError::AdmissionFailed));
+                }
+                assert_eq!(memory.admitted_bytes(), 0);
+            }
+        }
+    }
+
+    /// A failed format destroys its partial text and refunds it.
+    #[test]
+    fn refused_format_refunds_the_partial_text() {
+        formatted(false);
+    }
+
+    /// A Display that swallows the write error must not yield truncated text.
+    #[test]
+    fn refused_format_is_an_error_when_display_ignores_it() {
+        formatted(true);
+    }
+
+    /// Progress-enabled account that refuses one numbered checkpoint.
+    struct RefuseCheckpoint {
+        remaining: usize,
+    }
+    impl Admission for RefuseCheckpoint {
+        fn progress_enabled(&self) -> bool {
+            true
+        }
+        fn checkpoint(&mut self, _units: u64) -> Result<(), StorageError> {
+            self.remaining = self.remaining.wrapping_sub(1);
+            if self.remaining == 0 {
+                return Err(StorageError::AdmissionFailed);
+            }
+            Ok(())
+        }
+        fn resize(&mut self, _live: usize) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+
+    /// Whichever checkpoint refuses (the copy of the original text, or either
+    /// of the first two suffix chunks), the original text survives.
+    #[test]
+    fn refused_push_str_checkpoint_restores_the_original_text() {
+        let suffix = "x".repeat(600);
+        for refused in [1, 2, 3, usize::MAX] {
+            let mut storage = RefuseCheckpoint {
+                remaining: usize::MAX,
+            };
+            let mut memory = Memory::new(&mut storage);
+            let mut text = memory.string("head").unwrap();
+            memory.admission_mut().remaining = refused;
+            let result = memory.push_str_with_progress(&mut text, &suffix);
+            if refused == usize::MAX {
+                result.unwrap();
+                assert_eq!(text.strip_prefix("head"), Some(suffix.as_str()));
+            } else {
+                assert_eq!(result, Err(StorageError::AdmissionFailed));
+                assert_eq!(text, "head");
+            }
+            assert_eq!(memory.admitted_bytes(), text.capacity());
+            memory.release_string(text).unwrap();
+            assert_eq!(memory.admitted_bytes(), 0);
+        }
     }
 }
