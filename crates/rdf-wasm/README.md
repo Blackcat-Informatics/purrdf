@@ -299,8 +299,20 @@ make wasm-pkg        # release wasm + wasm-bindgen ESM bindings → js/pkg/
 make wasm-pkg-test   # the above + TypeScript, Node, and packed-tarball gates
 ```
 
-Requires the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` (pinned to
-the exact `wasm-bindgen` release the root `Cargo.toml` requires).
+Requires the `wasm32-unknown-unknown` Rust target and the `wasm-bindgen-cli`
+release that the root `Cargo.lock` holds for `wasm-bindgen`; a command of any
+other release is refused. Print the release with:
+
+```sh
+cargo run -q --locked -p helper-census -- --wasm-bindgen-release
+```
+
+The root `Cargo.toml` requirement is a lower bound. A change to the locked
+release also records that release's archive name and SHA-256 in both
+`.github/actions/wasm-toolchain/action.yml` and
+`.github/release-downloads.tsv`; `helper-census --workflow-security` refuses an
+archive of another release. The action reads the release from that archive name
+and builds nothing to learn it.
 
 ## License
 

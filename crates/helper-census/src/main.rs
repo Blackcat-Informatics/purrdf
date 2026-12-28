@@ -44,6 +44,7 @@ mod source;
 mod source_policy;
 mod structure;
 mod toml;
+mod wasm_bindgen_release;
 mod wasm_imports;
 mod wasm_package;
 mod workflow_security;
@@ -61,6 +62,7 @@ Usage: helper-census [--root DIR] [--ledger FILE] <mode>
        helper-census --glossary-gate [--root DIR] [--po FILE]
                      [--glossary FILE] [--self-test] [--inventory FILE]
        helper-census --wasm-package-hosts
+       helper-census [--root DIR] --wasm-bindgen-release [--check VERSION_OUTPUT]
        helper-census --cargo-source-policy ROOT CONSUMER [CARGO_HOME ROOT_JSON CONSUMER_JSON]
        helper-census [--root DIR] --cargo-policy [CHECK ... | update-metrics | report
                      | home-for CRATE ... | integration-order CRATE ... | shared-helper-evidence]
@@ -111,6 +113,10 @@ Modes:
                      docs/book/src/guides/ from the usage guide, the
                      optimization guide and every package's OPTIMIZATIONS.md,
                      failing on a link that cannot be rewritten
+  --wasm-bindgen-release
+                     print the wasm-bindgen release Cargo.lock holds; with
+                     --check, fail unless the given `wasm-bindgen --version`
+                     output names that release
   --wasm-imports FILE
                      fail when the WebAssembly module FILE imports anything,
                      naming each import
@@ -353,6 +359,8 @@ fn main() -> ExitCode {
         ))
     } else if args.iter().any(|arg| arg == "--cargo-policy") {
         return cargo_policy::run(&args);
+    } else if args.iter().any(|arg| arg == "--wasm-bindgen-release") {
+        Some(("wasm-bindgen-release", wasm_bindgen_release::run(&args)))
     } else if args.iter().any(|arg| arg == "--wasm-package-hosts") {
         Some(("wasm-package", wasm_package::run(&args)))
     } else if args.iter().any(|arg| arg == "--build-dir-sizes") {

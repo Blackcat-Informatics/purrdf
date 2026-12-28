@@ -17,8 +17,8 @@
 #      and the generated bindings are loaded from another directory.
 #   2. The wasm-bindgen CLI generates Node (CommonJS) bindings into a scratch
 #      directory under the build tree, never the system temporary directory.
-#      The CLI must be exactly the version the root Cargo.toml pins the
-#      library to (`wasm-bindgen = "=X.Y.Z"`), and any other version is refused.
+#      The CLI must be exactly the wasm-bindgen release the root Cargo.lock
+#      holds, and any other release is refused.
 #   3. Node runs the driver. It installs the host, loads the bindings (which
 #      runs the module's `main`), and exits with the status the harness
 #      reported: 0, or 101 when a case failed or the command line was refused.
@@ -51,12 +51,12 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 command -v node >/dev/null 2>&1 || fail "node is not on PATH; the module runs in Node"
 command -v wasm-bindgen >/dev/null 2>&1 ||
-	fail "the wasm-bindgen CLI is not on PATH; install the version root Cargo.toml pins"
-pin="$(sed -n 's/^wasm-bindgen = "=\([0-9][0-9.]*\)"$/\1/p' "$root/Cargo.toml")"
-[ -n "$pin" ] || fail "no exact wasm-bindgen pin (wasm-bindgen = \"=X.Y.Z\") in $root/Cargo.toml"
-found="$(wasm-bindgen --version | sed -n 's/^wasm-bindgen \([0-9][0-9.]*\).*$/\1/p')"
-[ "$found" = "$pin" ] ||
-	fail "the wasm-bindgen CLI on PATH is ${found:-of unknown version}, but Cargo.toml pins $pin; install wasm-bindgen-cli $pin"
+	fail "the wasm-bindgen CLI is not on PATH; install the release root Cargo.lock holds"
+# The reader is a host build: the flags of the wasm32 build under test are not its.
+env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+	cargo run -q --locked --manifest-path "$root/Cargo.toml" -p helper-census -- \
+	--root "$root" --wasm-bindgen-release --check "$(wasm-bindgen --version)" >/dev/null ||
+	fail "the wasm-bindgen CLI on PATH is refused (see above)"
 
 # The scratch directory lives beside the build's own output: the profile
 # directory (the parent of `deps/` for a test binary) of the target directory.

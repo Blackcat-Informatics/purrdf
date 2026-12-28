@@ -10,6 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::wasm_bindgen_release;
 use purrdf_lex::{
     json::{self, Value},
     yaml,
@@ -28,6 +29,8 @@ use proof_grammar::{
 };
 
 const INVENTORY: &str = ".github/release-downloads.tsv";
+/// The acquisition whose archive must be of the release `Cargo.lock` holds.
+const WASM_BINDGEN_KEY: &str = "wasm-bindgen-cli";
 
 #[derive(Debug)]
 pub(crate) struct WorkflowSecurityError {
@@ -4240,7 +4243,7 @@ fn check_inventory_records(
         let InventoryRecord {
             line,
             name,
-            key: _,
+            key,
             source,
             selector,
             kind,
@@ -4270,6 +4273,15 @@ fn check_inventory_records(
             findings.push(format!(
                 "{INVENTORY}:{line}: {name} selector `{selector}` is absent from {source}"
             ));
+        }
+        if key == WASM_BINDGEN_KEY {
+            let refusal = match lookup("Cargo.lock")? {
+                Some(lock) => wasm_bindgen_release::check_archive_record(selector, &lock).err(),
+                None => Some("Cargo.lock is missing".to_owned()),
+            };
+            if let Some(refusal) = refusal {
+                findings.push(format!("{INVENTORY}:{line}: {name}: {refusal}"));
+            }
         }
         match kind {
             "sha256" => {
