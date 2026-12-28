@@ -3,7 +3,7 @@
 # name<TAB>acquisition key<TAB>source<TAB>exact selector<TAB>verification kind<TAB>verification value
 mdBook	mdbook	.github/workflows/docs.yaml	mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-musl.tar.gz	sha256	dfb86d8e20a3fed91bf549aa450b9d7f46a275b700292e050cdfd3171732e7fd
 mdbook-i18n-helpers	mdbook-i18n	.github/workflows/docs.yaml	mdbook-i18n-helpers/${ver}/download	sha256	82a64b6c27dc99a20968cc85a89dcfe0d36f82e2c9bc3b4342a2ffc55158822f
-wasm-bindgen-cli	wasm-bindgen-cli	.github/actions/wasm-toolchain/action.yml	${base}.tar.gz	sha256	98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862
+wasm-bindgen-cli	wasm-bindgen-cli	.github/actions/wasm-toolchain/action.yml	wasm-bindgen-0.2.131-x86_64-unknown-linux-musl.tar.gz	sha256	98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862
 Binaryen	binaryen	.github/actions/binaryen-toolchain/action.yml	${base}.tar.gz	sha256	0a18362361ad05465118cd8eeb72edaeec89de6894bc283576ef4e07aa3babcc
 npm CLI	npm-cli	.github/workflows/release-npm.yaml	npm-${NPM_VERSION}.tgz	sha512-sri	sha512-ERjKtGoFpQrua/9bG0+h3xiv/4nVdGViCjUYA1AmlV24fFvfnSB7B7dIfZnySQ1FDLd0ZVrWPsLLp78dCtJdRQ==
 npm package dependencies	npm-dependencies	.github/workflows/release-npm.yaml	npm --prefix crates/rdf-wasm/js ci	lockfile	crates/rdf-wasm/js/package-lock.json

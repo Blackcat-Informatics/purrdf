@@ -167,6 +167,78 @@ pub fn value_total_cmp(a: &XsdValue, b: &XsdValue) -> Option<Ordering> {
     }
 }
 
+/// A total order over every [`XsdValue`] in which `Equal` means **one data value**.
+///
+/// Sorting by it puts the spellings of one value next to each other, so grouping `n`
+/// literals by value costs `n log n` comparisons rather than one per pair.
+///
+/// Values are ranked by a block first, and [`value_total_cmp`] decides inside a block. A
+/// block is a set of values that relation orders totally: the numeric tower without
+/// `NaN`, one temporal datatype with a timezone, the same datatype without one, and so
+/// on. The rank between two blocks carries no meaning. Two kinds of value need more than
+/// that relation:
+///
+/// * Durations are only partially ordered, so they compare by months and then by
+///   seconds. That agrees with [`crate::temporal::duration_equal`] on equality.
+/// * `NaN` is a block of its own, in which every `NaN` ties. A caller for whom `NaN`
+///   differs from itself, as it does under [`value_eq`], has to exclude it.
+///
+/// # Examples
+///
+/// ```rust
+/// use std::cmp::Ordering;
+///
+/// use purrdf_xsd::{XsdDatatype, data_value_cmp, parse, value_cmp};
+///
+/// let integer = parse("1", XsdDatatype::Integer)?;
+/// let double = parse("1.0E0", XsdDatatype::Double)?;
+/// assert_eq!(data_value_cmp(&integer, &double), Ordering::Equal);
+///
+/// // Two instants with no defined order still have a place each.
+/// let zoned = parse("2000-01-01T00:00:00Z", XsdDatatype::DateTime)?;
+/// let local = parse("2000-01-01T00:00:00", XsdDatatype::DateTime)?;
+/// assert_eq!(value_cmp(&zoned, &local), None);
+/// assert_ne!(data_value_cmp(&zoned, &local), Ordering::Equal);
+/// # Ok::<(), purrdf_xsd::XsdError>(())
+/// ```
+#[must_use]
+pub fn data_value_cmp(a: &XsdValue, b: &XsdValue) -> Ordering {
+    comparable_block(a)
+        .cmp(&comparable_block(b))
+        .then_with(|| match (a, b) {
+            (XsdValue::AnyUri(x), XsdValue::AnyUri(y)) => x.cmp(y),
+            (XsdValue::Duration(x), XsdValue::Duration(y)) => x
+                .months()
+                .cmp(&y.months())
+                .then_with(|| x.seconds_ref().cmp(y.seconds_ref())),
+            // Only two `NaN`s share a block without an order between them.
+            _ => value_total_cmp(a, b).unwrap_or(Ordering::Equal),
+        })
+}
+
+/// The block [`data_value_cmp`] ranks a value by: its kind, the datatype where that
+/// separates value spaces, and whether a temporal value carries a timezone.
+fn comparable_block(value: &XsdValue) -> (u8, &'static str, bool) {
+    let datatype = || value.datatype().iri();
+    match value {
+        XsdValue::Float(x) if x.is_nan() => (1, "", false),
+        XsdValue::Double(x) if x.is_nan() => (1, "", false),
+        XsdValue::Integer { .. }
+        | XsdValue::Decimal(_)
+        | XsdValue::Float(_)
+        | XsdValue::Double(_) => (0, "", false),
+        XsdValue::Boolean(_) => (2, "", false),
+        XsdValue::String(_) => (3, "", false),
+        XsdValue::AnyUri(_) => (4, "", false),
+        XsdValue::DateTime(x) => (5, "", x.timezone_minutes().is_some()),
+        XsdValue::Date(x) => (6, "", x.timezone_minutes().is_some()),
+        XsdValue::Time(x) => (7, "", x.timezone_minutes().is_some()),
+        XsdValue::Gregorian(x) => (8, datatype(), x.has_timezone()),
+        XsdValue::Duration(_) => (9, "", false),
+        XsdValue::Binary { .. } => (10, datatype(), false),
+    }
+}
+
 /// SPARQL value-space equality test (`Option<bool>` form).
 ///
 /// Except for duration and anyURI pairs, this is
@@ -880,6 +952,102 @@ mod tests {
             value_equal(&v("P1M", YearMonthDuration), &v("P30D", DayTimeDuration)),
             Some(false)
         );
+    }
+
+    /// [`data_value_cmp`] is a total order, and its `Equal` is exact value equality.
+    ///
+    /// Every pair and every triple of a pool that covers each value space, both timezone
+    /// states, the partially ordered durations, both zeros, the infinities, `NaN` and the
+    /// numbers promotion would conflate.
+    #[test]
+    fn data_value_cmp_is_a_total_order_that_ties_only_on_one_value() {
+        use crate::XsdDatatype::{AnyUri, Base64Binary, NonNegativeInteger};
+        let pool: Vec<XsdValue> = [
+            ("1", Integer),
+            ("01", NonNegativeInteger),
+            ("1.0", Decimal),
+            ("1.000000000000000001", Decimal),
+            ("1.0E0", Double),
+            ("1", Float),
+            ("0", Integer),
+            ("0.0", Double),
+            ("-0.0", Double),
+            ("-0.0", Float),
+            ("0.1", Decimal),
+            ("0.1", Float),
+            ("0.1", Double),
+            ("INF", Double),
+            ("INF", Float),
+            ("-INF", Double),
+            ("NaN", Double),
+            ("NaN", Float),
+            ("100000000000000000000000000000000000000000", Integer),
+            ("100000000000000000000000000000000000000001", Integer),
+            ("1.0E41", Double),
+            ("true", Boolean),
+            ("1", Boolean),
+            ("false", Boolean),
+            ("1", String),
+            ("", String),
+            ("1", AnyUri),
+            (" 1 ", AnyUri),
+            ("00", HexBinary),
+            ("AA==", Base64Binary),
+            ("2000-01-01T12:00:00Z", DateTime),
+            ("2000-01-01T13:00:00.0+01:00", DateTime),
+            ("2000-01-01T12:00:00", DateTime),
+            ("2000-01-01T12:00:00.5", DateTime),
+            ("1999-12-31T24:00:00", DateTime),
+            ("2000-01-01T00:00:00", DateTime),
+            ("2000-01-01", Date),
+            ("2000-01-01Z", Date),
+            ("2000-01-01+00:00", Date),
+            ("12:00:00", Time),
+            ("12:00:00Z", Time),
+            ("13:00:00+01:00", Time),
+            ("2000", GYear),
+            ("2000Z", GYear),
+            ("2000+00:00", GYear),
+            ("2000-01", GYearMonth),
+            ("--01", GMonth),
+            ("--01-01", GMonthDay),
+            ("---01", GDay),
+            ("P1M", Duration),
+            ("P1M", YearMonthDuration),
+            ("P30D", Duration),
+            ("PT720H", DayTimeDuration),
+            ("P1M30D", Duration),
+            ("P0M", YearMonthDuration),
+            ("PT0S", DayTimeDuration),
+        ]
+        .into_iter()
+        .map(|(lexical, datatype)| v(lexical, datatype))
+        .collect();
+
+        let is_nan = |x: &XsdValue| match x {
+            XsdValue::Float(x) => x.is_nan(),
+            XsdValue::Double(x) => x.is_nan(),
+            _ => false,
+        };
+        let one_value = |a: &XsdValue, b: &XsdValue| {
+            if a.is_numeric() && b.is_numeric() {
+                (is_nan(a) && is_nan(b)) || numeric_total_cmp(a, b) == Some(Ordering::Equal)
+            } else {
+                value_eq(a, b)
+            }
+        };
+        for a in &pool {
+            for b in &pool {
+                let order = data_value_cmp(a, b);
+                assert_eq!(order, data_value_cmp(b, a).reverse(), "{a:?} {b:?}");
+                assert_eq!(order.is_eq(), one_value(a, b), "{a:?} {b:?}");
+                for c in &pool {
+                    if order.is_le() && data_value_cmp(b, c).is_le() {
+                        assert!(data_value_cmp(a, c).is_le(), "{a:?} {b:?} {c:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

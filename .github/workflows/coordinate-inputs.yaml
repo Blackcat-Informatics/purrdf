@@ -22,6 +22,7 @@ on:
       - crates/xsd/tests/exact_governance.rs
       - scripts/wasm-test-runner.sh
       - scripts/check-wasm-test-runner.sh
+      - crates/helper-census/src/wasm_bindgen_release.rs
       - .github/actions/wasm-toolchain/**
 
 permissions:

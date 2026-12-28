@@ -781,7 +781,7 @@
   boundaries: (2)
       generalized-rdf datatype-value-space
   withheld-surrogates: 0
-  budget: join-steps=1391 stored-facts=125 term-arena-bytes=2498
+  budget: join-steps=1388 stored-facts=124 term-arena-bytes=2485
   contract-hash: 3a6d3e93baf96dd1e9b571128750863ad7c6138d98aa0467b31af720df2cdf79
   termination: none
   inconsistency: none
@@ -834,7 +834,7 @@
   boundaries: (2)
       generalized-rdf datatype-value-space
   withheld-surrogates: 0
-  budget: join-steps=41 stored-facts=53 term-arena-bytes=1822
+  budget: join-steps=40 stored-facts=52 term-arena-bytes=1809
   contract-hash: b5c96ea934b04023658c01a00c75d0b47083b42860e7116b10b334b464bbd502
   termination: none
   inconsistency: none

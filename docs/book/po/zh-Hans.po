@@ -4842,10 +4842,10 @@ msgstr "# 上述内容 + TypeScript、Node 与打包 tarball 门禁\n"
 #: src/getting-started/javascript.md:442
 msgid ""
 "This requires the `wasm32-unknown-unknown` Rust target and a `wasm-bindgen-"
-"cli` pinned to the crate's `wasm-bindgen` version."
+"cli` of the `wasm-bindgen` release that the repository's `Cargo.lock` holds."
 msgstr ""
-"这需要 `wasm32-unknown-unknown` Rust 目标，以及一个固定到该 crate 所用 `wasm-"
-"bindgen` 版本的 `wasm-bindgen-cli`。"
+"这需要 `wasm32-unknown-unknown` Rust 目标，以及与仓库 `Cargo.lock` 所锁定的 "
+"`wasm-bindgen` 版本一致的 `wasm-bindgen-cli`。"
 
 #: src/getting-started/c.md:6
 msgid "Getting Started: C"

@@ -164,12 +164,15 @@ pyo3 = { version = "0.30", features = ["abi3-py313", "extension-module"] }
 # and no build-time C toolchain. Windows-only — target-gated in that crate's
 # manifest — so it never reaches a non-Windows or wasm32 build.
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
-# EXACT pin: the `wasm-bindgen` CLI that generates the JS bindings must match
-# the library version byte-for-byte or it refuses to run. `make wasm-pkg`, the
-# wasm32 test runner (scripts/wasm-test-runner.sh, which reads this line and
-# refuses any other CLI version) and the CI Node lane use
-# `wasm-bindgen-cli@0.2.131` to match this.
-wasm-bindgen = "=0.2.131"
+# A lower bound, so a consumer of a published crate can hold a newer release.
+# The `wasm-bindgen` CLI that generates the JS bindings must be the release of
+# the library linked into the module, which is the one Cargo.lock holds. Local
+# scripts and make targets read it with `helper-census --wasm-bindgen-release`.
+# The hosted toolchain action holds the name and digest of that release's
+# archive, in `.github/actions/wasm-toolchain/action.yml` and
+# `.github/release-downloads.tsv`; move both with the lock.
+# `helper-census --workflow-security` refuses a name of another release.
+wasm-bindgen = "0.2.131"
 # Encoding support for the private host linker. Native byte-preserving reads
 # and the existing Binaryen validator avoid wasmparser and its banned closure.
 wasm-encoder = { version = "0.263", default-features = false }

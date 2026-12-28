@@ -642,6 +642,7 @@ source on every run.
 | `b"purrdf-dl-positive-service-proof-v1"` | `POSITIVE_SERVICE_ENCODING_TAG` | `crates/entail/src/reasoner/proof.rs` |
 | `b"purrdf-dl-service-proof-v2"` | `SERVICE_ENCODING_TAG` | `crates/entail/src/reasoner/proof.rs` |
 | `b"purrdf-dl-service-proof-v3"` | `PREPARATION_SERVICE_ENCODING_TAG` | `crates/entail/src/reasoner/proof.rs` |
+| `b"purrdf-entail-refutation-differences-v1"` | `REFUTATION_DIFFERENCES` | `crates/entail/src/engine.rs` |
 | `b"purrdf-entail-refutation-native-canonical-proof-v1"` | `REFUTATION_EVIDENCE` | `crates/entail/src/engine.rs` |
 | `b"purrdf-entail-refutation-no-guards-v1"` | `REFUTATION_GUARDS` | `crates/entail/src/engine.rs` |
 | `b"purrdf-entail-refutation-scenario-v1"` | `REFUTATION_SCENARIO` | `crates/entail/src/engine.rs` |

@@ -239,13 +239,14 @@ pub(crate) const DT_VALUE_RELATION: &str = "\u{0}dt-value";
 pub(crate) const DT_EQUAL_RELATION: &str = "\u{0}dt-equal";
 
 /// The internal predicate of `DT_DIFFERENT(lt1, lt2)` — two literals with DIFFERENT data
-/// values.
+/// values, held for the pairs the closure equates.
 ///
 /// The `dt-diff` side of the pair [`DT_EQUAL_RELATION`] answers, and POSITIVE for the same
 /// reason [`INDEX_DISTINCT_RELATION`] is: this program quantifies over the predicate
 /// position, so every negated body atom's dependency edge lands inside a cycle and
 /// `purrdf-datalog` refuses the whole program as non-stratifiable. An inequality a rule
-/// needs is therefore materialized, never negated.
+/// needs is therefore materialized, never negated. It is not part of the seed: see
+/// [`crate::datatypes`] for how its rows are found and why the missing ones match nothing.
 pub(crate) const DT_DIFFERENT_RELATION: &str = "\u{0}dt-different";
 
 /// The internal predicate of `DT_ILL_TYPED(lt, dt)` — a literal OUTSIDE `dt`'s value
@@ -364,7 +365,7 @@ impl fmt::Display for MalformedList {
 ///
 /// A quad in the store's own coordinates, so [`crate::engine::close`] inserts it without a
 /// second encoding step and this module owns the positional convention in one place.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct InternalFact {
     /// The store subject surface.
     pub(crate) subject: String,

@@ -388,7 +388,7 @@ metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, 
 
 [packages.wasm-bindgen]
 category = "binding"
-reason = "JavaScript bindings for purrdf-wasm, including the host clock and entropy it installs, and the testkit wasm runner"
+reason = "JavaScript bindings for purrdf-wasm, including the host clock and entropy it installs, and the testkit wasm runner; the requirement is a lower bound and Cargo.lock names the release built"
 distinct = "the JavaScript boundary for purrdf-wasm and the testkit wasm runner; PurRDF has no JavaScript FFI of its own"
 metrics = { direct = true, exclusive_closure = 6, release = true, wasm = true, build_script = true, proc_macro = false }
 
