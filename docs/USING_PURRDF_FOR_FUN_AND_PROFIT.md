@@ -37,6 +37,7 @@ what it uses.
    YAML source carrier `purrdf-yaml`, plus `purrdf-jsonschema` and `purrdf-glob`.
 3. **RDF core.** `purrdf-core` holds the interned dataset kernel,
    `purrdf-rdf` the codecs and adapters, `purrdf-columnar` the Parquet codec.
+   `purrdf-http`, the host's HTTP exchange, sits on the core.
 4. **Query and reasoning.** The SPARQL parser, evaluator and results writers,
    SHACL, ShEx, Datalog, entailment, slices, geometry, full-text search, vector
    search and retrieval fusion.
@@ -52,6 +53,7 @@ what it uses.
 |---|---|
 | Hash bytes, or keep a map's iteration order reproducible | [`purrdf-hash`](#purrdf-hash) |
 | Read and write checked fields of a fixed-layout state image in place | [`purrdf-layout`](#purrdf-layout) |
+| Name a host's HTTP exchange without the SPARQL evaluator | [`purrdf-http`](#purrdf-http) |
 | Compress or decompress gzip, DEFLATE or Zstandard safely | [`purrdf-deflate`](#purrdf-deflate), [`purrdf-zstd`](#purrdf-zstd) |
 | Sign and verify with Ed25519 | [`purrdf-ed25519`](#purrdf-ed25519) |
 | Encrypt and authenticate bytes with AES-256-GCM or nonce-misuse-resistant AES-256-GCM-SIV | [`purrdf-aes`](#purrdf-aes) |
@@ -236,6 +238,24 @@ The umbrella exposes the same types through `purrdf::regex`.
 **Pairs with.** [`purrdf-gts`](#purrdf-gts) for the container that stores the images; [`purrdf-lex`](#purrdf-lex) for the JSON declaration records; [`purrdf-xsd`](#purrdf-xsd) for the exact integers it checks.
 
 **Performance page.** [OPTIMIZATIONS](../crates/layout/OPTIMIZATIONS.md)
+
+### `purrdf-http`
+
+**What it is.** The HTTP exchange a host supplies: one trait, `HttpExchange`, with its request, response and failure types. It holds no HTTP client.
+
+**Why use it.** A program that reads and writes over HTTP can accept the same host adapter as SPARQL `SERVICE` and `LOAD` without depending on the evaluator. The methods are `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD`, a host failure is never encoded as a status, and a caller with a bounded memory budget can have the response body built in its own memory. It builds for `wasm32-unknown-unknown`.
+
+**Its job inside PurRDF.** `purrdf-sparql-eval` sends `SERVICE` and `LOAD` through it and re-exports its types; the WebAssembly binding implements it over the host's handlers. The umbrella crate exposes it as `purrdf::http`.
+
+**Outside PurRDF.**
+
+- Implement `HttpExchange` once over your HTTP client, or pass a closure.
+- Answer `HttpFailure::Denied` for a method you do not carry out.
+- Build the body through `exchange_with_memory` when your caller bounds memory.
+
+**Pairs with.** [`purrdf-sparql-eval`](#purrdf-sparql-eval) for the adapters that consume it; [`purrdf-core`](#purrdf-core) for the datasets and governor types it names; [`purrdf-lex`](#purrdf-lex) for the memory interfaces.
+
+**Performance page.** [OPTIMIZATIONS](../crates/http/OPTIMIZATIONS.md)
 
 ### `purrdf-cdt`
 

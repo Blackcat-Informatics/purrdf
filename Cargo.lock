@@ -109,6 +109,7 @@ dependencies = [
  "purrdf-gts",
  "purrdf-hash",
  "purrdf-hnsw",
+ "purrdf-http",
  "purrdf-iri",
  "purrdf-layout",
  "purrdf-lex",
@@ -448,6 +449,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "purrdf-http"
+version = "6.0.0"
+dependencies = [
+ "purrdf-core",
+ "purrdf-lex",
+ "thin-rust-error",
+]
+
+[[package]]
 name = "purrdf-iri"
 version = "6.0.0"
 dependencies = [
@@ -701,6 +711,7 @@ dependencies = [
  "purrdf-core",
  "purrdf-geo-kernel",
  "purrdf-hash",
+ "purrdf-http",
  "purrdf-iri",
  "purrdf-lex",
  "purrdf-par",

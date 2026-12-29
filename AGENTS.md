@@ -216,6 +216,7 @@ holds the detail):
 | `purrdf-text`, `purrdf-retrieval` | Full-text search with exact BM25; ranked retrieval plans and fusion |
 | `purrdf-yaml`, `purrdf-jsonschema`, `purrdf-glob` | Lossless YAML documents and source conversion; JSON Schema validation; glob patterns |
 | `purrdf-layout` | Fixed-width state layouts: declarations, compiled images and their schema and physical identities |
+| `purrdf-http` | The host's HTTP exchange: the trait with its request, response and failure types |
 | `purrdf-validate` | The string boundary every language binding and host routes through |
 | `purrdf-hash` | The root of the crate graph: digests, the fixed-key table hasher, shared small kernels |
 | `purrdf-lex` | Lexical layer: terminals, scanners, JSON, YAML, CBOR, XML, JSON record codecs, escapers, Unicode normalization |

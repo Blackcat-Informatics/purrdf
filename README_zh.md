@@ -462,6 +462,7 @@ RDF/JS 形态的 API 还暴露 SPARQL、SHACL、推理、投影与静态的 RDF 
 | [`purrdf-iri`](./crates/iri/) | IRI/URI、语言标签、基准 IRI 解析与标准词汇表。 |
 | [`purrdf-xsd`](./crates/xsd/) | XSD 值空间、精确数值与时间算术。 |
 | [`purrdf-layout`](./crates/layout/) | 定宽状态布局、经检查的字段访问与布局同一性。 |
+| [`purrdf-http`](./crates/http/) | 宿主提供的 HTTP 交换接口及其请求、响应与失败类型。 |
 | [`purrdf-cdt`](./crates/cdt/) | SPARQL 复合数据类型及其函数库。 |
 | [`purrdf-events`](./crates/rdf-events/) | 摄入协议与共享的 RDF 1.2 文本方向类型。 |
 | [`purrdf-lex`](./crates/lex/) | 共享的终结符、Unicode、JSON/YAML/CBOR/XML 编解码器，以及 JSON 记录编解码器。 |

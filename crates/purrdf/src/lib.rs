@@ -26,6 +26,7 @@
 //! | [`glob`] | [`purrdf_glob`] (compiled, metered Unicode glob matching) |
 //! | [`regex`] | [`purrdf_regex`] (UTF-8 patterns and ordered captures) |
 //! | [`layout`] | [`purrdf_layout`] (fixed state layouts over a byte image) |
+//! | [`http`] | [`purrdf_http`] (the HTTP exchange a host supplies) |
 //! | [`slice`](mod@slice) | [`purrdf_slice`] |
 //! | [`viz`] | [`purrdf_rdf::viz`] |
 //! | [`xsd`] | [`purrdf_xsd`] |
@@ -363,6 +364,12 @@ pub mod validate {
 /// into one field-access table over a byte image.
 pub mod layout {
     pub use purrdf_layout::*;
+}
+
+/// The HTTP exchange a host supplies ([`purrdf_http`]): the trait behind `SERVICE` and
+/// `LOAD`, with its request, response and failure types.
+pub mod http {
+    pub use purrdf_http::*;
 }
 
 /// Source-preserving YAML stream model and strict RDF byte-cover reconstruction.

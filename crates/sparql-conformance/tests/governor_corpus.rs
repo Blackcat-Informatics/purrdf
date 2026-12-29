@@ -151,8 +151,9 @@ use purrdf_sparql_eval::{
     AggregateAccumulator, AggregateRegistry, AlgebraicClass, Arity, BindingPattern,
     CancellationFlag, ChargePoint, CustomAggregate, EvalError, GovernedOutcome, HttpExchange,
     HttpExchangeRequest, HttpFailure, HttpOutcome, HttpRemoteQuerySource, HttpResponse, HttpStatus,
-    NativeSparqlEngine, PartialAnswers, PfArgs, PfArity, PfCursor, PfRow, PropertyFunction,
-    PropertyFunctionRegistry, QueryGovernors, QueryOptions, StopSignal, Volatility, WallDeadline,
+    HttpStop, NativeSparqlEngine, PartialAnswers, PfArgs, PfArity, PfCursor, PfRow,
+    PropertyFunction, PropertyFunctionRegistry, QueryGovernors, QueryOptions, StopSignal,
+    Volatility, WallDeadline,
 };
 use purrdf_testkit::golden::regenerating;
 use purrdf_testkit::paths::workspace_root;
@@ -825,7 +826,7 @@ impl HttpExchange for FixtureTransport<'_> {
         // cases: the poll below is what a host CAN write, never what makes the query
         // bounded.
         if self.honours_stop
-            && let Some(cause) = request.stop.and_then(StopSignal::poll)
+            && let Some(cause) = request.stop.and_then(HttpStop::poll)
         {
             return Err(HttpFailure::Governed(TrippedGovernor::Stopped { cause }));
         }
