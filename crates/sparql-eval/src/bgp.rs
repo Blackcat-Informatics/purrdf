@@ -509,6 +509,38 @@ pub(crate) fn holds_variable(patterns: &[TriplePattern], variable: &Variable) ->
     })
 }
 
+/// The rows of `pattern` as the dataset's own estimate gives them. [`base_cardinality`]
+/// prefers structural statistics, which a dataset may count anew over all its quads for
+/// every question. That is too much for a decision made once per evaluation of a join.
+fn indexed_rows<D: DatasetView>(
+    estimates: Estimates,
+    dataset: &D,
+    pattern: &CompiledPattern<D::Id>,
+    scope: &GraphScope<D::Id>,
+) -> u64 {
+    let (s, p, o) = (
+        constant_of(&pattern.s),
+        constant_of(&pattern.p),
+        constant_of(&pattern.o),
+    );
+    let rows = |g| {
+        let probe = purrdf_core::ProbePattern { s, p, o, g };
+        let components = components_of(&pattern.o, constant_of);
+        estimates.rows(dataset, s, p, o, g).saturating_add(
+            dataset
+                .statement_cardinality_estimate(probe, components)
+                .unwrap_or(0),
+        )
+    };
+    match scope {
+        GraphScope::One(graph) => rows(*graph),
+        GraphScope::Merge(graphs) => graphs
+            .iter()
+            .map(|&graph| rows(GraphMatch::Named(graph)))
+            .fold(0, u64::saturating_add),
+    }
+}
+
 /// The estimated rows of the most selective pattern that `variable` reaches through shared
 /// slots: the least that evaluating those patterns on their own reads. Patterns apart from
 /// them form a product with the rest in every order and are left out.
@@ -560,12 +592,7 @@ pub(crate) fn least_connected_read<D: DatasetView + Sync>(
             }
             taken.as_mut_slice()[index] = true;
             grew = true;
-            least = least.min(base_cardinality(
-                ctx.estimates(),
-                ctx.dataset,
-                pattern,
-                &scope,
-            ));
+            least = least.min(indexed_rows(ctx.estimates(), ctx.dataset, pattern, &scope));
         }
     }
     Ok(least)
