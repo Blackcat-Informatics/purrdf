@@ -770,6 +770,7 @@ increment it. That restraint is what makes the number worth pinning.
 | **26** | The charge schedule is unchanged. When the merged UNION width is fixed by the algebra, governed SELECT cursors apply the finite intermediate-cell ceiling as committed rows arrive. Completed UNION arms can certify a prefix when later work exhausts the governor. |
 | **27** | The charge schedule is unchanged. With a finite cell limit, SELECT cursors can stop a UNION of basic graph patterns, property paths, joins, GRAPH and OPTIONAL before opening later arms. The merged width includes columns hidden by an outer projection. DISTINCT and REDUCED remove internal blank columns within their own operands. Each remaining column counts once across all arms. |
 | **28** | The charge schedule is unchanged. A property path between two variables whose endpoint a join, `OPTIONAL` or `MINUS` binds starts its walk at the bound nodes instead of every node of the active scope, so it charges path frontier expansions for those nodes alone. Fuel and its cut points move for such queries even when the answer is unchanged; remeasure fuel ceilings for queries that join a path. |
+| **29** | The charge schedule is unchanged. A property path whose endpoint a join, `OPTIONAL` or `MINUS` binds is walked from the bound nodes, and that walk is charged for its own edges and lookups, and under a live-byte ceiling a one-step path is walked back from its one bound object where it was not before. A view whose lookups each read every quad (`DatasetView::lookup_reads_every_quad`) finds the bound starts of a zero-length step in one read, which charges each quad. Fuel and its cut points move for such queries even when the answer is unchanged; remeasure fuel ceilings for queries that join a path or take a zero-length step. |
 
 Version **15** keeps the charge schedule unchanged. Evidence-bearing
 `EXISTS`/`NOT EXISTS` evaluates the original body, retaining every alternative
@@ -787,7 +788,7 @@ ceilings and stop cut points.
 A version bump is not a drop-in upgrade, and the list is short because each item is
 a thing a pinned number can silently stop meaning:
 
-1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `28` — the version
+1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `29` — the version
    this section describes, and the one every other step below re-verifies against —
    then **re-read `GOVERNOR_PROFILE_DIGEST`** and confirm it matches the schedule you
    intend to price against. If the digest moved but the version did not, the build is

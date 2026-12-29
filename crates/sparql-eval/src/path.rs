@@ -2926,9 +2926,7 @@ mod tests {
         // same recording path. In this fixture the scan order puts each new node after the
         // earlier ones, so no cell moves; its accounting must then match the ordered run
         // exactly, with no units added or lost.
-        let negated = PropertyPathExpression::NegatedPropertySet(
-            vec![npe("absent", false)].try_into().unwrap(),
-        );
+        let negated = PropertyPathExpression::NegatedPropertySet(vec![npe("absent", false)]);
         let ordered = least_allowance(&negated, side, true);
         assert_eq!(
             least_allowance(&negated, side, false),

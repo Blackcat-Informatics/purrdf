@@ -244,8 +244,9 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   limit the table is evaluated first and a completed walk back is kept, and the query
   then holds the table's rows, or the walk's pairs, while the path runs. A query whose
   paths have no bound end needs no more live bytes than before, and a query without a
-  path needs the same. The governor profile version is 28, because a query whose path has
-  a bound end performs fewer charged events.
+  path needs the same. The governor profile version is 29, because a query whose path has
+  a bound end performs a different number of charged events, in either direction, from
+  version 28. Re-measure fuel ceilings for such queries.
 - Breaking: the help text and the usage errors of the `purrdf` command have new
   wording. Command names, options, exit statuses and the stream each text goes to are
   the same. Migration: a script that compares the text of a usage error reads

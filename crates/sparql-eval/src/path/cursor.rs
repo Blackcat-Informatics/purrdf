@@ -130,6 +130,13 @@ fn walk_reach<D: DatasetView + Sync>(
     }
     let reached = reach(ROOT_OP, node, forward, ctx)?;
     let mut nodes = PathBag::new(&ctx.growth);
+    if let Some(walk) = ctx.walk {
+        let bytes = reached.iter().count() as u64 * 2 * size_of::<D::Id>() as u64;
+        if !walk.admits(&ctx.growth, bytes) {
+            expire_completed_root(ctx, node, forward);
+            return Ok(nodes);
+        }
+    }
     for &node in reached.iter() {
         nodes.push(node, reached.evidence.get(&node).cloned(), &ctx.growth)?;
     }
@@ -295,6 +302,13 @@ fn predecessors<D: DatasetView + Sync>(
             continue;
         }
         for &subject in walk_reach(ctx, bag, object, false)?.iter() {
+            let pair_bytes = 2 * size_of::<D::Id>() as u64;
+            if ctx
+                .walk
+                .is_some_and(|walk| !walk.admits(&ctx.growth, pair_bytes))
+            {
+                return Ok(pairs);
+            }
             pairs.push((subject, object))?;
         }
         ctx.storage.check()?;
