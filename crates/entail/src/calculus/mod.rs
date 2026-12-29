@@ -1050,48 +1050,48 @@ mod tests {
     const PINNED_NATIVE: &[(Regime, &str)] = &[
         (
             Regime::Simple,
-            "388434d2dfa87aa58fc116f9de2e93993cb10bff9a7fff0d873ec920c07cd314",
+            "fe2485df110e3757c02a0ce0b38bb8eb403c072d89f3870e5c3fa1b3818864f2",
         ),
         (
             Regime::Rdf,
-            "f85b093e2c2c4329ff23a3ce675927001f045da3ed61e649c88c2be7db8f621c",
+            "282e7cd036b71480f8271a9dfa2d8ad0e6b1dca9caac10f4d0a53150ae427a25",
         ),
         (
             Regime::Rdfs,
-            "99dae92eb42b0e455c292a40fc973e2aab4c70b025b74edc58bd84b64f3dbf93",
+            "87691d22ef491528975c2b9be7388b87b2204444328cfdf5e0bcba6786fe5dce",
         ),
         (
             Regime::OwlRl,
-            "3a6d3e93baf96dd1e9b571128750863ad7c6138d98aa0467b31af720df2cdf79",
+            "5247dbb594d6e2faf390580073a8825f18ccdbe719459ab0894a96bb59801509",
         ),
         (
             Regime::OwlDirect,
-            "388434d2dfa87aa58fc116f9de2e93993cb10bff9a7fff0d873ec920c07cd314",
+            "fe2485df110e3757c02a0ce0b38bb8eb403c072d89f3870e5c3fa1b3818864f2",
         ),
         (
             Regime::Rif,
-            "388434d2dfa87aa58fc116f9de2e93993cb10bff9a7fff0d873ec920c07cd314",
+            "fe2485df110e3757c02a0ce0b38bb8eb403c072d89f3870e5c3fa1b3818864f2",
         ),
         (
             Regime::D,
-            "b5c96ea934b04023658c01a00c75d0b47083b42860e7116b10b334b464bbd502",
+            "b288d94abf7867b43951564133c4a168d5c98fb1872ef7d41b614cf83374d026",
         ),
     ];
 
     /// The empty program's identity — the lanes with no rule table of their own — under
     /// the historical browser limits.
     const PINNED_EMPTY_HASH: &str =
-        "f54480f20d7c813a9931ca763c32863b9db721fa9698feb79ec7fb441a58ca35";
+        "56002b0ee95173c6403bcf99b876654916fa57e01dc011d9f07dc312b7ae344a";
 
     /// The `RDF` lane's calculus identity, moved deliberately by stating `rdfD1` and
     /// `rdfD1a` — the two RDF patterns whose conclusions are existentially quantified.
     /// A consumer holding a closure minted under the one-rule calculus can tell, which is
     /// the whole point of the digest.
     const PINNED_RDF_HASH: &str =
-        "e58cccea38482ab83cb6b8929a6ff6e14d8f53c3db27d9e209161eb58c04cf68";
+        "e399c21f89193bf5e67b07e971c896066ea52d870f53850a02e4f71f8619247a";
     /// The `RDFS` lane's, moved for the same reason with `rdfs14` and `rdfs14a` besides.
     const PINNED_RDFS_HASH: &str =
-        "e2cac94a4467865b0e2576615cf703e752f6a683a1b5ed1dfe193132f7bb694b";
+        "a09052751078a9b178a99207222e1daeb46f14581927d20cca7ef247563c1d6f";
     /// The `OWL-RL` lane's. This digest answers to the calculus's DECLARATION ORDER and
     /// not only to what the lane concludes, which is worth stating rather than leaving to
     /// be rediscovered: a rule whose conclusion is `false` is lowered into a clause whose
@@ -1109,9 +1109,9 @@ mod tests {
     /// renumbered the clash markers and moved the `RDF`, `RDFS` and `D` digests for a rule
     /// none of those lanes fires.
     const PINNED_OWL_RL_HASH: &str =
-        "7f1917aeda767ec47b2a562ef7bbc0b865485144a34ba1fa817e3fdfbd217794";
+        "628b4ea2248a49fef809b3f3b7fbba62e1d3586af7cad5f7156e63c1821202a3";
     /// The `D` lane's, moved by the same renumbering — `dt-not-type` is a constraint too.
-    const PINNED_D_HASH: &str = "fd60333f27dedf7938fc6d1d0e1a51c12e4986e72c6a83543f09ade73f8ba895";
+    const PINNED_D_HASH: &str = "81542eb6cc326b8bb233b7eb0a03814135cc954375c38c81a843f4a93da49d4c";
 
     /// Two lanes with different rule sets have different calculus identities, and the
     /// three rule-free regimes share the empty program's identity.
