@@ -17,6 +17,9 @@ generators.
 - One slot emits exactly one line, so `lines == --quads` holds and the line count is
   known before generating.
 - Output is deterministic, so runs are comparable.
+- With `--claims`, the global row index selects a claim and a field.
+  A shard recomputes the validity tick from the claim number without
+  retaining earlier rows or reading another shard.
 
 ## Opt-in
 
