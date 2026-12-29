@@ -2298,6 +2298,24 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         }
     }
 
+    /// [`Self::expression_is_parallel_safe`], with the scan's work list held by this
+    /// execution's workspace.
+    pub(crate) fn expression_is_parallel_safe_admitted(
+        &self,
+        expr: &purrdf_sparql_algebra::Expression,
+    ) -> Result<bool, EvalError> {
+        crate::parallel::is_parallel_safe_with_admitted(
+            expr,
+            self.safety_registries(),
+            &|body| {
+                self.deferred_exists
+                    .as_ref()
+                    .and_then(|deferred| placeholder_unsafe(deferred, body))
+            },
+            &self.growth,
+        )
+    }
+
     /// Whether `pattern` may be evaluated from a forked worker: the pattern-level twin of
     /// [`Self::may_fork_row_loop`]'s first condition, with the same reading of a
     /// placeholder.

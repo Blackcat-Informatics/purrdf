@@ -806,6 +806,11 @@ impl DatasetView for DeltaDatasetView {
         RdfDataset::probe_plan(s_bound, p_bound, o_bound, graph)
     }
 
+    /// A lookup is answered by an index or prunes storage units.
+    fn lookup_reads_every_quad(&self) -> bool {
+        false
+    }
+
     fn quads_for_pattern(
         &self,
         s: Option<Self::Id>,

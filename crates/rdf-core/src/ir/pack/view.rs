@@ -202,6 +202,11 @@ impl DatasetView for PackView<'_> {
         })
     }
 
+    /// A lookup is answered by an index or prunes storage units.
+    fn lookup_reads_every_quad(&self) -> bool {
+        false
+    }
+
     fn quads_for_pattern(
         &self,
         s: Option<PackId>,
@@ -239,6 +244,14 @@ impl DatasetView for PackView<'_> {
             )
         })
         .map(|count| u64::try_from(count).expect("bounded local size fits u64"))
+    }
+
+    /// Each partition states how many quads it holds, and a graph is one partition.
+    fn indexed_quad_count(&self, graph: GraphMatch<PackId>) -> Option<u64> {
+        Some(
+            self.triples()
+                .cardinality_upper_bound(None, None, None, unified_graph(graph)) as u64,
+        )
     }
 
     fn probe_plan(
