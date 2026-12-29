@@ -1,8 +1,7 @@
 # Agent guide (AGENTS.md)
 
 This is the one contract for every coding agent in the PurRDF repository.
-`CLAUDE.md` only imports it. Where a generic guide or skill disagrees with this
-file, this file wins.
+Where a generic guide or skill disagrees with this file, this file wins.
 
 **We do not care about binary size or WASM size. If you find yourself optimizing
 for either, stop.**

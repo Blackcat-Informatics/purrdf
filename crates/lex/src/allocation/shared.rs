@@ -416,21 +416,50 @@ impl SharedOwned<()> {
     ///
     /// # Errors
     /// Preserves checked layout, original admission and physical refusal. On
-    /// failure the original account remains in `storage` for payload cleanup.
+    /// failure the original account remains in `storage` for payload cleanup,
+    /// at `admitted` bytes. An allocation refusal attempts that shrink; if the
+    /// account refuses it, the conservative grant stays and the error is still
+    /// the allocation refusal.
     pub fn retain_current<S: super::Admission + Send + Sync + 'static>(
         storage: &mut S,
         replacement: S,
         admitted: usize,
         control: Layout,
     ) -> Result<(Self, usize), super::StorageError> {
+        Self::retain_current_publishing(
+            storage,
+            replacement,
+            admitted,
+            control,
+            |storage, replacement| {
+                Self::try_from_admitted_with(|| ((), core::mem::replace(storage, replacement)))
+            },
+        )
+    }
+
+    /// The publication boundary of [`Self::retain_current`], also exercised by
+    /// allocation-refusal tests. A refusing `publish` leaves the original
+    /// account in `storage`, as [`Self::try_from_admitted_with`] does.
+    fn retain_current_publishing<S: super::Admission + Send + Sync + 'static>(
+        storage: &mut S,
+        replacement: S,
+        admitted: usize,
+        control: Layout,
+        publish: impl FnOnce(&mut S, S) -> Result<Self, SharedAllocError>,
+    ) -> Result<(Self, usize), super::StorageError> {
         let total = admitted
             .checked_add(control.size())
             .and_then(|bytes| bytes.checked_add(Self::allocation_layout::<S>().size()))
             .ok_or(super::StorageError::SizeOverflow)?;
         storage.resize(total)?;
-        Self::try_from_admitted_with(|| ((), core::mem::replace(storage, replacement)))
-            .map(|owner| (owner, total))
-            .map_err(|_| super::StorageError::AllocationFailed)
+        match publish(storage, replacement) {
+            Ok(owner) => Ok((owner, total)),
+            Err(SharedAllocError) => {
+                // No control was born and the account did not move.
+                let _ = storage.resize(admitted);
+                Err(super::StorageError::AllocationFailed)
+            }
+        }
     }
 }
 
@@ -757,6 +786,62 @@ mod tests {
         assert_eq!(aligned.0, 7);
         assert_eq!((&raw const *aligned).addr() % 256, 0);
         assert_eq!(Shared::<Aligned>::allocation_layout().align(), 256);
+    }
+
+    /// An account that records its total and can refuse every shrink.
+    struct Account {
+        live: usize,
+        refuse_shrink: bool,
+    }
+    impl crate::allocation::Admission for Account {
+        fn resize(&mut self, next: usize) -> Result<(), crate::allocation::StorageError> {
+            if self.refuse_shrink && next < self.live {
+                return Err(crate::allocation::StorageError::AdmissionFailed);
+            }
+            self.live = next;
+            Ok(())
+        }
+    }
+
+    /// A refused control allocation returns the account to the caller's total;
+    /// a refused refund keeps the grant without replacing the allocation cause.
+    #[test]
+    fn refused_retention_allocation_returns_the_account_to_the_admitted_total() {
+        use crate::allocation::StorageError;
+        let control = Layout::new::<u64>();
+        let owner = SharedOwned::<()>::allocation_layout::<Account>().size();
+        for (refuse_shrink, expected) in [(false, 5), (true, 5 + control.size() + owner)] {
+            let mut storage = Account {
+                live: 5,
+                refuse_shrink,
+            };
+            let replacement = Account {
+                live: 0,
+                refuse_shrink,
+            };
+            let result = SharedOwned::retain_current_publishing(
+                &mut storage,
+                replacement,
+                5,
+                control,
+                |_, _| Err(SharedAllocError),
+            );
+            assert!(matches!(result, Err(StorageError::AllocationFailed)));
+            assert_eq!(storage.live, expected);
+        }
+        let mut storage = Account {
+            live: 5,
+            refuse_shrink: false,
+        };
+        let replacement = Account {
+            live: 0,
+            refuse_shrink: false,
+        };
+        let (retained, total) =
+            SharedOwned::retain_current(&mut storage, replacement, 5, control).unwrap();
+        assert_eq!(total, 5 + control.size() + owner);
+        assert_eq!(storage.live, 0, "the original account moved into the owner");
+        drop(retained);
     }
 
     #[test]

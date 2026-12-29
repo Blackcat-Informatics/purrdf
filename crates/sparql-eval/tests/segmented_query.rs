@@ -3241,6 +3241,201 @@ fn planning_a_layered_stack_without_a_ceiling_does_not_count_rows() {
     );
 }
 
+/// Reads of annotations through SPARQL give the same solutions over sealed layers
+/// and a head as over one source with the rows that remain: from one bound
+/// reifier, from a reifier an annotation selects, from a predicate that ordinary
+/// and annotation rows share, and under a negated pattern on the outer reifier.
+#[test]
+fn layered_annotation_joins_answer_as_one_source() {
+    use purrdf_core::{
+        QuadIds, RdfDataset, RdfDatasetBuilder, SegmentedBuildLimits, SegmentedBuilder,
+        SegmentedLayer, SegmentedLayerMetadata, SegmentedResidentHead, SegmentedStack,
+    };
+
+    const SOURCES: usize = 5;
+    type Row = [String; 3];
+    #[derive(Clone, Default)]
+    struct Source {
+        ordinary: Vec<Row>,
+        reifiers: Vec<usize>,
+        annotations: Vec<Row>,
+        removed: Vec<Row>,
+    }
+    let iri = |name: &str| TermValue::iri(format!("http://example.org/{name}"));
+    let row = |s: String, p: &str, o: String| [s, p.to_owned(), o];
+    let target = |reifier: usize| TermValue::Triple {
+        s: iri(&format!("s{reifier}")).into(),
+        p: iri("states").into(),
+        o: iri("value").into(),
+    };
+
+    let mut sources = vec![Source::default(); SOURCES];
+    let mut one = Source::default();
+    for index in 0..24 {
+        let name = format!("r{index}");
+        // The oldest layer, the head, or a layer between them.
+        let declared = [0, SOURCES - 1, index % (SOURCES - 1)][index % 3];
+        sources[declared].reifiers.push(index);
+        one.reifiers.push(index);
+        let plain = row(format!("s{index}"), "note", format!("n{index}"));
+        sources[index % SOURCES].ordinary.push(plain.clone());
+        one.ordinary.push(plain);
+        for (offset, annotation) in [
+            row(name.clone(), "note", format!("n{index}")),
+            row(name.clone(), "note", "shared".to_owned()),
+            row(name.clone(), "kind", format!("k{}", index % 2)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sources[(index + offset) % SOURCES]
+                .annotations
+                .push(annotation.clone());
+            one.annotations.push(annotation);
+        }
+        if index % 4 < 2 {
+            // Written in one source, removed by the next for half of them, and
+            // written again by the one after for half of those.
+            let left = row(name, "left", format!("t{index}"));
+            let at = index % 3;
+            sources[at].annotations.push(left.clone());
+            if index % 8 < 4 {
+                sources[at + 1].removed.push(left.clone());
+            }
+            if index % 16 < 8 && index % 8 < 4 {
+                sources[at + 2].annotations.push(left.clone());
+            }
+            if index % 8 >= 4 || index % 16 < 8 {
+                one.annotations.push(left);
+            }
+        }
+    }
+
+    let resident = |source: &Source| -> Arc<RdfDataset> {
+        let mut builder = RdfDatasetBuilder::new();
+        for (annotation, rows) in [(false, &source.ordinary), (true, &source.annotations)] {
+            for row in rows {
+                let [s, p, o] = row
+                    .each_ref()
+                    .map(|name| builder.intern_value(&iri(name)).unwrap());
+                if annotation {
+                    builder.push_annotation(s, p, o).unwrap();
+                } else {
+                    builder.push_quad(s, p, o, None).unwrap();
+                }
+            }
+        }
+        for &index in &source.reifiers {
+            let reifier = builder.intern_value(&iri(&format!("r{index}"))).unwrap();
+            let target = builder.intern_value(&target(index)).unwrap();
+            builder.push_reifier(reifier, target).unwrap();
+        }
+        builder.freeze().unwrap()
+    };
+    let metadata = |source: &Source| {
+        let removals = (!source.removed.is_empty()).then(|| {
+            resident(&Source {
+                ordinary: source.removed.clone(),
+                ..Source::default()
+            })
+        });
+        SegmentedLayerMetadata::new(removals, None).unwrap()
+    };
+    let sealed = |source: &Source| {
+        let mut builder = SegmentedBuilder::new(
+            SegmentedBuildLimits::new(4096, 1_000_000, 4096, 1024, 16).unwrap(),
+        )
+        .unwrap();
+        let intern = |builder: &mut SegmentedBuilder, values: &[TermValue]| {
+            let mut ids = Vec::new();
+            builder.intern_batch(values, |_, id| ids.push(id)).unwrap();
+            ids
+        };
+        for (annotation, rows) in [(false, &source.ordinary), (true, &source.annotations)] {
+            for row in rows {
+                let ids = intern(&mut builder, &row.each_ref().map(|name| iri(name)));
+                let row = QuadIds {
+                    s: ids[0],
+                    p: ids[1],
+                    o: ids[2],
+                    g: None,
+                };
+                if annotation {
+                    builder.push_annotation(row).unwrap();
+                } else {
+                    builder.push_quad(row).unwrap();
+                }
+            }
+        }
+        for &index in &source.reifiers {
+            let ids = intern(&mut builder, &[iri(&format!("r{index}")), target(index)]);
+            builder.push_reifier(ids[0], ids[1], None).unwrap();
+        }
+        let image = builder.seal().unwrap();
+        Arc::new(
+            SegmentedLayer::new(
+                Arc::new(image.provider()),
+                image.receipt().clone(),
+                metadata(source),
+            )
+            .unwrap(),
+        )
+    };
+    let head = |source: &Source| {
+        Some(SegmentedResidentHead::new(resident(source), metadata(source)).unwrap())
+    };
+    let mut layered = SegmentedStack::default();
+    let (newest, layers) = sources.split_last().unwrap();
+    layered
+        .publish(layers.iter().map(sealed).collect(), annotated_limits())
+        .unwrap();
+    layered.set_head(head(newest));
+    let mut flat = SegmentedStack::default();
+    flat.set_head(head(&one));
+
+    for (query, count) in [
+        (
+            "SELECT ?n ?k WHERE { ex:r1 ex:note ?n ; ex:kind ?k } ORDER BY ?n ?k",
+            2,
+        ),
+        (
+            "SELECT ?r ?n ?l WHERE { ?r ex:kind ex:k0 . ?r ex:note ?n . \
+             OPTIONAL { ?r ex:left ?l } } ORDER BY ?r ?n ?l",
+            24,
+        ),
+        ("SELECT ?s ?o WHERE { ?s ex:note ?o } ORDER BY ?s ?o", 72),
+        (
+            "SELECT ?r ?t WHERE { ?r rdf:reifies ?t . ?r ex:kind ex:k0 . \
+             FILTER NOT EXISTS { ?r ex:left ?l } } ORDER BY ?r",
+            7,
+        ),
+    ] {
+        let answers = |stack: &SegmentedStack| {
+            let snapshot = stack.snapshot().unwrap();
+            let view = snapshot.query(annotated_limits()).unwrap();
+            let query = format!(
+                "PREFIX ex: <http://example.org/> \
+                 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> {query}"
+            );
+            let outcome = NativeSparqlEngine::new()
+                .query_fallible_view(
+                    &view,
+                    SparqlRequest {
+                        query: &query,
+                        base_iri: None,
+                        substitutions: &[],
+                    },
+                    &QueryOptions::EMPTY,
+                )
+                .unwrap();
+            support::solutions(outcome.result)
+        };
+        let expected = answers(&flat);
+        assert_eq!(expected.1.len(), count, "{query}");
+        assert_eq!(answers(&layered), expected, "{query}");
+    }
+}
+
 /// One sealed layer of plain statements: `ex:s<i> ex:name ex:o<i>` for 4,000
 /// subjects, each with its own object, and `ex:s<i> ex:dept ex:d<i%8>` for one
 /// subject in four. The layer keeps no frequency for most `ex:name` objects.

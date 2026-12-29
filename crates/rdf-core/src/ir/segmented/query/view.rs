@@ -5,10 +5,12 @@
 
 use super::super::SegmentedTermGuard;
 use super::super::statement_index::Key;
+use super::memo::{Address, LapsedSpan};
 use super::{
-    DatasetView, GlobalTermId, HashTable, QueryStorage, SegmentedError, SegmentedOperation,
-    SegmentedStackQuery, SegmentedStackSnapshot, SegmentedStackSource, StorageError, TermId,
-    TermValue, WorkspaceReservation, hash_of, lock_read_state, reserve_table_with_memory,
+    DatasetView, GlobalTermId, HashTable, QueryStorage, RdfDataset, SegmentedError,
+    SegmentedOperation, SegmentedSession, SegmentedStackQuery, SegmentedStackSnapshot,
+    SegmentedStackSource, StorageError, TermId, TermValue, WorkspaceReservation, hash_of,
+    lock_read_state, reserve_table_with_memory,
 };
 use crate::ir::mutable::{StatementKind, classify_statement};
 use crate::{
@@ -55,43 +57,63 @@ fn local_index(id: TermId) -> u64 {
     u64::from(id.raw() - 1)
 }
 
-fn resident_term_id(index: u64) -> Result<TermId, SegmentedError> {
-    let index = u32::try_from(index).map_err(|_| SegmentedError::AddressExhausted)?;
-    TermId::from_index(index).map_err(|error| StorageError::from(error).into())
+/// A dictionary of the stack, addressed by zero-based local index.
+pub(super) trait SourceDictionary: DatasetView {
+    fn local_id(index: u64) -> Result<Self::Id, SegmentedError>;
+    fn index(id: Self::Id) -> u64;
+    fn failure(error: Self::ReadError) -> SegmentedError;
 }
 
-fn sealed_term_id(index: u64) -> Result<GlobalTermId, SegmentedError> {
-    GlobalTermId::from_index(index).map_err(|error| StorageError::from(error).into())
+impl SourceDictionary for SegmentedSession {
+    fn local_id(index: u64) -> Result<GlobalTermId, SegmentedError> {
+        GlobalTermId::from_index(index).map_err(|error| StorageError::from(error).into())
+    }
+
+    fn index(id: GlobalTermId) -> u64 {
+        id.index()
+    }
+
+    fn failure(error: SegmentedError) -> SegmentedError {
+        error
+    }
 }
 
+impl SourceDictionary for RdfDataset {
+    fn local_id(index: u64) -> Result<TermId, SegmentedError> {
+        let index = u32::try_from(index).map_err(|_| SegmentedError::AddressExhausted)?;
+        TermId::from_index(index).map_err(|error| StorageError::from(error).into())
+    }
+
+    fn index(id: TermId) -> u64 {
+        local_index(id)
+    }
+
+    fn failure(error: std::convert::Infallible) -> SegmentedError {
+        match error {}
+    }
+}
+
+/// `pattern` in a source's own identifiers. A term the source does not have rules
+/// out every row, so the terms after it are not looked up.
 fn translate_probe<I>(
     pattern: ProbePattern<GlobalTermId>,
-    mut lookup: impl FnMut(usize, GlobalTermId) -> Result<Option<I>, SegmentedError>,
+    mut lookup: impl FnMut(GlobalTermId) -> Result<Option<I>, SegmentedError>,
 ) -> Result<Option<ProbePattern<I>>, SegmentedError> {
-    let (s, p, o) = (
-        pattern.s.map(|id| lookup(0, id)).transpose()?,
-        pattern.p.map(|id| lookup(1, id)).transpose()?,
-        pattern.o.map(|id| lookup(2, id)).transpose()?,
-    );
-    if matches!(s, Some(None)) || matches!(p, Some(None)) || matches!(o, Some(None)) {
+    let Some([s, p, o]) = translate_components([pattern.s, pattern.p, pattern.o], &mut lookup)?
+    else {
         return Ok(None);
-    }
+    };
     let g = match pattern.g {
         GraphMatch::Any => GraphMatch::Any,
         GraphMatch::Default => GraphMatch::Default,
         GraphMatch::Named(id) => {
-            let Some(id) = lookup(3, id)? else {
+            let Some(id) = lookup(id)? else {
                 return Ok(None);
             };
             GraphMatch::Named(id)
         }
     };
-    Ok(Some(ProbePattern {
-        s: s.flatten(),
-        p: p.flatten(),
-        o: o.flatten(),
-        g,
-    }))
+    Ok(Some(ProbePattern { s, p, o, g }))
 }
 
 type StructuralProbe<I> = (GraphMatch<I>, [Option<I>; 3]);
@@ -101,7 +123,7 @@ fn translate_structural<I>(
     components: [Option<GlobalTermId>; 3],
     mut lookup: impl FnMut(GlobalTermId) -> Result<Option<I>, SegmentedError>,
 ) -> Result<Option<StructuralProbe<I>>, SegmentedError> {
-    let Some(pattern) = translate_probe(pattern, |_, id| lookup(id))? else {
+    let Some(pattern) = translate_probe(pattern, &mut lookup)? else {
         return Ok(None);
     };
     Ok(translate_components(components, lookup)?.map(|components| (pattern.g, components)))
@@ -142,18 +164,6 @@ fn translate_components<I>(
     Ok(Some(translated))
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct RemovalTranslations {
-    source: Option<usize>,
-    columns: [Option<(GlobalTermId, Option<TermId>)>; 4],
-}
-
-/// One recent translation per role for each of a few adjacent removal layers.
-/// The publication is pinned and immutable. The memo adds no retained heap and
-/// never grows with the number of touched terms or layers.
-#[derive(Debug, Default)]
-pub(super) struct RemovalTranslationMemo([RemovalTranslations; 4]);
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stream {
     Ordinary,
@@ -191,6 +201,79 @@ impl<T: Eq + std::hash::Hash> Seen<T> {
     }
 }
 
+/// The merged spans that one declaration check holds without a reservation.
+///
+/// Two merged spans have at least one source between them, and the last one ends
+/// at a later source that removes, so a stack of `n` sources has at most `n / 2`.
+/// This holds every span of sixteen sealed layers under a head. In a deeper stack
+/// more spans need a declaration written and removed in turn nine times.
+pub(super) const LAPSED_SPANS: usize = 8;
+
+/// The spans over which removed declarations of one reifier applied, merged as
+/// they arrive in ascending order of their first source.
+///
+/// The first `LAPSED_SPANS` are held inline and charge nothing. Only those after
+/// them go to a list on the query's live-byte account. The list reserves as any
+/// workspace does: it takes the memo's bytes first, and then it can evict a block.
+///
+/// Only the memo needs the spans. A residency refusal of the list therefore gives
+/// up all of them, and the check that collects them goes on to the same answer.
+#[derive(Default)]
+pub(super) struct Lapsed {
+    inline: [LapsedSpan; LAPSED_SPANS],
+    len: usize,
+    // The list dies before its admission owner.
+    list: Vec<LapsedSpan>,
+    storage: Option<QueryStorage>,
+    refused: bool,
+}
+
+impl Lapsed {
+    pub(super) fn push(
+        &mut self,
+        span: LapsedSpan,
+        operation: &SegmentedOperation,
+    ) -> Result<(), SegmentedError> {
+        if self.refused {
+            return Ok(());
+        }
+        let last = match self.list.last_mut() {
+            Some(last) => Some(last),
+            None => self.inline[..self.len].last_mut(),
+        };
+        if let Some(last) = last
+            && span.start <= last.end
+        {
+            last.end = last.end.max(span.end);
+            return Ok(());
+        }
+        if let Some(free) = self.inline.get_mut(self.len) {
+            *free = span;
+            self.len += 1;
+            return Ok(());
+        }
+        let storage = match &mut self.storage {
+            Some(storage) => storage,
+            storage => storage.insert(QueryStorage::new(operation)?),
+        };
+        match storage.run(|memory| memory.reserve_for_push(&mut self.list)) {
+            Ok(()) => self.list.push(span),
+            Err(SegmentedError::Residency { .. } | SegmentedError::PinnedBlocks) => {
+                self.list = Vec::new();
+                self.storage = None;
+                self.refused = true;
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    /// Every span, in two ascending parts, or `None` when they were given up.
+    pub(super) fn spans(&self) -> Option<[&[LapsedSpan]; 2]> {
+        (!self.refused).then_some([&self.inline[..self.len], &self.list])
+    }
+}
+
 impl SegmentedStackQuery<'_> {
     pub(super) fn source_at(&self, layer: usize) -> SegmentedStackSource {
         if layer == self.sessions.len() {
@@ -204,26 +287,23 @@ impl SegmentedStackQuery<'_> {
         self.sessions.len() + usize::from(self.snapshot.head.is_some())
     }
 
-    pub(super) fn translate_pattern<D: DatasetView>(
+    pub(super) fn translate_pattern<D: SourceDictionary>(
         &self,
         source: &D,
         origin: SegmentedStackSource,
         pattern: ProbePattern<GlobalTermId>,
-        local: impl Fn(u64) -> Result<D::Id, SegmentedError>,
-        error: impl Fn(D::ReadError) -> SegmentedError,
     ) -> Result<Option<ProbePattern<D::Id>>, SegmentedError> {
-        translate_probe(pattern, |_, id| {
-            self.translate_term(source, origin, id, &local, &error)
-        })
+        translate_probe(pattern, |id| self.translate_term(source, origin, id))
     }
 
-    fn translate_term<D: DatasetView>(
+    /// The local address of a query term in `source`, or `None` where that
+    /// dictionary does not have it. The lookup by value runs once for each term
+    /// and source while the memo has room for the answer.
+    fn translate_term<D: SourceDictionary>(
         &self,
         source: &D,
         origin: SegmentedStackSource,
         id: GlobalTermId,
-        local: impl Fn(u64) -> Result<D::Id, SegmentedError>,
-        error: impl Fn(D::ReadError) -> SegmentedError,
     ) -> Result<Option<D::Id>, SegmentedError> {
         // IDs originally imported from this source already carry its exact
         // local address, so no value materialization or reverse lookup is needed.
@@ -235,68 +315,29 @@ impl SegmentedStackQuery<'_> {
                 .map(|representative| representative.term)
         };
         if let Some(term) = original.filter(|term| term.source == origin) {
-            return local(term.index).map(Some);
+            return D::local_id(term.index).map(Some);
+        }
+        if let Some(known) = self
+            .operation
+            .with_memo(|memo| Ok(memo.translation(self.view, origin, id)))?
+        {
+            return match known {
+                Address::Local(index) => D::local_id(index).map(Some),
+                Address::Absent => Ok(None),
+            };
         }
         let value = self.term_value(id)?;
-        source.term_id_by_value(value.value()).map_err(error)
-    }
-
-    fn translate_resident_pattern(
-        &self,
-        source: &crate::RdfDataset,
-        origin: SegmentedStackSource,
-        pattern: ProbePattern<GlobalTermId>,
-    ) -> Result<Option<ProbePattern<TermId>>, SegmentedError> {
-        let index = match origin {
-            SegmentedStackSource::Removals(index) => index,
-            SegmentedStackSource::HeadRemovals => self.sessions.len(),
-            _ => {
-                return self.translate_pattern(
-                    source,
-                    origin,
-                    pattern,
-                    resident_term_id,
-                    |error| match error {},
-                );
-            }
-        };
-        let mut memo = {
-            let memos = lock_read_state(&self.removal_translations);
-            memos.0[index % memos.0.len()]
-        };
-        if memo.source != Some(index) {
-            memo = RemovalTranslations {
-                source: Some(index),
-                ..RemovalTranslations::default()
-            };
-        }
-        // Removal probes contain ids from an already translated physical row.
-        // One absent column rules out that whole row in this removal carrier.
-        let mut absent = false;
-        let translated = translate_probe(pattern, |column, id| {
-            if absent {
-                return Ok(None);
-            }
-            let local = if let Some((key, local)) = memo.columns[column]
-                && key == id
+        let found = source.term_id_by_value(value.value()).map_err(D::failure)?;
+        drop(value);
+        self.operation.with_memo(|memo| {
+            #[cfg(test)]
             {
-                local
-            } else {
-                let local = self
-                    .translate_term(source, origin, id, resident_term_id, |error| match error {})?;
-                memo.columns[column] = Some((id, local));
-                local
-            };
-            absent = local.is_none();
-            Ok(local)
+                memo.work.0 += 1;
+            }
+            let address = found.map_or(Address::Absent, |local| Address::Local(D::index(local)));
+            memo.remember_translation(self.view, origin, id, address)
         })?;
-        // Only successful queries of the original resident dictionary can
-        // populate a slot. Do not hold the memo lock across provider reads.
-        let mut memos = lock_read_state(&self.removal_translations);
-        let slot = index % memos.0.len();
-        memos.0[slot] = memo;
-        drop(memos);
-        Ok(translated)
+        Ok(found)
     }
 
     fn rows_from<'a, I: crate::ViewTermId, P: 'a, R: Iterator<Item = QuadIds<I>> + 'a>(
@@ -359,13 +400,7 @@ impl SegmentedStackQuery<'_> {
                     })
                     .flat_map(move |source| {
                         let values = values.clone();
-                        let translated = self.translate_pattern(
-                            source,
-                            origin,
-                            pattern,
-                            sealed_term_id,
-                            |error| error,
-                        );
+                        let translated = self.translate_pattern(source, origin, pattern);
                         self.rows_from(
                             origin,
                             move |pattern| {
@@ -414,7 +449,7 @@ impl SegmentedStackQuery<'_> {
                         }
                 })
                 .flat_map(move |source| {
-                    let translated = self.translate_resident_pattern(source, origin, pattern);
+                    let translated = self.translate_pattern(source, origin, pattern);
                     self.rows_from(
                         origin,
                         move |pattern| {
@@ -540,7 +575,7 @@ impl SegmentedStackQuery<'_> {
                     return 0;
                 };
                 let Some(local) = self
-                    .translate_resident_pattern(removals, origin, pattern)
+                    .translate_pattern(removals, origin, pattern)
                     .or_else(|error| self.operation.fail(error))
                     .ok()
                     .flatten()
@@ -570,17 +605,20 @@ impl SegmentedStackQuery<'_> {
             .fold(0, u64::saturating_add)
     }
 
-    fn visible_at(&self, layer: usize, row: QuadIds<GlobalTermId>, prefix: usize) -> bool {
-        if layer > prefix {
-            return false;
-        }
+    /// The first source after `layer`, up to `prefix`, whose removals hold `row`.
+    fn first_removal(
+        &self,
+        layer: usize,
+        row: QuadIds<GlobalTermId>,
+        prefix: usize,
+    ) -> Option<usize> {
         let pattern = ProbePattern {
             s: Some(row.s),
             p: Some(row.p),
             o: Some(row.o),
             g: row.g.map_or(GraphMatch::Default, GraphMatch::Named),
         };
-        !(layer + 1..=prefix).any(|newer| {
+        (layer + 1..=prefix).find(|&newer| {
             let origin = if newer == self.sessions.len() {
                 SegmentedStackSource::HeadRemovals
             } else {
@@ -590,6 +628,10 @@ impl SegmentedStackQuery<'_> {
                 .into_iter()
                 .any(|stream| self.physical_rows(origin, stream, pattern).next().is_some())
         })
+    }
+
+    fn visible_at(&self, layer: usize, row: QuadIds<GlobalTermId>, prefix: usize) -> bool {
+        layer <= prefix && self.first_removal(layer, row, prefix).is_none()
     }
 
     fn shadowed_by_ordinary(
@@ -611,22 +653,68 @@ impl SegmentedStackQuery<'_> {
         })
     }
 
-    fn declarations(
+    /// Whether an annotation of `reifier` in `graph`, held by source `layer`, reads
+    /// as an ordinary quad: a declaration applied as of `layer` and none applies in
+    /// the whole stack.
+    ///
+    /// The first row of a reifier in a graph probes the reifier streams from the
+    /// oldest source until a surviving declaration, so in the worst case all of
+    /// them. The memo then answers for every layer, while it has room for the check
+    /// and, past `LAPSED_SPANS` spans, the list of `Lapsed` had room too. Otherwise
+    /// the next row probes again.
+    fn declaration_lapsed(
         &self,
-        subject: GlobalTermId,
+        layer: usize,
+        reifier: GlobalTermId,
         graph: Option<GlobalTermId>,
-        prefix: usize,
-    ) -> bool {
+    ) -> Result<bool, SegmentedError> {
+        if let Some(lapsed) = self
+            .operation
+            .with_memo(|memo| Ok(memo.declaration_lapsed(self.view, reifier, graph, layer)))?
+        {
+            return Ok(lapsed);
+        }
         let pattern = ProbePattern {
-            s: Some(subject),
+            s: Some(reifier),
             p: None,
             o: None,
             g: graph.map_or(GraphMatch::Default, GraphMatch::Named),
         };
-        (0..=prefix).any(|layer| {
-            self.physical_rows(self.source_at(layer), Stream::Reifier, pattern)
-                .any(|row| self.visible_at(layer, row, prefix))
-        })
+        let end = self.source_count().saturating_sub(1);
+        let mut lapsed = Lapsed::default();
+        let mut applied = false;
+        let mut applies = false;
+        'sources: for source in 0..=end {
+            #[cfg(test)]
+            self.operation.with_memo(|memo| {
+                memo.work.1 += 1;
+                Ok(())
+            })?;
+            for row in self.physical_rows(self.source_at(source), Stream::Reifier, pattern) {
+                let Some(removed) = self.first_removal(source, row, end) else {
+                    applies = true;
+                    break 'sources;
+                };
+                applied |= (source..removed).contains(&layer);
+                lapsed.push(source..removed, &self.operation)?;
+            }
+        }
+        // A failed probe ends its rows early. Nothing found before it is an answer.
+        self.operation.ready()?;
+        let remember = |spans| {
+            self.operation
+                .with_memo(|memo| memo.remember_declaration(self.view, reifier, graph, spans))
+        };
+        if applies {
+            // No span is needed, so the memo can have the list's bytes.
+            drop(lapsed);
+            remember(None)?;
+        } else if let Some(spans) = lapsed.spans() {
+            // The list holds the only copy of its spans, so it stays until the memo
+            // has them, and goes when this check returns.
+            remember(Some(spans))?;
+        }
+        Ok(applied && !applies)
     }
 
     fn logical_rows(
@@ -658,6 +746,7 @@ impl SegmentedStackQuery<'_> {
         sources: usize,
         values: Option<R>,
     ) -> impl Iterator<Item = QuadIds<GlobalTermId>> + 'a {
+        debug_assert!(kind.is_none() || sources == self.source_count());
         let mut seen = Seen::new(&self.operation);
         let end = sources.saturating_sub(1);
         let indexed_annotations = kind == Some(StatementKind::Annotation)
@@ -701,19 +790,14 @@ impl SegmentedStackQuery<'_> {
                     let Some(kind) = kind else {
                         return Ok(Some(row));
                     };
-                    let ordinary = stream == Stream::Ordinary;
-                    let effective = !ordinary && self.declarations(row.s, row.g, end);
-                    let original = !ordinary && self.declarations(row.s, row.g, layer);
                     self.operation.ready()?;
-                    let physical = if ordinary {
+                    let actual = if stream == Stream::Ordinary {
                         StatementKind::Ordinary
                     } else {
-                        StatementKind::Annotation
+                        let lapsed = self.declaration_lapsed(layer, row.s, row.g)?;
+                        classify_statement(StatementKind::Annotation, false, lapsed, !lapsed)
                     };
-                    Ok(
-                        (classify_statement(physical, false, original, effective) == kind)
-                            .then_some(row),
-                    )
+                    Ok((actual == kind).then_some(row))
                 };
                 select()
                     .or_else(|error| self.operation.fail(error))
@@ -764,7 +848,7 @@ impl SegmentedStackQuery<'_> {
                     })
                     .flat_map(move |source| {
                         let translated = translate_structural(pattern, components, |id| {
-                            self.translate_term(source, origin, id, sealed_term_id, |error| error)
+                            self.translate_term(source, origin, id)
                         });
                         self.rows_from(
                             origin,
@@ -786,9 +870,7 @@ impl SegmentedStackQuery<'_> {
                     })
                     .flat_map(move |source| {
                         let translated = translate_structural(pattern, components, |id| {
-                            self.translate_term(source, origin, id, resident_term_id, |error| {
-                                match error {}
-                            })
+                            self.translate_term(source, origin, id)
                         });
                         self.rows_from(
                             origin,
