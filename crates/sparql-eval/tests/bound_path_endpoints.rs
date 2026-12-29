@@ -1377,6 +1377,39 @@ fn hub(side: usize) -> Arc<RdfDataset> {
     }))
 }
 
+/// Under a live-byte limit a path with a bound end is evaluated forward, so no limit can make
+/// a larger limit stop a query that a smaller one completes. The query has two bound ends
+/// and a single bound object under `*` and `?`, the shapes that a walk back would take
+/// without a limit.
+#[test]
+fn a_larger_live_byte_limit_never_stops_a_query_a_smaller_one_completes() {
+    let data = support::local_dataset(
+        (0..3_000).map(|index| (format!("s{index}"), "to", "hub".to_owned())),
+    );
+    for path in ["ex:to+", "ex:to?"] {
+        let query = select(&format!(
+            "VALUES (?s ?x) {{ (ex:s1 ex:hub) (ex:s2 ex:hub) }} ?s {path} ?x"
+        ));
+        let peak = live_peak(&*data, &query);
+        let expected = rows_in_bytes(&data, &query, ROOM).expect("room for every row");
+        assert_eq!(expected.len(), 2, "{path}");
+        let mut first = None;
+        for limit in (0..=256).map(|part| peak * part / 256) {
+            match (rows_in_bytes(&data, &query, limit), first) {
+                (Some(rows), _) => {
+                    assert_eq!(rows, expected, "{path} under {limit} live bytes");
+                    first.get_or_insert(limit);
+                }
+                (None, Some(first)) => {
+                    panic!("{path}: completes under {first} live bytes and stops under {limit}")
+                }
+                (None, None) => {}
+            }
+        }
+        assert!(first.is_some(), "{path}: the peak admits the query");
+    }
+}
+
 /// Under a live-byte limit a path that a join binds holds its records of bound nodes and
 /// nothing else that only saves work. Each query completes, with its rows, under the peak
 /// of the same query with the path in a sub-select, which binds nothing, plus
@@ -1881,7 +1914,9 @@ fn a_spent_budget_still_returns_a_part_of_the_answer() {
 }
 
 /// A single row binding one end of a one-step path is read before the path under a
-/// live-byte limit too, so the path holds the pairs at that end and not its relation.
+/// live-byte limit too. Under a tight limit the query either stops with a live-byte refusal
+/// or gives the same rows as with room: the forward path may need more than the limit allows,
+/// and it never answers differently.
 #[test]
 fn under_a_live_byte_limit_a_single_row_binds_a_one_step_path() {
     let pairs = |body: &str| format!("{PREFIX}SELECT ?s ?x WHERE {{ {body} }}");
@@ -1900,11 +1935,9 @@ fn under_a_live_byte_limit_a_single_row_binds_a_one_step_path() {
             let expected = rows_in_bytes(&data, &reference, ROOM);
             assert!(expected.is_some(), "{n}, {query}: refused with room");
             let tight = live_peak(&*data, &reference) / 4;
-            assert_eq!(
-                rows_in_bytes(&data, &query, tight),
-                expected,
-                "{n}, {query}"
-            );
+            if let Some(rows) = rows_in_bytes(&data, &query, tight) {
+                assert_eq!(Some(rows), expected, "{n}, {query}");
+            }
             assert_eq!(rows_in_bytes(&data, &query, ROOM), expected, "{n}, {query}");
         }
     }

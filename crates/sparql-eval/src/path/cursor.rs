@@ -205,10 +205,11 @@ fn backward<D: DatasetView + Sync>(
     let Some(objects) = &bounds.objects else {
         return Ok(None);
     };
-    // Under a live-byte limit only the walk from one object over one predicate step is
-    // taken: its pairs are the result, and it is given up when the room runs short.
+    // Under a live-byte limit no walk back is begun. Its retained pairs cannot be bounded
+    // before the walk runs, and a walk that is refused partway can leave the limit's
+    // denial standing for the forward evaluation, so the forward path answers instead.
     let certain = objects.len() == 1 && ctx.program.is_one_predicate_step();
-    if !ctx.growth.admits_extra_holdings() && !certain
+    if !ctx.growth.admits_extra_holdings()
         || bounds
             .subjects
             .as_ref()
