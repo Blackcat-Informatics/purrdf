@@ -238,8 +238,8 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   23,524 bytes, where the evaluator that read the whole relation needed 20,376. That is one
   measurement, not a bound, and a limit within a few kilobytes of the earlier peak can
   refuse such a query. Under a live-byte limit
-  only a path of one predicate step is walked back, from one bound object, and only a
-  one-row inline table written after such a path is evaluated before it. Every other table
+  only a one-row inline table written after a path with a bound end is evaluated before it,
+  and no path is walked back from its bound ends. Every other table
   keeps its place, and every other path is evaluated forward. Without a
   limit the table is evaluated first and a completed walk back is kept, and the query
   then holds the table's rows, or the walk's pairs, while the path runs. A query whose

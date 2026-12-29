@@ -366,9 +366,10 @@ failure travels inline so reporting it needs no further allocation.
   needed one order and took 27.1 ms. Binding the same node as the start of
   `ex:next*` built two orders, about 8 bytes a quad.
 - With a live-byte limit, two holdings that save work are taken only for a path of one
-  predicate step. A one-row inline table written after the path is evaluated first, and the
-  path is walked back from its one bound object while the room holds three times what the
-  walk holds and 4,096 bytes. A path that is the whole body of a `LATERAL` is joined with
+  predicate step. A one-row inline table written after the path is evaluated first. No walk
+  back is begun under the limit: its retained pairs cannot be bounded before it runs, so every
+  path is evaluated forward and a larger limit never stops a query that a smaller one
+  completes (`a_larger_live_byte_limit_never_stops_a_query_a_smaller_one_completes`). A path that is the whole body of a `LATERAL` is joined with
   such a table for each outer row. Every other table keeps its place and is evaluated
   after the path, and every other path is evaluated forward. Without a limit the table is
   evaluated first, so its rows are held while the path runs, and a completed walk back is
