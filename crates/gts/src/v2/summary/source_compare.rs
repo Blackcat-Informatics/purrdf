@@ -41,6 +41,16 @@ const SUPPRESSION: u64 = 3;
 const ADJACENCY: u64 = 4;
 const DICTIONARY: u64 = 5;
 
+/// Whether the comparison of a `source_index` with this content reads the
+/// payloads of earlier frames. Only the statement and adjacency families
+/// derive their postings from the payload store; the others come from
+/// records the reader keeps. Content that does not decode reads none, and
+/// the ordinary checks then report it.
+pub(in crate::v2) fn reads_earlier_payloads(mut content: Fields<'_>) -> bool {
+    let family = content.record(5).and_then(|()| content.uint());
+    matches!(family, Ok(STATEMENT | ADJACENCY))
+}
+
 /// What a leaf of a binding or suppression entry resolved to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::v2) enum Resolved {

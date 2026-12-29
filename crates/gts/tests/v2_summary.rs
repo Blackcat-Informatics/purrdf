@@ -2812,6 +2812,38 @@ fn a_direct_only_stream_refuses_an_index_over_earlier_payloads() {
     ));
 }
 
+/// Only some source index families are compared with earlier payloads. The
+/// frozen segment holds a binding index and then a statement index: the
+/// direct-only stream gives the first the ordinary stream's claim, and refuses
+/// the second at its offset.
+#[test]
+fn a_direct_only_stream_admits_a_source_index_by_its_family() {
+    let claims = |mut stream: Stream<'_>| {
+        let mut claims = Vec::new();
+        let result = stream.feed(SOURCE_ALL, |event| {
+            if let Event::Fold(frame) = event
+                && frame.frame_type == Some(SOURCE_INDEX)
+            {
+                claims.push(frame.findings.index_claim);
+            }
+        });
+        (claims, result)
+    };
+    let (ordinary, result) = claims(Stream::new(ReadCapacity::default()));
+    result.unwrap();
+    assert_eq!(ordinary[..2], [Some(SummaryClaim::Verified); 2]);
+    let (direct, result) = claims(Stream::direct_only(ReadCapacity::default()));
+    assert_eq!(direct, ordinary[..1]);
+    let at = offset_of_nth_frame(SOURCE_ALL, SOURCE_INDEX, 1) as u64;
+    assert!(matches!(
+        result,
+        Err(ReadFailure::DirectOnly {
+            offset,
+            reason: DirectOnlyRefusal::FrameType(SOURCE_INDEX),
+        }) if offset == at
+    ));
+}
+
 /// An admitted pack index retires the member prefix while leaving later
 /// members available, and the last member retires the remaining directory.
 #[test]

@@ -43,6 +43,7 @@ pub(super) use evidence::authorize_prefixes;
 pub(super) use evidence::{EvidenceEntries, MembershipPayload};
 pub use evidence::{SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest, select_summaries};
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
+pub(in crate::v2) use source_compare::reads_earlier_payloads;
 #[cfg(test)]
 pub(super) use source_compare::suppression_key;
 pub(super) use source_compare::{

@@ -10,6 +10,7 @@ use purrdf_lex::cbor::head;
 use crate::v2::fields::Fields;
 use crate::v2::payload::{STORED_CHECK_LENGTH, ZSTD, compressed_check_field, stored_hasher};
 use crate::v2::stored_reference::{DirectPayloads, NO_PAYLOADS, Observed, ObservedPayload};
+use crate::v2::summary::reads_earlier_payloads;
 
 use crate::v2::{
     FrameEnvelope, FrameField, FrameType, LinkState, PayloadCheck, PayloadDamage, PayloadRefusal,
@@ -71,13 +72,18 @@ impl<'a> PayloadMode<'a> {
         if !matches!(self, Self::DirectOnly) {
             return Ok(());
         }
-        // These three checks read the payloads of earlier frames. Every other
-        // frame is judged by its own bytes and the reader's metadata.
+        // A summary and a string index compare against the payloads of earlier
+        // frames, and so does a source index of the statement or adjacency
+        // family. Every other frame is judged by its own bytes and the
+        // reader's metadata.
         if let Ok(code) = frame.read_field(FrameField::FrameType).uint()
-            && matches!(
-                FrameType::from_registry(code, registry),
-                Some(FrameType::Summary | FrameType::StringIndex | FrameType::SourceIndex)
-            )
+            && match FrameType::from_registry(code, registry) {
+                Some(FrameType::Summary | FrameType::StringIndex) => true,
+                Some(FrameType::SourceIndex) => {
+                    reads_earlier_payloads(frame.read_field(FrameField::Content))
+                }
+                _ => false,
+            }
         {
             return Err(ReadFailure::DirectOnly {
                 offset,
