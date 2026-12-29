@@ -10,6 +10,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Removed
 
+- Breaking: `AdmittedHttpBody` and `HttpExchange::exchange_admitted` are removed.
+  A host that built its body in admitted memory implements
+  `HttpExchange::exchange_with_memory`: replace
+  `AdmittedHttpBody::try_build(&workspace, |memory| body)` with
+  `Some(body)`, where `body` is built through the `memory` argument and fails
+  with `HttpBodyError`. A status other than success is
+  `HttpBodyError::Status`, an opaque redirect is
+  `HttpBodyError::OpaqueRedirect`, a storage refusal is
+  `HttpBodyError::Storage` and a host failure is `HttpBodyError::Failure`.
 - Breaking: the crate `purrdf-alloc-probe`, the unpublished crate `purrdf-args` and the
   error inspection of `purrdf-hash` leave the suite. The published crates
   [`thin-rust-alloc-probe`](https://crates.io/crates/thin-rust-alloc-probe),
@@ -89,6 +98,14 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   implementation: `ranking_estimate` and `ranking_cost`, which order joins for
   an execution with no caller ceiling, and `join_domain_size`, the term count a
   join's size is divided by.
+- `purrdf-http` holds the HTTP exchange: `HttpExchange`, `HttpMethod`,
+  `HttpExchangeRequest`, `HttpStatus`, `HttpResponse`, `HttpOutcome` and
+  `HttpFailure`, with `HttpStop` and `HttpBodyError`. A program that evaluates no
+  SPARQL depends on it alone. `purrdf-sparql-eval` re-exports these types, and
+  the umbrella crate exposes the crate as `purrdf::http`. `HttpMethod` gains
+  `Put`, `Patch`, `Delete` and `Head`; `HttpFailure` implements `Display` and
+  `std::error::Error`. The evaluator sends `GET` and `POST` only, and the
+  WebAssembly package's exchanges deny every other method.
 - `purrdf-layout` holds the fixed-width state layouts that `purrdf_model::layout`
   held, with the same layout identities, hash domains and frozen images, and the
   umbrella crate exposes it as `purrdf::layout`.
@@ -141,6 +158,13 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- Breaking: `HttpExchangeRequest::stop` is `Option<HttpStop>` rather than
+  `Option<&dyn StopSignal>`. A host that reads it calls `poll` as before;
+  `poll_after_work` is not offered. A caller that builds a request writes
+  `let poll = || signal.poll();` and `stop: Some(HttpStop::new(&poll))`.
+- Breaking: `HttpExchange::workspace_certificate` returns the certified peak as
+  `Option<u64>`: write `Some(peak_bytes)` where
+  `Some(ServiceWorkspaceCertificate { peak_bytes })` was written.
 - A statement of a change that version 5.1.3 made and its changelog omits. The governed
   queries over a `FallibleDatasetView` return `GovernedFallibleSparqlResult`, whose
   success is a `GovernedFallibleOutcome`. In 5.1.2 they returned `FallibleSparqlResult`,
@@ -157,6 +181,51 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `?` and reads the success as complete now calls `into_complete()`, which returns the
   `CompleteSparqlResult` or the incomplete outcome. `evidence()` reads the receipts of
   either outcome.
+- A property path between two variables is evaluated only at the nodes that the enclosing
+  join binds its start or its end to. Before, `?s ex:tag "A" . ?s ex:partOf+ ?x` computed the
+  relation of the whole graph and then discarded all but a few rows, so its time grew with
+  the dataset. The same holds for a start or end bound by `VALUES`, `BIND`, a subquery or
+  `LATERAL`, and for a path in an `OPTIONAL` or `MINUS`. Rows and their order are unchanged. A
+  query charges less fuel where an endpoint is selective. Each bound start is charged at most
+  two lookups in each graph for a path that can take a zero-length step, and at most one
+  probe in each graph for any other. Where those charges would outnumber the quads of the
+  active graph or exceed the fuel that remains, the graph is read instead, as before.
+  The comparison uses exact indexed counts where available. Otherwise it counts up
+  to the number of probes and can read the graph again to collect its nodes.
+  Where ends are bound and the execution has no live-byte limit, the path
+  may first be walked back from them, on storage of its own that is released before the
+  forward walk begins. That walk charges the query nothing unless it is kept, and it is
+  given up once its edges exceed the fuel that remains; a kept walk is charged its edges
+  in one charge. From one bound object over one predicate step, bare or under `+`,
+  the reverse walk expands each node at most once. Under `*` and `?` it first
+  checks membership, at most two lookups in each graph. It runs only if the
+  scope holds enough quads to cover those probes. From several objects, or over
+  a longer path, the walk requires indexed counts and is given up once its work
+  passes an eighth of the active scope's quads, up to the fuel that remains, and it is
+  begun only where that scope holds an eighth of the dataset's quads at least, by the
+  view's size hint. Each index builds once over the full dataset and retains
+  4 bytes per quad. A bound start or end under `*` or `?` can require both graph
+  and subject order and graph and object order. A reverse step can also require
+  graph, predicate and object order. On 401,500 quads the first query with all
+  three retained 4,824,628 bytes and took 87.1 ms. Every step of a path, and the read of the active graph, now
+  ends at the quad whose charge the fuel refuses; before, it went on reading the rest of
+  the node's quads, or of the graph, without charging them. The nodes recorded for a
+  bound end are optional: without room under the live-byte limit for three times their
+  rows' ids and 4,096 bytes, the path is evaluated over the whole relation. Each record
+  taken is held while its path runs and holds about 272 bytes plus 4 bytes for each
+  distinct node it records, on a 64-bit target. The peak of a query that evaluates a path
+  from bound nodes is not bounded by its records alone. Over the measured random queries,
+  the largest rise of the least live-byte limit that completes a query, against the
+  evaluator that read the whole relation, was 3,184 bytes. That figure is the largest
+  excess observed, not a bound, and a limit within a few kilobytes of the earlier peak can
+  refuse such a query. Under a live-byte limit
+  neither of two holdings that save work is taken: an inline table written after the
+  path keeps its place and is evaluated after the path, and the path is not walked back. Without a
+  limit the table is evaluated first and a completed walk back is kept, and the query
+  then holds the table's rows, or the walk's pairs, while the path runs. A query whose
+  paths have no bound end needs no more live bytes than before, and a query without a
+  path needs the same. The governor profile version is 28, because a query whose path has
+  a bound end performs fewer charged events.
 - Breaking: the help text and the usage errors of the `purrdf` command have new
   wording. Command names, options, exit statuses and the stream each text goes to are
   the same. Migration: a script that compares the text of a usage error reads

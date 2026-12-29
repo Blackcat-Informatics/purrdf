@@ -278,7 +278,7 @@ use purrdf_lex::json::{self, Value};
 use purrdf_sparql_eval::protocol::FailureCode;
 use purrdf_sparql_eval::{
     CancellationFlag, GovernorState, GraphResolver, HttpExchange, HttpExchangeRequest, HttpFailure,
-    HttpGraphResolver, HttpOutcome, HttpRemoteQuerySource, HttpResponse, HttpStatus,
+    HttpGraphResolver, HttpMethod, HttpOutcome, HttpRemoteQuerySource, HttpResponse, HttpStatus,
     InProcessServiceResolver, QueryGovernors, RemoteError, ResolvedBindings,
     SecureHostNetworkProfileV1, ServiceCapabilities, ServiceCapability,
     ServiceCatalog as NativeServiceCatalog, ServiceCredential, ServiceProfile, ServiceRequest,
@@ -1842,6 +1842,23 @@ fn load_answer(
     Err(HttpFailure::Fault(message))
 }
 
+/// Refuse a request whose method a host path does not carry out. A `SERVICE` or `LOAD`
+/// effect names no method: the host's handler sends `POST` for the one and `GET` for the
+/// other, so any other method is denied before an effect is issued.
+fn carried_method(
+    request: &HttpExchangeRequest<'_>,
+    carried: HttpMethod,
+) -> Result<(), HttpFailure> {
+    if request.method == carried {
+        return Ok(());
+    }
+    Err(HttpFailure::Denied(format!(
+        "this host path carries out {} only, not {}",
+        carried.as_str(),
+        request.method.as_str()
+    )))
+}
+
 /// The header names whose presence makes a request user-specific: a shared cache must
 /// never answer one, because the answer is the credential holder's.
 const CREDENTIAL_HEADERS: [&str; 3] = ["authorization", "cookie", "proxy-authorization"];
@@ -1891,6 +1908,7 @@ fn bindings_response(bytes: &[u8]) -> HttpOutcome {
 
 impl HttpExchange for JspiTransport {
     fn exchange(&self, request: HttpExchangeRequest<'_>) -> Result<HttpOutcome, HttpFailure> {
+        carried_method(&request, HttpMethod::Post)?;
         let slots = &self.watch.slots;
         let context = slots.take_service_context();
         let fixed = |name: &str| request.fixed_header(name).unwrap_or_default().to_owned();
@@ -2098,6 +2116,7 @@ struct JspiLoadExchange {
 
 impl HttpExchange for JspiLoadExchange {
     fn exchange(&self, request: HttpExchangeRequest<'_>) -> Result<HttpOutcome, HttpFailure> {
+        carried_method(&request, HttpMethod::Get)?;
         let slots = &self.watch.slots;
         let effect = load_effect(&request);
         let abandon = self.watch.abandonment(effect.timeout_ms);
@@ -6922,7 +6941,7 @@ mod tests {
         };
         let request = |target: &'static str, profile_headers: &'static [(String, String)]| {
             HttpExchangeRequest {
-                method: purrdf_sparql_eval::HttpMethod::Post,
+                method: HttpMethod::Post,
                 target,
                 fixed_headers: &SERVICE_FIXED_HEADERS,
                 profile_headers,
@@ -6941,6 +6960,55 @@ mod tests {
         assert!(transport.cacheable(&request(ENDPOINT, &[])));
     }
 
+    /// Both host paths deny unsupported methods before issuing an effect. A `GET` on
+    /// the `LOAD` path reaches ticket allocation, where exhaustion stops the job before
+    /// it suspends. The memo case below covers a `POST` on the `SERVICE` path.
+    #[test]
+    fn a_method_a_host_path_does_not_carry_is_denied() {
+        let transport = JspiTransport {
+            watch: Arc::new(JspiStopWatch::new(Arc::new(slots()), None, u32::MAX)),
+            catalog: None,
+            handler: 1,
+            memo: Mutex::new(BTreeMap::new()),
+        };
+        let load = JspiLoadExchange {
+            watch: Arc::new(JspiStopWatch::new(Arc::new(slots()), None, u32::MAX)),
+        };
+        let request = |method| HttpExchangeRequest {
+            method,
+            target: ENDPOINT,
+            fixed_headers: &SERVICE_FIXED_HEADERS,
+            profile_headers: &[],
+            body: b"",
+            timeout: Duration::from_secs(1),
+            stop: None,
+        };
+        for method in [
+            HttpMethod::Put,
+            HttpMethod::Patch,
+            HttpMethod::Delete,
+            HttpMethod::Head,
+        ] {
+            assert!(matches!(
+                transport.exchange(request(method)),
+                Err(HttpFailure::Denied(_))
+            ));
+            assert!(matches!(
+                load.exchange(request(method)),
+                Err(HttpFailure::Denied(_))
+            ));
+        }
+        assert!(transport.watch.slots.take_effect().is_none());
+        assert!(load.watch.slots.take_effect().is_none());
+        lock(&load.watch.slots.tickets).last_issued = u32::MAX;
+        assert!(matches!(
+            load.exchange(request(HttpMethod::Get)),
+            Err(HttpFailure::Governed(TrippedGovernor::Stopped {
+                cause: StopCause::Cancelled
+            }))
+        ));
+    }
+
     /// A request the job already had answered with rows is answered from its memo: the
     /// bytes, and no effect issued. (A request not in the memo suspends, which only a
     /// JSPI host can resume; the package's own tests observe that neighbour.)
@@ -6953,7 +7021,7 @@ mod tests {
             memo: Mutex::new(BTreeMap::new()),
         };
         let request = HttpExchangeRequest {
-            method: purrdf_sparql_eval::HttpMethod::Post,
+            method: HttpMethod::Post,
             target: ENDPOINT,
             fixed_headers: &SERVICE_FIXED_HEADERS,
             profile_headers: &[],

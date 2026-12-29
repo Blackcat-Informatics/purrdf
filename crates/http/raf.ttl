@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+VERSION "1.2"
+PREFIX raf: <https://blackcatinformatics.ca/raf/report/1#>
+
+<> raf:schema "raf-providers-1" .
+<#purrdf-http> raf:provider "purrdf-http" ;
+    raf:summary "Supply an HTTP exchange to PurRDF or share the same host adapter with a program that evaluates no SPARQL." ;
+    raf:guide "https://docs.rs/purrdf-http" ;
+    raf:entryPoint "purrdf_http::HttpExchange", "purrdf_http::HttpExchangeRequest" ;
+    raf:caveat "The host supplies transport, enforces network policy and timeouts, and must deny unsupported methods before sending." .

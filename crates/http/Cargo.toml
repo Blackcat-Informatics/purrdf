@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+[package]
+name = "purrdf-http"
+description = "The caller-supplied HTTP exchange of PurRDF: one host trait with its request, response and failure types, and no HTTP client"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/purrdf-http"
+rust-version.workspace = true
+keywords = ["http", "rdf", "sparql", "wasm"]
+categories = ["web-programming", "network-programming"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["rlib"]
+path = "src/lib.rs"
+name = "purrdf_http"
+
+[dependencies]
+thin-rust-error = { workspace = true, default-features = true }
+purrdf-core = { workspace = true }
+purrdf-lex = { workspace = true }

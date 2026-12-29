@@ -252,7 +252,7 @@ pub enum RemoteError {
     ExchangeIdExhausted,
     /// The endpoint redirected the request and the host could not see the redirect's
     /// status or `Location`: a browser's opaque-redirect response
-    /// ([`HttpOutcome::OpaqueRedirect`](crate::remote_http::HttpOutcome::OpaqueRedirect)).
+    /// ([`HttpOutcome::OpaqueRedirect`](crate::HttpOutcome::OpaqueRedirect)).
     /// A `SERVICE` never follows a redirect, and this one cannot even be described, so it
     /// is refused. A failure of the invocation: `SERVICE SILENT` absorbs it, recorded as
     /// [`SilencedKind::Transport`](purrdf_core::SilencedKind::Transport).
@@ -2775,11 +2775,9 @@ mod tests {
     use super::*;
     use crate::NativeSparqlEngine;
     use crate::governor::WallDeadline;
-    use crate::remote_http::{
-        HttpExchangeRequest, HttpFailure, HttpOutcome, HttpRemoteQuerySource, HttpResponse,
-        HttpStatus,
-    };
+    use crate::remote_http::HttpRemoteQuerySource;
     use crate::service::InProcessServiceResolver;
+    use crate::{HttpExchangeRequest, HttpFailure, HttpOutcome, HttpResponse, HttpStatus};
     use purrdf_core::{
         BlankScope, RdfDatasetBuilder, RdfLiteral, ResourceDimension, SparqlEngine, SparqlRequest,
         SparqlResult, StopCause,

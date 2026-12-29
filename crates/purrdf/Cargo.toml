@@ -75,6 +75,7 @@ purrdf-retrieval = { workspace = true }
 purrdf-validate = { workspace = true }
 # Fixed state layouts are part of the published surface.
 purrdf-layout.workspace = true
+purrdf-http.workspace = true
 purrdf-yaml.workspace = true
 purrdf-glob.workspace = true
 purrdf-regex.workspace = true

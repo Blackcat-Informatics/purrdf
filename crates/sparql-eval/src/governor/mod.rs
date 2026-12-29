@@ -2090,7 +2090,13 @@ pub const GOVERNOR_PROFILE_ID: &str = "purrdf-sparql-governors";
 /// # v27
 /// The charge schedule stays unchanged. A finite cell ceiling can stop a
 /// UNION of graph patterns, paths and joins before later arms start.
-pub const GOVERNOR_PROFILE_VERSION: u32 = 27;
+///
+/// # v28
+/// The charge schedule stays unchanged. A property path between two variables whose
+/// endpoint a join, `OPTIONAL` or `MINUS` binds is evaluated from the bound nodes, so it
+/// charges path frontier expansions for those nodes in place of the whole relation; fuel
+/// and its cut points move for such queries even when the answer is unchanged.
+pub const GOVERNOR_PROFILE_VERSION: u32 = 28;
 
 /// The charge schedule, as data rather than as scattered literals.
 ///
@@ -3172,7 +3178,7 @@ mod tests {
             *GOVERNOR_PROFILE_DIGEST, pinned,
             "the published digest is derived from the shipped table"
         );
-        assert_eq!(GOVERNOR_PROFILE_VERSION, 27);
+        assert_eq!(GOVERNOR_PROFILE_VERSION, 28);
         assert_eq!(CHARGE_SCHEDULE[17], ("native-function-work", 1));
         let historical = &CHARGE_SCHEDULE[..17];
         assert_eq!(

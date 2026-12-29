@@ -70,6 +70,11 @@ deps = ["purrdf-hash", "purrdf-lex", "purrdf-xsd"]
 external = ["thin-rust-error"]
 
 [[crate]]
+name = "purrdf-http"
+deps = ["purrdf-core", "purrdf-lex"]
+external = ["thin-rust-error"]
+
+[[crate]]
 name = "purrdf-capnp"
 deps = ["purrdf-core", "purrdf-events", "purrdf-hash", "purrdf-lex", "purrdf-sparql-eval"]
 external = ["capnp", "thin-rust-error"]
@@ -260,6 +265,7 @@ deps = [
     "purrdf-core",
     "purrdf-geo-kernel",
     "purrdf-hash",
+    "purrdf-http",
     "purrdf-iri",
     "purrdf-lex",
     "purrdf-par",
@@ -408,6 +414,7 @@ deps = [
     "purrdf-geo",
     "purrdf-gts",
     "purrdf-hnsw",
+    "purrdf-http",
     "purrdf-iri",
     "purrdf-layout",
     "purrdf-lex",
