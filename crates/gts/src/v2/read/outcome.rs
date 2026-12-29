@@ -784,7 +784,8 @@ pub enum ReadFailure {
     },
     /// The graph records an omission without a more specific retained cause.
     OmittedContent,
-    /// A frame is outside the direct-only forward reader's admitted set.
+    /// A frame needs earlier payloads, which a direct-only forward reader
+    /// does not keep.
     DirectOnly {
         /// Byte offset of the refused frame.
         offset: u64,

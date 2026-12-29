@@ -30,7 +30,7 @@ pub(super) enum PayloadMode<'a> {
 pub enum DirectOnlyRefusal {
     /// A stored reference names this earlier ordinary frame position.
     Reference(u64),
-    /// This frame type is outside the direct-only reader's frame set.
+    /// The check of this index frame type compares it with earlier payloads.
     FrameType(u64),
 }
 
@@ -71,10 +71,12 @@ impl<'a> PayloadMode<'a> {
         if !matches!(self, Self::DirectOnly) {
             return Ok(());
         }
+        // These three checks read the payloads of earlier frames. Every other
+        // frame is judged by its own bytes and the reader's metadata.
         if let Ok(code) = frame.read_field(FrameField::FrameType).uint()
-            && !matches!(
+            && matches!(
                 FrameType::from_registry(code, registry),
-                Some(FrameType::Blob | FrameType::Terms | FrameType::Quads | FrameType::Commit)
+                Some(FrameType::Summary | FrameType::StringIndex | FrameType::SourceIndex)
             )
         {
             return Err(ReadFailure::DirectOnly {

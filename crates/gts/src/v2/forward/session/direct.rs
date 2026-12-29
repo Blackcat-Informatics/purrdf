@@ -7,17 +7,18 @@ use super::{ForwardWork, NO_KEYS, PayloadMode, ReaderClaim, Stream};
 use crate::v2::{FrameEnvelope, ReadCapacity, ReadFailure, ReadWork};
 
 impl Stream<'_> {
-    /// Start a generation 2 stream for direct Blob, Terms, Quads and Commit
-    /// frames. Admitted frames have the same verification and ordered events
-    /// as in a stream created with [`Self::new`].
+    /// Start a generation 2 stream that keeps no payload bodies for later
+    /// frames. A frame with direct storage has the same verification and
+    /// ordered events as in a stream created with [`Self::new`].
     ///
     /// The reader retains verification state and releases payload bytes when
-    /// it no longer needs the frame. It keeps no payload history for
-    /// references. Use [`Self::new`] for other frame types or for references.
+    /// it no longer needs the frame. Use [`Self::new`] for a segment with
+    /// stored references, or with a segment summary, string index or source
+    /// index: their checks need the payloads of earlier frames.
     ///
     /// [`Self::feed`] ends the stream with [`ReadFailure::DirectOnly`] when it
-    /// encounters a stored reference or another frame type. A refused frame
-    /// cannot serve as the witness for a pending link.
+    /// encounters one of those. A refused frame cannot serve as the witness
+    /// for a pending link.
     #[must_use]
     pub fn direct_only(limits: ReadCapacity) -> Self {
         let signatures = Arc::default();

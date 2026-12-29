@@ -5,7 +5,7 @@
 //! reference vectors under the whole and forward readers, and the storage
 //! grammar's refusals beside the valid form they neighbour.
 
-use core::num::NonZeroU64;
+use core::num::{NonZeroU64, NonZeroUsize};
 
 use purrdf_gts::v2::forward::{
     BlobRecord, DirectOnlyRefusal, Event, PayloadVerdict, ResultCursor, SegmentProgressChange,
@@ -16,10 +16,11 @@ use std::borrow::Cow;
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
     FrameField, FrameRecordFinding, FrameType, Header, Item, Line, LinkState, MalformedReason,
-    ParityFindingKind, PayloadBudget, PayloadCapacity, PayloadDamage, PayloadDamageReason,
-    PayloadOutcome, PayloadRefusal, PayloadReuse, PayloadState, PayloadUnchecked, RangeContent,
-    RangeQuery, RangeReason, RangeTarget, RdfFold, RdfGraph, ReadCapacity, ReadFailure, ReadGraph,
-    ReuseCounters, SegmentWriteError, SegmentWriter, Term, read, read_range,
+    PackMember, ParityFindingKind, PayloadBudget, PayloadCapacity, PayloadDamage,
+    PayloadDamageReason, PayloadOutcome, PayloadRefusal, PayloadReuse, PayloadState,
+    PayloadUnchecked, RangeContent, RangeQuery, RangeReason, RangeTarget, RdfFold, RdfGraph,
+    ReadCapacity, ReadFailure, ReadGraph, ReuseCounters, SegmentWriteError, SegmentWriter, Term,
+    read, read_range,
 };
 use purrdf_hash::hex;
 use purrdf_lex::json;
@@ -410,40 +411,87 @@ fn a_direct_only_stream_verifies_blobs_and_refuses_references() {
     ));
 }
 
-/// Direct-only verification refuses a closing index. The same frame is
-/// admitted and compared by the ordinary forward reader.
+/// A direct-only stream reads every frame that is judged without earlier
+/// payloads as the ordinary stream does, with the same events in the same
+/// order: RDF 1.2 rows, chunked and packed blobs, parity and a closing index.
 #[test]
-fn a_direct_only_stream_refuses_a_closing_index() {
-    let mut writer = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
-    writer.add_blob(b"indexed unit", None).unwrap();
-    writer.add_commit().unwrap();
-    writer
+fn a_direct_only_stream_reads_direct_frames_like_the_ordinary_stream() {
+    let mut fold = rdf_fold(3);
+    let [name, predicate, object] = ["r", "q", "g"].map(|local| {
+        fold.intern_term(Term::Iri(Cow::Owned(format!(
+            "https://example.org/{local}"
+        ))))
+        .unwrap()
+    });
+    let triple = fold
+        .intern_term(Term::Triple([name, predicate, object]))
+        .unwrap();
+    for line in [
+        Line::ReifierBinding([name, triple], None),
+        Line::Annotation([name, predicate, object], NonZeroU64::MIN, None),
+        Line::EmptyGraph(object),
+    ] {
+        fold.add_line(line).unwrap();
+    }
+    let mut chunked = SegmentWriter::new_with_parity(Vec::new()).unwrap();
+    chunked
+        .add_chunked_blob(&noise(600 << 10, 0x0dd5), None)
+        .unwrap();
+    let member = |bytes| PackMember::Blob {
+        bytes,
+        media_type: None,
+    };
+    chunked
+        .add_pack(&[member(b"one"), member(b"two")], NonZeroUsize::MAX)
+        .unwrap();
+    chunked.add_rdf(&fold).unwrap();
+    chunked.add_commit().unwrap();
+    let mut indexed = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
+    indexed.add_blob(b"indexed unit", None).unwrap();
+    indexed.add_rdf(&fold).unwrap();
+    indexed.add_commit().unwrap();
+    indexed
         .close_indexed(
             Limit::new(0),
             &mut LabellingCapacity::new(u64::MAX, u64::MAX),
         )
         .unwrap();
-    let bytes = writer.into_inner();
-    let capacity = ReadCapacity::default();
-    let mut ordinary = Stream::new(capacity);
-    let mut verified = false;
-    ordinary
-        .feed(&bytes, |event| {
-            if let Event::Fold(frame) = event
-                && frame.frame_type == Some(FrameType::StructuralIndex as u64)
-            {
-                verified = frame.checks.payload == PayloadVerdict::Verified;
-            }
-        })
-        .unwrap();
-    assert!(verified);
-    assert!(matches!(
-        Stream::direct_only(capacity).feed(&bytes, |_| {}),
-        Err(ReadFailure::DirectOnly {
-            reason: DirectOnlyRefusal::FrameType(code),
-            ..
-        }) if code == FrameType::StructuralIndex as u64
-    ));
+
+    let mut types = std::collections::BTreeSet::new();
+    for bytes in [chunked.into_inner(), indexed.into_inner()] {
+        let mut events = |mut stream: Stream<'_>| {
+            let mut events = Vec::new();
+            stream
+                .feed(&bytes, |event| {
+                    if let Event::Fold(frame) = &event {
+                        assert_eq!(frame.checks.payload, PayloadVerdict::Verified);
+                        types.extend(frame.frame_type);
+                    }
+                    events.push(format!("{event:?}"));
+                })
+                .unwrap();
+            events
+        };
+        let direct = events(Stream::direct_only(ReadCapacity::default()));
+        assert_eq!(direct, events(Stream::new(ReadCapacity::default())));
+    }
+    let expected = [
+        FrameType::Terms,
+        FrameType::Quads,
+        FrameType::ReifierBindings,
+        FrameType::Annotations,
+        FrameType::EmptyGraphs,
+        FrameType::Chunk,
+        FrameType::Blob,
+        FrameType::Recipe,
+        FrameType::Pack,
+        FrameType::Commit,
+        FrameType::StructuralIndex,
+    ];
+    // Parity frames fold to no event in either reader; the event equality
+    // above covers them.
+    let expected: std::collections::BTreeSet<u64> = expected.map(|kind| kind as u64).into();
+    assert_eq!(types, expected);
 }
 
 fn check(bytes: &[u8]) -> (Option<MalformedReason>, PayloadState<'_>) {
@@ -654,7 +702,7 @@ fn reuse_keeps_every_record_and_identifier_and_shrinks_the_segment() {
             output,
             name,
             capacity,
-            std::num::NonZeroUsize::new(1024).unwrap(),
+            NonZeroUsize::new(1024).unwrap(),
             &mut scratch,
         )
     };
