@@ -19,8 +19,8 @@ semi-naive fixpoint, chase and maintenance. See the [README](README.md) for the 
   derives nothing. The plan finds the term positions that cause it, as with
   `same(?y, ?x) <- same(?x, ?y)` for a term equal to itself, and the atom scan drops such a
   row before it is counted or joined further. This holds for the least fixpoint and its
-  maintenance. An ordered schedule, the chase, a rule with a guard or a negation and an
-  evaluation that captures evidence visit every match.
+  maintenance. An ordered schedule, the chase, a rule with a guard or a negation, an
+  evaluation that captures evidence and a public head probe visit every match.
 - **Parallel rounds, ordered merge.** `evaluate` runs `RoundExecution::Parallel`: rules are
   evaluated into independent buffers and merged in program order. It degrades to the in-order
   path for a single-rule round, a round with a guarded rule and a one-worker pool (every

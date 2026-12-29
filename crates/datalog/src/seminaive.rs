@@ -8743,8 +8743,8 @@ mod tests {
     }
 
     /// Leaving out the matches that restate a premise changes the work and nothing else:
-    /// the facts, every derivation with its sources and height, and the model a retraction
-    /// leaves behind are those of the plan that visits every match.
+    /// the facts, every derivation with its sources and height, and the model and witnesses
+    /// a retraction leaves behind are those of the plan that visits every match.
     #[test]
     fn leaving_out_restatements_changes_only_the_work() {
         use crate::maintenance::ChangeBatch;
@@ -8778,35 +8778,48 @@ mod tests {
             );
             assert!(found.budget().join_steps() < expected.budget().join_steps());
 
-            let mut maintained = Maintained::<u64, Resident, _>::new(
-                &exe,
-                edb.clone(),
-                &NoGuards,
-                SessionContext {
-                    snapshot: purrdf_hash::hex::Digest32::new([1; 32]),
-                    guards: purrdf_hash::hex::Digest32::new([2; 32]),
-                    evidence: purrdf_hash::hex::Digest32::new([3; 32]),
-                },
-                options,
-            )
-            .unwrap();
-            assert!(matches!(
-                maintained.resume(options, None),
-                Ok(ResumeProgress::Complete)
-            ));
-            for (step, fact) in edb.clone().facts_sorted().iter().enumerate().step_by(2) {
-                let row = [&fact.subject, &fact.predicate, &fact.object, &fact.graph];
-                let ids = row.map(|term| maintained.facts().unwrap().term_id(term).unwrap());
-                let batch = ChangeBatch::new(step as u64, [(ids, -1)], Resident).unwrap();
-                maintained.apply(batch).unwrap();
+            let mut models = [&exe, &reference].map(|exe| {
+                let mut model = Maintained::<u64, Resident, _>::new(
+                    exe,
+                    edb.clone(),
+                    &NoGuards,
+                    SessionContext {
+                        snapshot: purrdf_hash::hex::Digest32::new([1; 32]),
+                        guards: purrdf_hash::hex::Digest32::new([2; 32]),
+                        evidence: purrdf_hash::hex::Digest32::new([3; 32]),
+                    },
+                    options,
+                )
+                .unwrap();
                 assert!(matches!(
-                    maintained.resume(options, None),
+                    model.resume(options, None),
                     Ok(ResumeProgress::Complete)
                 ));
+                model
+            });
+            for (step, fact) in edb.clone().facts_sorted().iter().enumerate().step_by(2) {
+                let row = [&fact.subject, &fact.predicate, &fact.object, &fact.graph];
+                let [witnesses, expected] = models.each_mut().map(|model| {
+                    let ids = row.map(|term| model.facts().unwrap().term_id(term).unwrap());
+                    let batch = ChangeBatch::new(step as u64, [(ids, -1)], Resident).unwrap();
+                    model.apply(batch).unwrap();
+                    assert!(matches!(
+                        model.resume(options, None),
+                        Ok(ResumeProgress::Complete)
+                    ));
+                    let mut witnesses = model
+                        .witnesses()
+                        .unwrap()
+                        .map(|witness| witness.derivation().unwrap())
+                        .collect::<Vec<_>>();
+                    witnesses.sort_unstable();
+                    witnesses
+                });
+                assert_eq!(witnesses, expected, "case {case}, retraction {step}");
                 edb.remove_ids(row.map(|term| edb.term_id(term).unwrap()))
                     .unwrap();
                 assert_eq!(
-                    maintained.facts().unwrap().facts_sorted(),
+                    models[0].facts().unwrap().facts_sorted(),
                     cold(&reference, &edb).facts().facts_sorted(),
                     "case {case}, retraction {step}"
                 );

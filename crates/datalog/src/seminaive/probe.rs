@@ -122,6 +122,9 @@ where
     indexes: DeltaIndexes<D::Id>,
     body: Option<rule::Frame<'r, D::Id, N>>,
     output: Option<super::RoundBuffer<'r, D::Id, N>>,
+    /// Maintenance looks for support that a fact does not give itself, so it leaves
+    /// [restatements](crate::plan::AtomShape::restatements) out. A public query does not.
+    keep_restatements: bool,
     steps: u64,
     complete: bool,
     failure: Option<EvalError<D::Error>>,
@@ -153,10 +156,14 @@ where
         head: usize,
         terms: [D::Id; N],
     ) -> Result<Self, ProbeError<D::Error>> {
+        let mut frame = Frame::new(exe, state, index, head, terms)?;
+        // The query asks whether the rule applies, not whether it adds a fact. An
+        // application that restates its premise is an answer.
+        frame.keep_restatements = true;
         Ok(Self {
             state,
             guards,
-            frame: Frame::new(exe, state, index, head, terms)?,
+            frame,
         })
     }
 
@@ -310,6 +317,7 @@ where
             indexes: DeltaIndexes { runs: Vec::new() },
             body: None,
             output: (!matches).then(super::RoundBuffer::new),
+            keep_restatements: false,
             steps: 0,
             complete: !matches,
             failure: None,
@@ -427,6 +435,7 @@ where
             }
         }
         let mut governor = StepGovernor::new(max_join_steps.saturating_sub(self.steps));
+        governor.keep_restatements = self.keep_restatements;
         let frame = self
             .body
             .as_mut()

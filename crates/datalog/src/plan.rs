@@ -891,7 +891,8 @@ impl<const N: usize> AtomShape<N> {
     /// They hold two different variables, and with both equal the rule's head is one of
     /// its own body atoms. `T(?y, same, ?x) <- T(?x, same, ?y)` restates its premise for
     /// every `T(a, same, a)`. The least fixpoint leaves such a row out before it is
-    /// counted as a candidate or joined with the rest of the body.
+    /// counted as a candidate or joined with the rest of the body. An evaluation that
+    /// captures evidence and a [head probe](crate::seminaive::HeadProbe) still visit it.
     ///
     /// Always empty in a plan for an ordered schedule or the chase, and for a rule with a
     /// guard, a negation or more than one head atom.
