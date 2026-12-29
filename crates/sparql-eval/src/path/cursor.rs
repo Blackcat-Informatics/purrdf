@@ -169,7 +169,7 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
 ///   `p+` the walk back makes no more lookups and reads no more quads. For `p*` and `p?`
 ///   it first looks the object up as subject and as object in each graph of the scope,
 ///   which the zero-length step needs: at most two more lookups in each graph, each
-///   reading one quad at most, however large the graph, the dataset or the result. It has
+///   reading one quad at most. The scope must hold at least that many quads. It has
 ///   no work allowance and ends early only for a stop or for the fuel.
 /// - Speculative: every other path, and several objects. The predecessors of a few objects
 ///   can outnumber everything a forward walk visits, and closing over them can take the
@@ -177,8 +177,8 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
 ///   work, up to the fuel that remains, and is given up beyond that at no charge. Its
 ///   lookups use an index the dataset builds once over all of its quads, so it is begun
 ///   only where the scope holds an eighth of the dataset's quads at least, by
-///   [`DatasetView::len_hint`]; a view with no hint is walked forward. The scope's size is
-///   the view's estimate for each of its graphs, so sizing it reads no quad.
+///   [`DatasetView::len_hint`]. A view without a size hint or indexed counts of
+///   each graph is walked forward.
 ///
 /// Neither is begun where the execution may not hold storage beyond its records
 /// ([`crate::WorkspaceCapability::admits_extra_holdings`]), since the pairs are held while
@@ -213,12 +213,17 @@ fn backward<D: DatasetView + Sync>(
     }
     let certain = objects.len() == 1 && ctx.program.is_one_predicate_step();
     let (walk, quads) = if certain {
+        if ctx.program.takes_zero_length() && !ctx.scope_holds(lookups) {
+            return Ok(None);
+        }
         (ctx.begin_walk(u64::MAX), None)
     } else {
         let Some(dataset_quads) = ctx.dataset.len_hint() else {
             return Ok(None);
         };
-        let quads = ctx.scope_estimate();
+        let Some(quads) = ctx.indexed_scope_size() else {
+            return Ok(None);
+        };
         let allowance = quads.min(fuel_room) / BACKWARD_WORK_DIVISOR;
         if quads < dataset_quads / BACKWARD_WORK_DIVISOR || lookups > allowance {
             return Ok(None);

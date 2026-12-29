@@ -109,6 +109,31 @@ fn bench_path_endpoints(c: &mut Bench) {
             });
         }
     }
+    // One below a power of two, repeated starts used to fill the buffer
+    // after each compaction. All those starts also lead to one shared end.
+    for count in [4_095, 16_383] {
+        let dataset = support::local_dataset(
+            (0..count).map(|i| (format!("leaf{i}"), "next", "hub".to_owned())),
+        );
+        for (name, driver, rows) in [
+            ("shared_end", "VALUES ?x { ex:hub }", count),
+            (
+                "repeated_starts",
+                "{ ?s ex:next ex:hub } UNION { ?s ex:next ex:hub } \
+                 UNION { ?s ex:next ex:hub } UNION { ?s ex:next ex:hub }",
+                4 * count,
+            ),
+        ] {
+            let query = format!(
+                "PREFIX ex: <{}> SELECT * WHERE {{ {driver} ?s ex:next+ ?x }}",
+                support::EX
+            );
+            assert_eq!(run(&engine, &dataset, &query), rows, "{name}");
+            group.bench_with_input(BenchmarkId::new(name, count), &query, |bencher, query| {
+                bencher.iter(|| std::hint::black_box(run(&engine, &dataset, query)));
+            });
+        }
+    }
     group.finish();
 }
 

@@ -15,7 +15,7 @@
 //! the operand being evaluated. A path the walk does not reach, or a copy of one, has no
 //! record and is evaluated over the whole graph.
 
-use purrdf_core::{DatasetView, ViewTermId};
+use purrdf_core::DatasetView;
 use purrdf_sparql_algebra::{GraphPattern, PropertyPathExpression, TermPattern, Variable};
 
 use crate::error::EvalError;
@@ -75,25 +75,34 @@ pub(super) fn bound_nodes<'c, I: 'c>(
 ///
 /// A computed term is left out: a value the dataset holds is always its dataset id, so a
 /// computed one equals no node.
-fn column_nodes<I: ViewTermId>(
-    left: &SolutionSeq<I>,
+fn column_nodes<D: DatasetView + Sync>(
+    left: &SolutionSeq<D::Id>,
     column: usize,
-    workspace: &crate::WorkspaceCapability,
-) -> Result<Option<BoundNodes<I>>, EvalError> {
-    if left.rows.iter().any(|row| row[column].is_none()) {
-        return Ok(None);
+    ctx: &EvalCtx<'_, D>,
+) -> Result<Option<BoundNodes<D::Id>>, EvalError> {
+    let workspace = &ctx.growth;
+    for chunk in left.rows.chunks(1024) {
+        if ctx.stop_check().is_some() || chunk.iter().any(|row| row[column].is_none()) {
+            return Ok(None);
+        }
     }
     let mut nodes = AdmittedVec::new(workspace);
-    for row in &left.rows {
+    for (index, row) in left.rows.iter().enumerate() {
+        if index.is_multiple_of(1024) && ctx.stop_check().is_some() {
+            return Ok(None);
+        }
         if let Some(SolutionTerm::Existing(node)) = row[column]
             && nodes.last() != Some(&node)
         {
-            // Duplicates go before the array grows, so that its capacity follows the
-            // distinct nodes and not the rows: it grows only while more than half of
-            // it is distinct.
+            // Leave at least half a buffer for new rows after every compaction,
+            // unless all remaining rows fit. Otherwise a single duplicate could
+            // make the next row sort the entire column again.
             if nodes.len() == nodes.capacity() {
                 nodes.as_mut_slice().sort_unstable();
                 nodes.dedup();
+                if nodes.len() > nodes.capacity() / 2 {
+                    nodes.reserve_total(nodes.capacity().saturating_mul(2).min(left.rows.len()))?;
+                }
             }
             nodes.push(node)?;
         }
@@ -114,8 +123,9 @@ fn column_nodes<I: ViewTermId>(
 const RECORD_MARGIN: u64 = 4096;
 
 /// Whether the live-byte limit leaves room to record a column of `rows` rows: the array
-/// that collects its nodes, which compaction keeps within twice the distinct nodes, the
-/// exact copy, and [`RECORD_MARGIN`]. A record is optional: without the room, the path is
+/// that collects its nodes, its replacement during growth or the exact copy, and
+/// [`RECORD_MARGIN`]. Only the initial allocation can exceed the row count and the
+/// margin covers that minimum. A record is optional: without the room, the path is
 /// evaluated over the whole relation, as if no join bound it.
 fn room_for_record<I>(rows: usize, workspace: &crate::WorkspaceCapability) -> bool {
     let bytes = (rows as u64).saturating_mul(3 * size_of::<I>() as u64);
@@ -165,7 +175,7 @@ pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
                         nodes.clone()
                     } else {
                         let nodes = if room_for_record::<D::Id>(left.rows.len(), &growth) {
-                            column_nodes(left, column, &growth)?
+                            column_nodes(left, column, ctx)?
                         } else {
                             None
                         };

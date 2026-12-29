@@ -20,8 +20,7 @@
 //! of the active scope's quads, up to the fuel that remains, because the whole-relation
 //! read stops when the fuel is spent; and when it completes it is kept only while its
 //! edges are no more than the scope's quads. Quads outside the active scope never raise
-//! the allowance. The scope is sized by the view's estimate for each of its graphs, which
-//! reads no quad.
+//! the allowance. Speculation requires exact indexed counts for the active graphs.
 //!
 //! The lookups of a walk back use an order of the dataset that its forward walk may not:
 //! `RdfDataset` builds each order once, over all of its quads, on the first lookup that
@@ -120,6 +119,9 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         if quads == 0 {
             return !self.halted();
         }
+        if let Some(size) = self.indexed_scope_size() {
+            return size >= quads;
+        }
         let mut counted = 0_u64;
         for graph in self.scope.graphs() {
             for _ in self.dataset.quads_for_pattern(None, None, None, graph) {
@@ -135,12 +137,14 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         false
     }
 
-    /// The quads of the active scope by the view's estimate for each of its graphs: exact
-    /// for `RdfDataset`, an upper bound for an indexed view, and a count for a view that
-    /// keeps the trait's default.
-    pub(super) fn scope_estimate(&self) -> u64 {
-        self.scope.graphs().fold(0_u64, |quads, graph| {
-            quads.saturating_add(self.dataset.cardinality_estimate(None, None, None, graph))
+    /// How many quads the universe scan would charge. The ordinary cardinality
+    /// estimate can drain the whole stream or overestimate a layered view.
+    pub(super) fn indexed_scope_size(&self) -> Option<u64> {
+        self.scope.graphs().try_fold(0_u64, |quads, graph| {
+            if self.halted() {
+                return None;
+            }
+            quads.checked_add(self.dataset.indexed_quad_count(graph)?)
         })
     }
 
@@ -184,12 +188,12 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
     /// End a walk back that has `walk` as its account and settle it: the query is charged
     /// for a walk it keeps, which is one that was not given up and, for a speculative walk,
     /// whose edges are no more than `quads`, the active scope's quads its allowance was
-    /// taken from. A walk the execution stopped keeps what it found: that is a part of the
-    /// answer.
+    /// taken from. A stop can keep a partial answer, but never revives a walk
+    /// that already passed its allowance.
     pub(super) fn end_walk(&self, walk: &Walk, quads: Option<u64>) -> Speculation {
         let halted = self.halted();
         let edges = walk.edges.load(Ordering::Relaxed);
-        if !halted && (walk.given_up() || quads.is_some_and(|quads| edges > quads)) {
+        if walk.given_up() || quads.is_some_and(|quads| edges > quads) {
             Speculation::GivenUp
         } else if self.settle(edges, halted) || halted {
             Speculation::Kept

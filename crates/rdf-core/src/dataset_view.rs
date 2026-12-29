@@ -1245,6 +1245,13 @@ pub trait DatasetView {
         None
     }
 
+    /// Return the exact number of ordinary quads selected by `graph` from
+    /// metadata or index bounds. A view that would have to count a stream
+    /// returns `None`. The first lookup may build a reusable index.
+    fn indexed_quad_count(&self, _graph: GraphMatch<Self::Id>) -> Option<u64> {
+        None
+    }
+
     /// How deeply the triple terms this view holds can nest, if the view knows a bound:
     /// no term it resolves holds a chain of more triple terms than this, the outermost
     /// included (`<<( s p <<( s p o )>> )>>` holds two).
@@ -2532,6 +2539,11 @@ impl DatasetView for RdfDataset {
             .map(|count| u64::try_from(count).expect("bounded local size fits u64"))
     }
 
+    fn indexed_quad_count(&self, graph: GraphMatch<TermId>) -> Option<u64> {
+        // The graph alone is a complete index prefix. Any selects the whole table.
+        Some(self.cardinality_estimate(None, None, None, graph) as u64)
+    }
+
     #[inline]
     fn probe_plan(
         &self,
@@ -2877,6 +2889,10 @@ impl<T: DatasetView> DatasetView for Arc<T> {
     #[inline]
     fn len_hint(&self) -> Option<u64> {
         (**self).len_hint()
+    }
+
+    fn indexed_quad_count(&self, graph: GraphMatch<Self::Id>) -> Option<u64> {
+        (**self).indexed_quad_count(graph)
     }
 
     #[inline]

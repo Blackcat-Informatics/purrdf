@@ -1594,9 +1594,9 @@ impl<I: ViewTermId> AlternativeFrame<I> {
 /// behaviour). Over several seeds this equals the union of each seed's closure, and
 /// visits each node at most once (O(V+E), not O(|seeds|·(V+E))).
 ///
-/// `result` stays ordered — it is the returned set, and its iteration
-/// order determines solution-row order — while `visited` is a membership-only guard,
-/// never iterated into output, so it uses the fixed-key admitted table.
+/// The visited table proves each ordinary result unique. Append in traversal
+/// order and sort once for publication. With evidence a node may be revisited
+/// to combine witnesses, so the set stays ordered throughout that traversal.
 struct ClosureFrame<I: ViewTermId> {
     inner: usize,
     forward: bool,
@@ -1715,7 +1715,11 @@ impl<I: ViewTermId> ClosureFrame<I> {
                 if ctx.stopped() {
                     break;
                 }
-                self.result.insert(n);
+                if ctx.evidence_input.is_none() {
+                    self.result.values.push(n);
+                } else {
+                    self.result.insert(n);
+                }
                 self.expanded = Some(n);
                 return Step::Call(FrameRequest::Reach(self.inner, n, self.forward));
             }
@@ -1729,6 +1733,9 @@ impl<I: ViewTermId> ClosureFrame<I> {
             self.result.insert_evidence(n, evidence);
             self.expanded = Some(n);
             return Step::Call(FrameRequest::Reach(self.inner, n, self.forward));
+        }
+        if ctx.evidence_input.is_none() {
+            self.result.values.sort_unstable();
         }
         Step::Return(Value::Built(self.result.take()))
     }
