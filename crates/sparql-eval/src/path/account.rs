@@ -124,6 +124,9 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         }
         let mut counted = 0_u64;
         for graph in self.scope.graphs() {
+            if self.halted() {
+                return false;
+            }
             for _ in self.dataset.quads_for_pattern(None, None, None, graph) {
                 counted += 1;
                 if counted == quads {

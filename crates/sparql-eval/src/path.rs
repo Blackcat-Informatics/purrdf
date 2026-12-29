@@ -1108,6 +1108,10 @@ fn visible_var(term: &TermPattern) -> Option<Variable> {
 /// `BTreeSet` de-dupes endpoints, so a `FROM`-merged scope needs no extra triple dedup.
 fn node_universe<D: DatasetView + Sync>(ctx: &PathCtx<'_, D>) -> Result<PathSet<D::Id>, EvalError> {
     let mut out = PathSet::new(&ctx.storage);
+    if ctx.halted() {
+        ctx.storage.check()?;
+        return Ok(out);
+    }
     // The node universe is a full scan of the active scope, and it seeds every
     // both-endpoints-variable path — so it is charged per candidate endpoint examined,
     // exactly like a frontier expansion. Stopping early yields a smaller universe, hence
