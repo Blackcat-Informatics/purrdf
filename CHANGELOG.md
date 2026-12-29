@@ -163,6 +163,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- A least fixpoint of `purrdf-datalog` leaves out a match that makes a rule conclude one
+  of its own premises. An OWL-RL closure has many: `eq-ref` equates every term with
+  itself, and `eq-sym`, `eq-trans` and `eq-rep-*` then restated every triple of the graph.
+  The closure takes less time, with and without `owl:sameAs` in the source. Conclusions,
+  rule counts, witnesses and proofs are unchanged. The join steps that a report states are
+  lower, so the calculus identity advances to `purrdf-datalog-calculus-v5` and the planner
+  version to `purrdf-datalog-plan-v7`. Every reasoning-contract hash changes, and cached
+  closures and plans must be computed again. `AtomShape::restatements` names the term
+  positions that a plan compares for this.
 - Breaking: `HttpExchangeRequest::stop` is `Option<HttpStop>` rather than
   `Option<&dyn StopSignal>`. A host that reads it calls `poll` as before;
   `poll_after_work` is not offered. A caller that builds a request writes
@@ -356,9 +365,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   witnesses and the calculus contract hash are unchanged. A report no longer counts the
   pairs that are not stored, so a graph can close under a limit that refused it before. An
   inconsistent graph in which `owl:sameAs` relates two different literals is evaluated again
-  with that pair. Its report, a refusal and a prepared explanation count the join steps of
-  each evaluation, so that count can be higher than before. A join-step limit bounds the
-  evaluations of one graph together, so it can refuse such a graph where it did not before.
+  with that pair, until no further pair turns up. Its report, a refusal and a prepared
+  explanation count the join steps of each evaluation, so that count can be higher than
+  before. A join-step limit bounds the evaluations of one graph together, so it can refuse
+  such a graph where it did not before.
 - A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
   first release whose named graphs hold reifiers, the default graph that `FROM` builds
   held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an

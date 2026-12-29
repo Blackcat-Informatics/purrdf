@@ -55,6 +55,15 @@
 //! triple and is dropped at the boundary, which is why `eq-ref` is stated as three clauses
 //! — one per position — rather than one conjunctive head: the subject and predicate
 //! conjuncts stay licensed when the object conjunct cannot be represented.
+//!
+//! # The reflexive assertions cost no second visit
+//!
+//! `eq-sym`, `eq-trans` and `eq-rep-*` match each reflexive assertion too, and conclude a
+//! triple they had as a premise. The clauses do not exclude that case, because the
+//! specification does not. `purrdf-datalog` recognizes it from the clause alone and leaves
+//! the match out
+//! ([`AtomShape::restatements`](purrdf_datalog::plan::AtomShape::restatements)), so the
+//! rules cost what the equalities between different terms cost.
 
 use purrdf_datalog::clause::DlClause;
 

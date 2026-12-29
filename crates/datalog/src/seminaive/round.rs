@@ -257,6 +257,8 @@ where
         let mut pool = StepGovernor::with_pool(allowance, StepPoolOwner::Borrowed(&shared))
             .with_stop(control.stop);
         pool.meter_traversal = self.meter_traversal;
+        // A restatement adds no fact, but it is a derivation whose evidence counts.
+        pool.keep_restatements = evidence.is_some();
         let guarded = self.rules.iter().any(|rule| rule.entry.rule.is_guarded());
         if evidence.is_some() || guarded || !execution.should_parallelize(self.rules.len()) {
             while self.merged < self.rules.len() {
