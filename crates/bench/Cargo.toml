@@ -54,6 +54,7 @@ purrdf-par = { workspace = true }
 purrdf-sparql-eval = { workspace = true }
 
 [dev-dependencies]
+thin-rust-alloc-probe = { workspace = true }
 # Test-only: parse the --manifest JSON contract in the CLI integration tests.
 purrdf-lex = { workspace = true }
 # Test-only: the base16 reader and writer the percent-escape checks spell octets with.

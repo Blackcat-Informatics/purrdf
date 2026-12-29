@@ -923,9 +923,9 @@ retained results and SELECT cursors.
 
 **What it is.** Unpublished benchmark tooling that generates deterministic corpora: `bench-corpus` for the scale corpus, `lubm-corpus` for a native university workload and `lubm-check` for verifying one.
 
-**Why use it.** Every IRI is minted from its index under a fixed seed across five deliberately adversarial classes (front-codable, long zero-padded numeric, raw-Han Chinese, host-scattered, very long), so no dictionary trick flatters a capacity claim. Shard `k` of `n` emits exactly its slice and the concatenation of all shards is byte-identical to one whole run. The corpus always contains RDF 1.2 reifier rows, typed and language-tagged literals and blank nodes, and `--manifest` reports the profile without generating data.
+**Why use it.** In the mixed profile, each entity IRI is minted from its index under a fixed seed across five deliberately adversarial classes (front-codable, long zero-padded numeric, raw-Han Chinese, host-scattered, very long), so no dictionary trick flatters a capacity claim. Shard `k` of `n` emits exactly its slice and the concatenation of all shards is byte-identical to one whole run. The mixed profile includes RDF 1.2 reifiers, typed and language-tagged literals and blank nodes. The `--claims` profile gives each reifier seven annotations. Use `--manifest` to report the profile without generating data.
 
-**Its job inside PurRDF.** It feeds the report-only scale-corpus lane (`scripts/scale-corpus.sh`, `make scale-corpus`). No workspace crate depends on it.
+**Its job inside PurRDF.** It feeds the report-only scale-corpus lane (`scripts/scale-corpus.sh`, `make scale-corpus`). The [claims report](BENCHMARKS.md#bounded-report) compares query answers across three readers under an address-space limit. No workspace crate depends on it.
 
 **Outside PurRDF.** It produces N-Quads and N-Triples that any loader can read.
 

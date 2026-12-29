@@ -69,6 +69,9 @@ cargo run -p purrdf-bench --bin bench-corpus --release -- --quads 1000000 --iris
 ```
 
 Use `--claims` for the [reified claims profile](../../docs/BENCHMARKS.md#reified-claims).
+The Linux [bounded report](../../docs/BENCHMARKS.md#bounded-report) runs the
+same generator through the public RDF readers and SPARQL evaluator. It also
+checks an OWL RL inference against the current claims.
 
 ## The lane that drives it
 
