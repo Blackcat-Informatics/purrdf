@@ -3,7 +3,7 @@
 
 //! A host that evaluates no SPARQL implements the exchange with this crate alone.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::time::Duration;
 
 use purrdf_http::{
@@ -14,25 +14,26 @@ use purrdf_lex::allocation::{Admission, Ceiling, Memory, StorageError};
 
 const ANSWER: &[u8] = b"stored";
 
-/// A write-only host: it carries out `PUT` and records what it sent.
+/// A write-only host that counts the `PUT` requests it sends.
 #[derive(Default)]
 struct Writer {
-    sent: RefCell<Vec<Vec<u8>>>,
+    sent: Cell<usize>,
 }
 
 impl Writer {
-    fn send(&self, request: HttpExchangeRequest<'_>) -> Result<(), HttpFailure> {
-        if request.method != HttpMethod::Put {
-            return Err(HttpFailure::Denied("only PUT is carried out".to_owned()));
+    fn send(&self, method: HttpMethod) -> Result<(), &'static str> {
+        if method != HttpMethod::Put {
+            return Err("only PUT is carried out");
         }
-        self.sent.borrow_mut().push(request.body.to_vec());
+        self.sent.set(self.sent.get() + 1);
         Ok(())
     }
 }
 
 impl HttpExchange for Writer {
     fn exchange(&self, request: HttpExchangeRequest<'_>) -> Result<HttpOutcome, HttpFailure> {
-        self.send(request)?;
+        self.send(request.method)
+            .map_err(|message| HttpFailure::Denied(message.to_owned()))?;
         Ok(HttpOutcome::Response(HttpResponse::new(
             HttpStatus::OK,
             ANSWER.to_vec(),
@@ -44,15 +45,13 @@ impl HttpExchange for Writer {
         request: HttpExchangeRequest<'_>,
         memory: &mut Memory<'_, dyn Admission>,
     ) -> Option<Result<Vec<u8>, HttpBodyError>> {
-        Some(
-            self.send(request)
-                .map_err(HttpBodyError::from)
-                .and_then(|()| {
-                    memory
-                        .collect(ANSWER.iter().copied())
-                        .map_err(HttpBodyError::from)
-                }),
-        )
+        Some(match self.send(request.method) {
+            Ok(()) => memory.collect(ANSWER.iter().copied()).map_err(Into::into),
+            Err(message) => Err(match memory.string(message) {
+                Ok(text) => HttpFailure::Denied(text).into(),
+                Err(error) => error.into(),
+            }),
+        })
     }
 }
 
@@ -76,21 +75,29 @@ fn a_write_host_answers_in_the_callers_memory() {
     let host = Writer::default();
     let mut ample = Ceiling(1024);
     let mut scarce = Ceiling(1);
-    let put = |admission: &mut Ceiling| {
+    let exchange = |method, admission: &mut Ceiling| {
         let admission: &mut dyn Admission = admission;
-        host.exchange_with_memory(request(HttpMethod::Put), &mut Memory::new(admission))
+        host.exchange_with_memory(request(method), &mut Memory::new(admission))
             .expect("this host has the memory path")
     };
-    assert_eq!(put(&mut ample), Ok(ANSWER.to_vec()));
+    assert_eq!(exchange(HttpMethod::Put, &mut ample), Ok(ANSWER.to_vec()));
     assert_eq!(
-        put(&mut scarce),
+        exchange(HttpMethod::Put, &mut scarce),
         Err(HttpBodyError::Storage(StorageError::AdmissionFailed))
     );
-    assert_eq!(host.sent.borrow().len(), 2);
+    assert_eq!(host.sent.get(), 2);
 
+    assert_eq!(
+        exchange(HttpMethod::Delete, &mut scarce),
+        Err(HttpBodyError::Storage(StorageError::AdmissionFailed))
+    );
+    assert!(matches!(
+        exchange(HttpMethod::Delete, &mut ample),
+        Err(HttpBodyError::Failure(HttpFailure::Denied(_)))
+    ));
     assert!(matches!(
         host.exchange(request(HttpMethod::Delete)),
         Err(HttpFailure::Denied(_))
     ));
-    assert_eq!(host.sent.borrow().len(), 2);
+    assert_eq!(host.sent.get(), 2);
 }

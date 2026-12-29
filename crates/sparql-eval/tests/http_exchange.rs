@@ -1141,7 +1141,12 @@ fn the_remote_request_ceiling_bounds_each_redirect_hop() {
 }
 
 /// A host that answers through the memory path, with no opaque `exchange`.
-struct MemoryHost(Result<&'static [u8], HttpBodyError>);
+enum MemoryHost {
+    Body(&'static [u8]),
+    Status(HttpStatus),
+    OpaqueRedirect,
+    Denied(&'static str),
+}
 
 impl HttpExchange for MemoryHost {
     fn exchange(&self, _: HttpExchangeRequest<'_>) -> Result<HttpOutcome, HttpFailure> {
@@ -1153,11 +1158,17 @@ impl HttpExchange for MemoryHost {
         _: HttpExchangeRequest<'_>,
         memory: &mut Memory<'_, dyn Admission>,
     ) -> Option<Result<Vec<u8>, HttpBodyError>> {
-        Some(self.0.clone().and_then(|body| {
-            memory
+        Some(match self {
+            Self::Body(body) => memory
                 .collect(body.iter().copied())
-                .map_err(HttpBodyError::from)
-        }))
+                .map_err(HttpBodyError::from),
+            Self::Status(status) => Err(HttpBodyError::Status(*status)),
+            Self::OpaqueRedirect => Err(HttpBodyError::OpaqueRedirect),
+            Self::Denied(message) => Err(match memory.string(message) {
+                Ok(text) => HttpFailure::Denied(text).into(),
+                Err(error) => error.into(),
+            }),
+        })
     }
 }
 
@@ -1169,20 +1180,20 @@ fn each_memory_path_answer_is_its_service_error() {
     let status = HttpStatus::new(503).expect("a fixture status is valid");
     let cases = [
         (
-            HttpBodyError::Status(status),
+            MemoryHost::Status(status),
             RemoteError::HttpStatus {
                 iri: endpoint.to_owned(),
                 status,
             },
         ),
         (
-            HttpBodyError::OpaqueRedirect,
+            MemoryHost::OpaqueRedirect,
             RemoteError::OpaqueRedirect {
                 endpoint: endpoint.to_owned(),
             },
         ),
         (
-            HttpBodyError::Failure(HttpFailure::Denied("policy".to_owned())),
+            MemoryHost::Denied("policy"),
             RemoteError::HostDenied {
                 endpoint: endpoint.to_owned(),
                 message: "policy".to_owned(),
@@ -1190,9 +1201,9 @@ fn each_memory_path_answer_is_its_service_error() {
         ),
     ];
     for (answer, expected) in cases {
-        let source = HttpRemoteQuerySource::new(MemoryHost(Err(answer)));
+        let source = HttpRemoteQuerySource::new(answer);
         assert_eq!(service(&source, endpoint), Err(expected));
     }
-    let source = HttpRemoteQuerySource::new(MemoryHost(Ok(RESULTS)));
+    let source = HttpRemoteQuerySource::new(MemoryHost::Body(RESULTS));
     assert_eq!(service(&source, endpoint), Ok(1));
 }
