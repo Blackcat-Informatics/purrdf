@@ -2096,7 +2096,13 @@ pub const GOVERNOR_PROFILE_ID: &str = "purrdf-sparql-governors";
 /// endpoint a join, `OPTIONAL` or `MINUS` binds is evaluated from the bound nodes, so it
 /// charges path frontier expansions for those nodes in place of the whole relation; fuel
 /// and its cut points move for such queries even when the answer is unchanged.
-pub const GOVERNOR_PROFILE_VERSION: u32 = 28;
+///
+/// # v29
+/// The charge schedule stays unchanged. Triple patterns joined to a property path with one
+/// fixed end can be looked up at the nodes the path reaches, so they charge those lookups
+/// in place of every row they match in the graph; fuel, its cut points and the sequence of
+/// rows without `ORDER BY` move for such queries.
+pub const GOVERNOR_PROFILE_VERSION: u32 = 29;
 
 /// The charge schedule, as data rather than as scattered literals.
 ///
@@ -3178,7 +3184,7 @@ mod tests {
             *GOVERNOR_PROFILE_DIGEST, pinned,
             "the published digest is derived from the shipped table"
         );
-        assert_eq!(GOVERNOR_PROFILE_VERSION, 28);
+        assert_eq!(GOVERNOR_PROFILE_VERSION, 29);
         assert_eq!(CHARGE_SCHEDULE[17], ("native-function-work", 1));
         let historical = &CHARGE_SCHEDULE[..17];
         assert_eq!(

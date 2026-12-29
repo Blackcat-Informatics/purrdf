@@ -8088,6 +8088,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                             );
                         let reverse = if inserted_seed
                             || crate::path::binds_left_path(left, right, runner.ctx)
+                            || crate::path::fixed_end_path(left, right, runner.ctx).is_some()
                         {
                             Ok(true)
                         } else {
@@ -8879,6 +8880,28 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                     "streamed binary parent lost its node",
                                 ));
                             };
+                            if let GraphPattern::Join { left, right } = node
+                                && let Some((patterns, variable)) =
+                                    crate::path::fixed_end_path(left, right, pending.ctx)
+                                && crate::path::seeds_patterns(
+                                    rows.len(),
+                                    patterns,
+                                    variable,
+                                    pending.ctx,
+                                )?
+                            {
+                                let output = syntactic_schema_admitted(left, &pending.ctx.growth)?
+                                    .union_admitted(&rows.schema, &pending.ctx.growth)?;
+                                return crate::binop::finish_seeded_join(
+                                    lift,
+                                    rows,
+                                    left,
+                                    0,
+                                    Some(&output),
+                                    pending.ctx,
+                                )
+                                .map(Some);
+                            }
                             let next = runner.state.reserve_child(&position, left)?;
                             state.kind = StreamKind::BinaryLeft { right: rows, minus };
                             state.lift = Some(lift.detach());
@@ -9271,7 +9294,24 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         }
                         _ => return Err(EvalError::internal("binary continuation lost its node")),
                     };
+                    // A completed path with a fixed end drives the patterns before it only
+                    // where that reads less than they do on their own.
+                    let drives = match pattern {
+                        GraphPattern::Join { left, right } if first == 1 => {
+                            match crate::path::fixed_end_path(left, right, runner.ctx) {
+                                Some((patterns, variable)) => crate::path::seeds_patterns(
+                                    rows.len(),
+                                    patterns,
+                                    variable,
+                                    runner.ctx,
+                                )?,
+                                None => true,
+                            }
+                        }
+                        _ => true,
+                    };
                     if matches!(kind, OrdinaryBinary::Join)
+                        && drives
                         && (first == 0 || matches!(other, GraphPattern::Bgp { .. }))
                         && crate::bgp::PositivePlan::seed_eligible_admitted(
                             other,
@@ -9280,7 +9320,8 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         )?
                     {
                         if first == 1 {
-                            // A reversed SERVICE driver cannot have a BGP operand.
+                            // The driver is an inline table or a path with a fixed end: a
+                            // reversed SERVICE driver cannot have a BGP operand.
                             // Retain the logical left-first column order of this join.
                             let left = syntactic_schema_admitted(other, &runner.ctx.growth)?;
                             let output = left.union_admitted(&rows.schema, &runner.ctx.growth)?;

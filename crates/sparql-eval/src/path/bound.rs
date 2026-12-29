@@ -14,9 +14,15 @@
 //! do and stops at every other. A path is recorded by the address of its expression in
 //! the operand being evaluated. A path the walk does not reach, or a copy of one, has no
 //! record and is evaluated over the whole graph.
+//!
+//! The reverse holds as well. A path with one fixed end is walked from that end whatever the
+//! join has bound, so `patterns ⋈ path` walks it first and can then look the patterns up at
+//! the nodes it reaches ([`fixed_end_path`], [`seeds_patterns`]).
 
 use purrdf_core::DatasetView;
-use purrdf_sparql_algebra::{GraphPattern, PropertyPathExpression, TermPattern, Variable};
+use purrdf_sparql_algebra::{
+    GraphPattern, PropertyPathExpression, TermPattern, TriplePattern, Variable,
+};
 
 use crate::error::EvalError;
 use crate::eval::EvalCtx;
@@ -282,4 +288,86 @@ pub(crate) fn binds_left_path<D: DatasetView + Sync>(
     ctx.evidence_input.is_none()
         && ctx.growth.admits_extra_holdings()
         && (binds(subject) || bindings.len() == 1 && binds(object))
+}
+
+/// The triple patterns and the shared variable of `patterns ⋈ path`, where the path has one
+/// fixed end and the patterns hold the variable at the other.
+///
+/// The parser joins the paths of a block after its triple patterns, wherever they were
+/// written. In `ex:part ex:partOf+ ?x . ?x ex:mass ?m` the patterns alone read every mass of
+/// the graph. The walk from the fixed end takes the same work in either order, so it can run
+/// first, and its nodes then show whether to look the patterns up there
+/// ([`seeds_patterns`]).
+///
+/// An inline table of one term beside the path fixes its start as well: correlated
+/// substitution writes this shape for every outer row. A table does not fix the end here,
+/// because the walk to a tabled end runs forward from the starts the patterns bind, and
+/// those can be far fewer than the nodes that lead to it.
+///
+/// Evidence reports what a query consulted, so an execution that collects it keeps the
+/// operand order. So does one with a live-byte limit
+/// ([`crate::WorkspaceCapability::admits_extra_holdings`]): the nodes are held while the
+/// patterns are evaluated.
+pub(crate) fn fixed_end_path<'p, D: DatasetView + Sync>(
+    left: &'p GraphPattern,
+    right: &'p GraphPattern,
+    ctx: &EvalCtx<'_, D>,
+) -> Option<(&'p [TriplePattern], &'p Variable)> {
+    let GraphPattern::Bgp { patterns } = left else {
+        return None;
+    };
+    let (path, table) = match right {
+        GraphPattern::Join { left, right } => (&**left, Some(&**right)),
+        path => (path, None),
+    };
+    let GraphPattern::Path {
+        subject, object, ..
+    } = path
+    else {
+        return None;
+    };
+    let ground = |end: &TermPattern| {
+        table.is_none() && matches!(end, TermPattern::NamedNode(_) | TermPattern::Literal(_))
+    };
+    let tabled = |start: &TermPattern| {
+        matches!(
+            (start, table),
+            (
+                TermPattern::Variable(start),
+                Some(GraphPattern::Values { variables, bindings }),
+            ) if matches!(
+                (variables.as_slice(), bindings.as_slice()),
+                ([bound], [row]) if bound == start && matches!(row.as_slice(), [Some(_)])
+            )
+        )
+    };
+    let variable = match (subject, object) {
+        (TermPattern::Variable(subject), TermPattern::Variable(object)) if subject == object => {
+            return None;
+        }
+        (start, TermPattern::Variable(variable)) if ground(start) || tabled(start) => variable,
+        (TermPattern::Variable(variable), end) if ground(end) => variable,
+        _ => return None,
+    };
+    (ctx.evidence_input.is_none()
+        && ctx.growth.admits_extra_holdings()
+        && crate::bgp::holds_variable(patterns, variable))
+    .then_some((patterns, variable))
+}
+
+/// Whether `patterns ⋈ path` should look its triple patterns up at the `nodes` rows of the
+/// completed path. Otherwise the patterns are evaluated on their own and joined in the
+/// operand order.
+///
+/// Evaluated on their own, the patterns that lead to the shared variable read at least the
+/// rows of the most selective one of them. With no more nodes than that, one lookup for each
+/// node reads less. A selective pattern keeps its place in front of a path that reaches many
+/// nodes.
+pub(crate) fn seeds_patterns<D: DatasetView + Sync>(
+    nodes: usize,
+    patterns: &[TriplePattern],
+    variable: &Variable,
+    ctx: &EvalCtx<'_, D>,
+) -> Result<bool, EvalError> {
+    Ok(nodes <= 1 || nodes as u64 <= crate::bgp::least_connected_read(patterns, variable, ctx)?)
 }
