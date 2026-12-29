@@ -1,0 +1,5 @@
+VERSION "1.2"
+PREFIX raf: <https://blackcatinformatics.ca/raf/report/1#>
+
+<> raf:schema "raf-skills-1" ;
+    raf:target ".agents/skills", ".claude/skills" .
