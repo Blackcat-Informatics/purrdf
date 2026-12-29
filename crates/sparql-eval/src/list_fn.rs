@@ -329,6 +329,7 @@ fn walk_dataset<D: DatasetView + Sync>(
                 if let Some(predicate) = predicate {
                     scope.for_each_quad(dataset, Some(cell), Some(predicate), None, |q| {
                         sole = sole.and(q.o);
+                        std::ops::ControlFlow::Continue(())
                     });
                 }
                 sole
