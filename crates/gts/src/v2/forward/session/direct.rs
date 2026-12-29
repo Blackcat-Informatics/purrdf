@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{ForwardWork, NO_KEYS, PayloadMode, ReaderClaim, Stream};
 use crate::v2::{FrameEnvelope, ReadCapacity, ReadFailure, ReadWork};
 
-impl<'keys> Stream<'keys> {
+impl Stream<'_> {
     /// Start a generation 2 stream for direct Blob, Terms, Quads and Commit
     /// frames. Admitted frames have the same verification and ordered events
     /// as in a stream created with [`Self::new`].

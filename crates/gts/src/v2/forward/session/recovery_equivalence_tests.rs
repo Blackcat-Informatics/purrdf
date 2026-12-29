@@ -314,6 +314,21 @@ fn a_held_witness_can_reference_its_healed_predecessor() {
         };
         assert_eq!(target.link, LinkState::Healed);
         assert_eq!(witness.payload, PayloadOutcome::Verified);
+        // A direct reader must refuse the witness before publishing a healed
+        // predecessor, both during delivery and when replaying the held run.
+        let mut direct = Stream::direct_only(limits);
+        let result = direct
+            .feed(&bytes, |event| {
+                assert!(!matches!(event, Event::Frame { .. }));
+            })
+            .and_then(|()| direct.observe_end(&mut |_| panic!("refused witness settled a frame")));
+        assert!(matches!(
+            result,
+            Err(ReadFailure::DirectOnly {
+                reason: crate::v2::forward::DirectOnlyRefusal::Reference(0),
+                ..
+            })
+        ));
         let mut stream = Stream::new(limits);
         stream.feed(&bytes, |_| {}).unwrap();
         let mut frames = Vec::new();
