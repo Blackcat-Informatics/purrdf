@@ -134,6 +134,9 @@ no per-quad allocation and no term-string clones. Its surface:
   nothing. Absence is an empty match, never an error.
 - `capabilities()` — the capability probe for this view's backing data (see C7).
 - `len_hint()` — an optional quad-count hint.
+- `indexed_quad_count(graph)` — the exact number of ordinary quads matching the
+  graph selector, from metadata or index bounds. Return `None` if counting
+  would require draining a stream. A first lookup may build a reusable index.
 
 Statement-layer reads retain the same local identity and graph scope.
 `reifier_quads_for_target` selects an exact triple term;

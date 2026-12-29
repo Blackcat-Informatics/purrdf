@@ -807,6 +807,10 @@ a thing a pinned number can silently stop meaning:
    short.
 4. **Re-read `GOVERNOR_CORPUS_DIGEST`** and re-run the corpus against the linked
    build. A profile version without corpus evidence is a claim, not a receipt.
+   The frozen corpus excludes bound path endpoints. For that case, run
+   `cargo test --locked -p purrdf-sparql-eval --test bound_path_endpoints repeated_starts_and_one_shared_end_keep_multiplicity_and_order -- --exact`.
+   The reverse walk from one end with 63 predecessors completes at 257 fuel
+   units and stops at 256.
 5. **Re-check any simultaneous-trip handling** if §6 moved: which governor a caller
    sees for a query that breaches two ceilings at once is part of this contract.
 6. **Re-check caller-defined stop checkpoints.** Cartesian joins poll between

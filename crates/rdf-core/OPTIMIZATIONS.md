@@ -111,6 +111,10 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   Nested folds and larger answers start with three heap slots. Progress
   controls use heap buffers throughout to preserve checkpoints on pushes
   and relocations. The fold releases both scratch buffers on visitor failure.
+- **Indexed graph size.** `RdfDataset` answers `DatasetView::indexed_quad_count`
+  from graph prefix bounds. A named or default graph may build the graph and
+  subject order on first use, retaining four bytes per quad. A view without
+  indexed counts returns `None`, so consumers can avoid an extra scan.
 - **Segmented visibility.** A physical row cannot match a removal if one of
   its terms is missing from the removal dictionary. The lookup skips the
   remaining columns on that carrier.

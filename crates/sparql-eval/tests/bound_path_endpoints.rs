@@ -235,6 +235,39 @@ fn a_zero_length_step_starts_only_at_nodes_of_the_active_graph() {
         let query = format!("{PREFIX}SELECT * WHERE {{ {body} }}");
         assert_eq!(rows(&dataset, &query).len(), expected, "{body}");
     }
+    // Two membership probes would cost more than the one quad of this graph.
+    // A missing predicate makes the identity the only possible match.
+    for path in ["ex:unknown*", "ex:unknown?"] {
+        let bound = select(&format!("VALUES ?x {{ ex:b }} ?s {path} ?x"));
+        let whole = select(&format!(
+            "VALUES ?x {{ ex:b }} {{ SELECT ?s ?x WHERE {{ ?s {path} ?x }} }}"
+        ));
+        assert_within_the_whole_relation(&dataset, &bound, &whole);
+    }
+}
+
+/// A repeated driver preserves every copy of a row. A single endpoint with
+/// many predecessors returns them in the same order as the forward scan.
+#[test]
+fn repeated_starts_and_one_shared_end_keep_multiplicity_and_order() {
+    let graph =
+        support::local_dataset((0..63).map(|i| (format!("leaf{i}"), "next", "hub".to_owned())));
+    for driver in [
+        "{ ?s ex:next ex:hub } UNION { ?s ex:next ex:hub } UNION { ?s ex:next ex:hub }",
+        "VALUES ?x { ex:hub }",
+    ] {
+        let bound = select(&format!("{driver} ?s ex:next+ ?x"));
+        let whole = select(&format!(
+            "{driver} {{ SELECT ?s ?x WHERE {{ ?s ex:next+ ?x }} }}"
+        ));
+        assert_within_the_whole_relation(&graph, &bound, &whole);
+    }
+    // The profile's cut point for the single-end reverse walk.
+    let bound = select("VALUES ?x { ex:hub } ?s ex:next+ ?x");
+    let (used, count) = fuel(&graph, &bound);
+    assert_eq!((used, count), (257, 63));
+    assert!(completes_within(&graph, &bound, used));
+    assert!(!completes_within(&graph, &bound, used - 1));
 }
 
 #[test]
@@ -268,16 +301,10 @@ fn looking_for_a_start_in_a_merged_graph_is_charged_for_every_graph() {
         let (used, count) = fuel(&dataset, &query(body));
         assert_eq!(count, 0, "{body}");
         assert!(used >= 100, "{body}: {used} fuel for 100 lookups");
-        // Nothing is found, so the only quads read are those that compare the 100 start
-        // lookups with the 200 quads of the scope: exactly 100, not one more. A walk back
-        // from the bound object makes no such comparison.
+        // Nothing is found. Index bounds establish that the scope covers the 100
+        // lookups in either direction without draining any part of the scope.
         let (_, reads) = lookups_and_reads(&dataset, &query(body), &QueryGovernors::METERED);
-        let expected = if body.starts_with("VALUES ?s") {
-            100
-        } else {
-            0
-        };
-        assert_eq!(reads, expected, "{body}: quads read");
+        assert_eq!(reads, 0, "{body}: quads read");
     }
     // Looking for many nodes in many graphs costs no more than reading the graphs.
     let whole = "?s ex:p ?o . { SELECT ?s ?x WHERE { ?s ex:p* ?x } }";
@@ -960,6 +987,7 @@ fn a_stateful_filter_inside_lateral_sees_the_rows_of_the_whole_relation() {
 /// through one, so that work done without a charge shows.
 struct ReadCounting {
     inner: Arc<RdfDataset>,
+    indexed_counts: bool,
     reads: AtomicUsize,
     lookups: AtomicUsize,
 }
@@ -968,6 +996,7 @@ impl ReadCounting {
     fn new(inner: &Arc<RdfDataset>) -> Self {
         Self {
             inner: Arc::clone(inner),
+            indexed_counts: true,
             reads: AtomicUsize::new(0),
             lookups: AtomicUsize::new(0),
         }
@@ -1020,6 +1049,14 @@ impl DatasetView for ReadCounting {
 
     fn len_hint(&self) -> Option<u64> {
         DatasetView::len_hint(&*self.inner)
+    }
+
+    fn indexed_quad_count(&self, graph: GraphMatch) -> Option<u64> {
+        if self.indexed_counts {
+            self.inner.indexed_quad_count(graph)
+        } else {
+            None
+        }
     }
 
     fn probe_plan(
@@ -1374,7 +1411,7 @@ fn under_a_live_byte_limit_a_bound_path_holds_only_its_records() {
 
 /// The least live-byte limit under which the query of
 /// [`the_least_live_byte_limit_of_a_recorded_query_does_not_rise`] completes, measured on
-/// a 64-bit target. The evaluator that read the whole relation completed it within 20,376
+/// a 64-bit target in the test profile. The whole relation completed it within 20,376
 /// bytes. When a change lowers the figure, this constant is lowered to it.
 const RECORDED_LEAST_LIVE_BYTES: u64 = 23_524;
 
@@ -1486,6 +1523,14 @@ fn a_speculative_walk_back_adds_an_eighth_at_most_and_is_not_begun_beside_a_larg
                 0 < added && added <= scope / 8,
                 "{added} lookups and reads added beside {scope} quads"
             );
+            // The size hint alone cannot license either speculation or a
+            // separate drain of the scoped stream to size that speculation.
+            let mut view = ReadCounting::new(&dataset);
+            view.indexed_counts = false;
+            assert_eq!(
+                counted_query(&view, &query, &QueryGovernors::METERED),
+                forward
+            );
         } else {
             assert_eq!(speculative, forward, "{others} quads outside the scope");
         }
@@ -1498,11 +1543,14 @@ fn lookups_and_reads(
     query: &str,
     governors: &QueryGovernors,
 ) -> (usize, usize) {
-    let view = ReadCounting::new(dataset);
+    counted_query(&ReadCounting::new(dataset), query, governors)
+}
+
+fn counted_query(view: &ReadCounting, query: &str, governors: &QueryGovernors) -> (usize, usize) {
     let engine = NativeSparqlEngine::new();
     let prepared = engine.prepare_query(query, None).unwrap();
     let outcome = engine
-        .query_prepared_governed_view(&view, &prepared, &[], &QueryOptions::EMPTY, governors)
+        .query_prepared_governed_view(view, &prepared, &[], &QueryOptions::EMPTY, governors)
         .unwrap_or_else(|error| panic!("{query}\n{error}"));
     assert!(outcome.into_complete().is_ok(), "{query}");
     (

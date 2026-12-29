@@ -48,7 +48,8 @@ contract; this file covers cost.
     or under `+`, `*` or `?`. The walk expands each node it reaches once, with one lookup
     in each graph of the scope, while the walk over the whole relation reads every quad of
     the scope and expands every node. So for `p` and `p+` it makes no more lookups and
-    reads no more quads. For `p*` and `p?` it first looks the object up as subject and as
+    reads no more quads. For `p*` and `p?` the scope must cover two membership probes
+    per graph. The walk first looks the object up as subject and as
     object in each graph of the scope until it finds it: at most two more lookups in each
     graph, each reading one quad at most, whatever the size of the graph, the dataset or
     the result. Measured from the object every node of a chain reaches, in one graph,
@@ -61,9 +62,12 @@ contract; this file covers cost.
     that remains, and a walk that completes is kept only if its edges do not outnumber
     those quads. It is begun only where the scope holds an eighth of the dataset's quads
     at least, by the view's size hint, because its lookups use an index built over the
-    whole dataset (below); a view without a size hint is walked forward. The scope is
-    sized by the view's estimate for each graph, exact for `RdfDataset`, so sizing it
-    reads no quad. Quads outside the scope do not raise the allowance.
+    whole dataset (below). Speculation requires a size hint and exact indexed counts
+    for each graph. Quads outside the scope do not raise the allowance.
+  For ordinary closures, the visited table admits each node once. Sorting those
+  nodes once at the end keeps a large set of predecessors from moving the whole
+  array on each insertion. Evidence collection retains ordered insertion because
+  a later witness can change the evidence for an earlier node.
   A path without repetition whose own row order
   reaches the result, as when an inline table after it binds both ends, is walked forward
   from several objects, because the backward walk would reorder the derivations of one
@@ -341,20 +345,17 @@ failure travels inline so reporting it needs no further allocation.
   A certain walk is not given up for its work
   (`a_single_end_is_walked_backward_over_the_whole_dataset`,
   `one_bound_object_in_a_named_graph_is_walked_back_however_large_the_dataset`).
-- The first lookup by predicate and object, the order a walk back reads, builds an index.
-  `RdfDataset` keeps its quads in subject order and builds each other order, here the
-  one sorted by graph, predicate and object, the first time a lookup needs it. The build
-  sorts all quads of the dataset, whatever graph the lookup names, happens once for each
-  dataset and is kept for the life of the dataset. It holds 4 bytes for each quad of the
-  dataset, an ordinal array sorted in place, and needs no more while it is built:
-  measured, 3,206,000 bytes for 801,500 quads, the same at the peak, and 87.5 ms for the
-  first such lookup against 0.003 ms for the next. The walk over the whole relation reads
-  the scope in the order sorted by graph and subject, which is built the same way, so the
-  first query on a fresh dataset pays for one sort over all quads either way. A query that
-  writes a constant object pays the same on its first use. Measured, with one bound node
-  of a tree of 20,000 in a named graph beside 800,000 other quads: 178.5 ms for the first
-  query against 218.6 ms for the evaluator that read the whole relation, and 0.66 ms
-  against 131.5 ms for the second.
+- `RdfDataset` sorts an ordinal array over all quads on the first use of each index,
+  even for a small named graph. Each order stays resident at 4 bytes per quad.
+  Scope sizing and subject membership use graph and subject order. For `*` and `?`,
+  a bound start or end absent as a subject also needs graph and object order.
+  A reverse predicate step can add graph, predicate and object order. A constant
+  endpoint needs no membership check. On a chain of 1,500 edges in a named
+  graph beside 400,000 other quads, `VALUES ?x { ex:n1500 } GRAPH ex:small {
+  ?s ex:next? ?x }` built all three orders. The first query retained 4,824,628
+  bytes and took 87.1 ms in a native release build. The whole-relation scan
+  needed one order and took 27.1 ms. Binding the same node as the start of
+  `ex:next*` built two orders, about 8 bytes a quad.
 - With a live-byte limit, neither of two holdings that save work is taken: an inline table
   written after the path keeps its place in the join and is evaluated after the path, and
   the path is not walked back from its bound objects. Without a limit the table is
@@ -363,8 +364,9 @@ failure travels inline so reporting it needs no further allocation.
   cost memory that grows with the table or the pairs.
 - A bound endpoint is recorded while its path runs: the distinct nodes, which the walk
   reads in place of the start set it would otherwise build. The record is collected with
-  its duplicates removed whenever the array is full, so it never holds an id for each row,
-  and it is copied to its exact size. It is taken only when the live-byte room holds three
+  its duplicates removed whenever the array fills. If more than half the slots
+  remain occupied, the array doubles up to the row count. The final record is
+  copied to its exact size. It is taken only when the live-byte room holds three
   times its rows' ids and 4,096 bytes; otherwise the path is evaluated over the whole
   relation. A record taken is held from the census until the operand completes, and each
   holds about 272 bytes plus 4 bytes for each distinct node it records on a 64-bit target:
@@ -394,10 +396,11 @@ failure travels inline so reporting it needs no further allocation.
   and as object, for a path that can take a zero-length step, and at most one probe for any
   other. Where those charges would outnumber the quads of the active graph, or exceed the
   fuel that remains, the evaluator reads the graph instead and charges each quad, as the walk
-  over the whole relation does. The quads of the active graph are counted only up to the
-  number compared with them, the charges of the bound starts, where the fuel admits them.
-  The count reads no more quads than the walk over the whole relation would charge, and
-  polls for cancellation every 1,024 quads. A walk back reads no quad to size the scope.
+  over the whole relation does. `RdfDataset` compares the charges with indexed graph
+  counts. On views without them, the forward start check and the single-object
+  zero-length check count at most the quads the fuel admits for the probes, polling
+  for cancellation every 1,024 quads. If the scope is smaller, the forward walk
+  scans it again to collect its nodes.
 - Larger caches buy repeat-query speed with retained memory; smaller caches recompute.
 - A cursor lowers peak memory but keeps the dataset view borrowed and a suspended execution
   alive until dropped or settled; lazy execution charges only the work it performs, so cost

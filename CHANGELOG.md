@@ -162,28 +162,28 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   relation of the whole graph and then discarded all but a few rows, so its time grew with
   the dataset. The same holds for a start or end bound by `VALUES`, `BIND`, a subquery or
   `LATERAL`, and for a path in an `OPTIONAL` or `MINUS`. Rows and their order are unchanged. A
-  query charges less fuel where an endpoint is selective, and the new work is charged no
-  more than the read of the active graph it replaces. Each bound start is charged at most
+  query charges less fuel where an endpoint is selective. Each bound start is charged at most
   two lookups in each graph for a path that can take a zero-length step, and at most one
   probe in each graph for any other. Where those charges would outnumber the quads of the
   active graph or exceed the fuel that remains, the graph is read instead, as before.
-  Counting the graph for that comparison reads no more quads than the charges it is
-  compared with. Where ends are bound and the execution has no live-byte limit, the path
+  The comparison uses exact indexed counts where available. Otherwise it counts up
+  to the number of probes and can read the graph again to collect its nodes.
+  Where ends are bound and the execution has no live-byte limit, the path
   may first be walked back from them, on storage of its own that is released before the
   forward walk begins. That walk charges the query nothing unless it is kept, and it is
   given up once its edges exceed the fuel that remains; a kept walk is charged its edges
-  in one charge. From one bound object over one predicate step, bare or under `+`, `*` or
-  `?`, the walk is always taken: it makes no more lookups and reads no more quads than
-  the walk over the whole relation, but for `*` and `?`, which first look the object up
-  in each graph of the scope, at most two lookups more in each graph. From several
-  objects, or over a longer path, the walk is speculative: it is given up once its work
+  in one charge. From one bound object over one predicate step, bare or under `+`,
+  the reverse walk expands each node at most once. Under `*` and `?` it first
+  checks membership, at most two lookups in each graph. It runs only if the
+  scope holds enough quads to cover those probes. From several objects, or over
+  a longer path, the walk requires indexed counts and is given up once its work
   passes an eighth of the active scope's quads, up to the fuel that remains, and it is
   begun only where that scope holds an eighth of the dataset's quads at least, by the
-  view's size hint. The first lookup by predicate and object in a dataset builds an index
-  of that order over all of its quads, once for each dataset, holding 4 bytes for each
-  quad: 87.5 ms and 3,206,000 bytes for 801,500 quads, measured. The forward walk's read
-  of a graph builds another order the same way, and a query with a constant object pays
-  the same on its first use. Every step of a path, and the read of the active graph, now
+  view's size hint. Each index builds once over the full dataset and retains
+  4 bytes per quad. A bound start or end under `*` or `?` can require both graph
+  and subject order and graph and object order. A reverse step can also require
+  graph, predicate and object order. On 401,500 quads the first query with all
+  three retained 4,824,628 bytes and took 87.1 ms. Every step of a path, and the read of the active graph, now
   ends at the quad whose charge the fuel refuses; before, it went on reading the rest of
   the node's quads, or of the graph, without charging them. The nodes recorded for a
   bound end are optional: without room under the live-byte limit for three times their
