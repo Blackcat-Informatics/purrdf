@@ -5,18 +5,22 @@
 //! reference vectors under the whole and forward readers, and the storage
 //! grammar's refusals beside the valid form they neighbour.
 
-use core::num::NonZeroU64;
+use core::num::{NonZeroU64, NonZeroUsize};
 
-use purrdf_gts::v2::forward::{Event, PayloadVerdict, ResultCursor, SegmentProgressChange, Stream};
+use purrdf_gts::v2::forward::{
+    BlobRecord, DirectOnlyRefusal, Event, PayloadVerdict, ResultCursor, SegmentProgressChange,
+    Stream, Value,
+};
 use std::borrow::Cow;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
     FrameField, FrameRecordFinding, FrameType, Header, Item, Line, LinkState, MalformedReason,
-    ParityFindingKind, PayloadBudget, PayloadCapacity, PayloadDamage, PayloadDamageReason,
-    PayloadOutcome, PayloadRefusal, PayloadReuse, PayloadState, PayloadUnchecked, RangeContent,
-    RangeQuery, RangeReason, RangeTarget, RdfFold, RdfGraph, ReadCapacity, ReadGraph,
-    ReuseCounters, SegmentWriteError, SegmentWriter, Term, read, read_range,
+    PackMember, ParityFindingKind, PayloadBudget, PayloadCapacity, PayloadDamage,
+    PayloadDamageReason, PayloadOutcome, PayloadRefusal, PayloadReuse, PayloadState,
+    PayloadUnchecked, RangeContent, RangeQuery, RangeReason, RangeTarget, RdfFold, RdfGraph,
+    ReadCapacity, ReadFailure, ReadGraph, ReuseCounters, SegmentWriteError, SegmentWriter, Term,
+    read, read_range,
 };
 use purrdf_hash::hex;
 use purrdf_lex::json;
@@ -346,6 +350,150 @@ fn a_reference_reads_like_its_direct_form_and_is_smaller() {
     assert_eq!(forward(&direct, capacity), forward(&reference, capacity));
 }
 
+/// Direct-only reads deliver the same verified units and commits, and stop
+/// on a reference before delivering the referenced unit.
+#[test]
+fn a_direct_only_stream_verifies_blobs_and_refuses_references() {
+    let payload = [0x31; 128];
+    let write = |mut writer: SegmentWriter<Vec<u8>>| {
+        writer.add_blob(&payload, None).unwrap();
+        writer.add_blob(&payload, None).unwrap();
+        writer.add_commit().unwrap();
+        writer.into_inner()
+    };
+    let direct = write(SegmentWriter::new(Vec::new()).unwrap());
+    let reference =
+        write(SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(16, 1 << 16)).unwrap());
+    let capacity = ReadCapacity::default();
+    let read = |mut stream: Stream<'_>, bytes: &[u8]| {
+        let mut units = Vec::new();
+        let result = bytes.chunks(17).try_for_each(|chunk| {
+            stream.feed(chunk, |event| {
+                if let Event::Arrival(_, Value::Blob(BlobRecord::Unit { bytes, .. })) = event {
+                    units.push(bytes.to_vec());
+                }
+            })
+        });
+        (units, stream.sealed_end(), result)
+    };
+    let (units, end, result) = read(Stream::direct_only(capacity), &direct);
+    result.unwrap();
+    let (ordinary, ordinary_end, result) = read(Stream::new(capacity), &reference);
+    result.unwrap();
+    assert_eq!(units.len(), 2);
+    assert_eq!(units, ordinary);
+    assert_eq!(end, Some(direct.len() as u64));
+    assert_eq!(ordinary_end, Some(reference.len() as u64));
+
+    let older = include_bytes!("fixtures/v2/P2/registry__signature__unknown.bin");
+    let (older_units, older_end, result) = read(Stream::direct_only(capacity), older);
+    result.unwrap();
+    let (ordinary_units, ordinary_end, result) = read(Stream::new(capacity), older);
+    result.unwrap();
+    assert_eq!(older_units.len(), 1);
+    assert_eq!((older_units, older_end), (ordinary_units, ordinary_end));
+
+    let opener = Item::first(&reference).unwrap().unwrap().bytes().len();
+    let first = Item::first(&reference[opener..])
+        .unwrap()
+        .unwrap()
+        .bytes()
+        .len();
+    let (accepted, end, refused) = read(Stream::direct_only(capacity), &reference);
+    assert_eq!(accepted, units[..1]);
+    assert_eq!(end, None);
+    assert!(matches!(
+        refused,
+        Err(ReadFailure::DirectOnly {
+            offset,
+            reason: DirectOnlyRefusal::Reference(0),
+        }) if offset == (opener + first) as u64
+    ));
+}
+
+/// A direct-only stream reads every frame that is judged without earlier
+/// payloads as the ordinary stream does, with the same events in the same
+/// order: RDF 1.2 rows, chunked and packed blobs, parity and a closing index.
+#[test]
+fn a_direct_only_stream_reads_direct_frames_like_the_ordinary_stream() {
+    let mut fold = rdf_fold(3);
+    let [name, predicate, object] = ["r", "q", "g"].map(|local| {
+        fold.intern_term(Term::Iri(Cow::Owned(format!(
+            "https://example.org/{local}"
+        ))))
+        .unwrap()
+    });
+    let triple = fold
+        .intern_term(Term::Triple([name, predicate, object]))
+        .unwrap();
+    for line in [
+        Line::ReifierBinding([name, triple], None),
+        Line::Annotation([name, predicate, object], NonZeroU64::MIN, None),
+        Line::EmptyGraph(object),
+    ] {
+        fold.add_line(line).unwrap();
+    }
+    let mut chunked = SegmentWriter::new_with_parity(Vec::new()).unwrap();
+    chunked
+        .add_chunked_blob(&noise(600 << 10, 0x0dd5), None)
+        .unwrap();
+    let member = |bytes| PackMember::Blob {
+        bytes,
+        media_type: None,
+    };
+    chunked
+        .add_pack(&[member(b"one"), member(b"two")], NonZeroUsize::MAX)
+        .unwrap();
+    chunked.add_rdf(&fold).unwrap();
+    chunked.add_commit().unwrap();
+    let mut indexed = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
+    indexed.add_blob(b"indexed unit", None).unwrap();
+    indexed.add_rdf(&fold).unwrap();
+    indexed.add_commit().unwrap();
+    indexed
+        .close_indexed(
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .unwrap();
+
+    let mut types = std::collections::BTreeSet::new();
+    for bytes in [chunked.into_inner(), indexed.into_inner()] {
+        let mut events = |mut stream: Stream<'_>| {
+            let mut events = Vec::new();
+            stream
+                .feed(&bytes, |event| {
+                    if let Event::Fold(frame) = &event {
+                        assert_eq!(frame.checks.payload, PayloadVerdict::Verified);
+                        types.extend(frame.frame_type);
+                    }
+                    events.push(format!("{event:?}"));
+                })
+                .unwrap();
+            events
+        };
+        let direct = events(Stream::direct_only(ReadCapacity::default()));
+        assert_eq!(direct, events(Stream::new(ReadCapacity::default())));
+    }
+    let expected = [
+        FrameType::Terms,
+        FrameType::Quads,
+        FrameType::ReifierBindings,
+        FrameType::Annotations,
+        FrameType::EmptyGraphs,
+        FrameType::Chunk,
+        FrameType::Blob,
+        FrameType::Recipe,
+        FrameType::Pack,
+        FrameType::Commit,
+        FrameType::StructuralIndex,
+    ];
+    // Parity frames fold to no event in either reader; the event equality
+    // above covers them.
+    let expected: std::collections::BTreeSet<u64> = expected.map(|kind| kind as u64).into();
+    assert_eq!(types, expected);
+}
+
 fn check(bytes: &[u8]) -> (Option<MalformedReason>, PayloadState<'_>) {
     let opener = Item::first(bytes).unwrap().unwrap();
     let header = Header::decode(opener).unwrap();
@@ -554,7 +702,7 @@ fn reuse_keeps_every_record_and_identifier_and_shrinks_the_segment() {
             output,
             name,
             capacity,
-            std::num::NonZeroUsize::new(1024).unwrap(),
+            NonZeroUsize::new(1024).unwrap(),
             &mut scratch,
         )
     };

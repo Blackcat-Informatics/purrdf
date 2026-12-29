@@ -156,6 +156,11 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `BudgetReport::since_join_step` leaves out the join steps before a transaction of a
   maintained model, and `EvalError::map_report` changes the report a refusal carries.
 
+- `purrdf-gts`: `v2::forward::Stream::direct_only` reads a generation 2 segment without keeping
+  payload bodies for later stored references. It refuses a stored reference, a segment summary,
+  a string index and a source index of the statement or adjacency family with
+  `ReadFailure::DirectOnly`, which carries the byte offset and the reason.
+
 ### Changed
 
 - A least fixpoint of `purrdf-datalog` leaves out a match that makes a rule conclude one
