@@ -115,6 +115,10 @@ impl StructuredError for ReadFailure {
             "cause" => Value(cause.as_ref().map_or(ErrorValue::Absent, |cause| ErrorValue::Cause(cause))),
         },
         OmittedContent => "gts-v2-read-omitted-content" {},
+        DirectOnly { offset, reason } => "gts-v2-read-direct-only" {
+            "offset" => ByteCount(u128::from(*offset)),
+            "reason" => Record(reason),
+        },
         ForwardStopped => "gts-v2-read-forward-stopped" {},
         DictionarySelectionAllocation(cause) => "gts-v2-read-dictionary-selection-allocation" { "cause" => Cause(cause) },
         ForwardInputTooLong => "gts-v2-read-forward-input-too-long" {},

@@ -406,6 +406,9 @@ impl Stream<'_> {
             let mut prepared = None;
             let mut provisional = None;
             let passes = if let (Some(frame), Some(chain)) = (envelope, scope.as_ref()) {
+                budget
+                    .payload_mode
+                    .admit_frame(&frame, chain.registry, walk.offset)?;
                 let head = held
                     .as_ref()
                     .and_then(|held| held.link.effective_identifier.as_ref())

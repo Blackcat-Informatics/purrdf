@@ -14,13 +14,14 @@ mod collection;
 use core::num::{NonZeroU64, NonZeroUsize};
 
 use purrdf_gts::v2::forward::{
-    ContentFinding, Event, FrameFold, FrameFoldChange, OpaqueReason, ResultCursor, Stream,
+    ContentFinding, DirectOnlyRefusal, Event, FrameFold, FrameFoldChange, OpaqueReason,
+    ResultCursor, Stream,
 };
 use purrdf_gts::v2::{
     FrameField, FrameRecordFinding, FrameType, Header, Item, MalformedReason, Membership,
-    MembershipFilter, PostingGroup, ReadCapacity, ReadGraph, SegmentSummary, SegmentWriteError,
-    SegmentWriter, SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryClaim,
-    SummaryLaw, TermKey, TermKeyForm, UnitFilter, ValueRange, read,
+    MembershipFilter, PostingGroup, ReadCapacity, ReadFailure, ReadGraph, SegmentSummary,
+    SegmentWriteError, SegmentWriter, SourceIndex, SourceIndexFamily, StringIndex, SummaryBound,
+    SummaryClaim, SummaryLaw, TermKey, TermKeyForm, UnitFilter, ValueRange, read,
 };
 use purrdf_gts::v2::{
     ReadLimits, SummaryPlan, SummaryRead, SummaryTest, read_with_signature_inputs,
@@ -2730,6 +2731,117 @@ fn forward_string_index_reuses_one_retained_payload_backing() {
         (one_payload - slack..=one_payload + slack).contains(&growth),
         "retained growth {growth}, expected one backing of {one_payload} bytes"
     );
+}
+
+/// The memory a direct-only stream retains does not grow with the payload
+/// bytes it has read. The ordinary stream keeps every body for a later
+/// reference, so the same file shows the cost that the mode removes.
+#[test]
+fn a_direct_only_stream_releases_the_payloads_it_has_read() {
+    const FRAMES: usize = 32;
+    let sizes = [1_usize << 10, 64 << 10];
+    let retained = sizes.map(|size| {
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        for frame in 0..FRAMES {
+            writer
+                .add_blob(&vec![u8::try_from(frame).unwrap(); size], None)
+                .unwrap();
+        }
+        writer.add_commit().unwrap();
+        let file = writer.into_inner();
+        [Stream::direct_only, Stream::new].map(|open| {
+            let mut stream = open(ReadCapacity::default());
+            let window = CurrentThreadWindow::open();
+            for chunk in file.chunks(4096) {
+                stream.feed(chunk, |_| {}).unwrap();
+            }
+            let retained = window.close().retained_bytes;
+            assert_eq!(stream.sealed_end(), Some(file.len() as u64));
+            retained
+        })
+    });
+    let growth = |mode: usize| retained[1][mode] - retained[0][mode];
+    let bodies = i64::try_from(FRAMES * (sizes[1] - sizes[0])).unwrap();
+    // Metadata and buffer classes differ between the two readers, so the
+    // ordinary reader is held to half of the bodies it must keep.
+    let one_frame = i64::try_from(4 * sizes[1]).unwrap();
+    assert!(growth(0) < one_frame, "direct-only growth {}", growth(0));
+    assert!(growth(1) >= bodies / 2, "ordinary growth {}", growth(1));
+}
+
+/// A string index is compared with an earlier payload. The direct-only stream
+/// refuses it at its offset, after it has delivered the frames before it, and
+/// the ordinary stream verifies the same file.
+#[test]
+fn a_direct_only_stream_refuses_an_index_over_earlier_payloads() {
+    let mut writer = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
+    let name = writer.add_blob(TEXT, None).unwrap();
+    writer
+        .add_string_index(&StringIndex {
+            target_position: 0,
+            member: None,
+            target_name: name,
+            target_length: TEXT.len() as u64,
+            law: SummaryLaw::Candidate,
+            filter: UnitFilter::for_unit(TEXT, 7).unwrap(),
+        })
+        .unwrap();
+    writer.add_commit().unwrap();
+    let file = writer.into_inner();
+    let read = |mut stream: Stream<'_>| {
+        let mut folded = Vec::new();
+        let result = stream.feed(&file, |event| {
+            if let Event::Fold(frame) = event {
+                folded.push((frame.frame_type, frame.findings.index_claim));
+            }
+        });
+        (folded, result)
+    };
+    let (folded, result) = read(Stream::new(ReadCapacity::default()));
+    result.unwrap();
+    assert!(folded.contains(&(Some(STRING_INDEX), Some(SummaryClaim::Verified))));
+    let (folded, result) = read(Stream::direct_only(ReadCapacity::default()));
+    assert_eq!(folded, [(Some(FrameType::Blob as u64), None)]);
+    let at = offset_of_frame(&file, STRING_INDEX) as u64;
+    assert!(matches!(
+        result,
+        Err(ReadFailure::DirectOnly {
+            offset,
+            reason: DirectOnlyRefusal::FrameType(STRING_INDEX),
+        }) if offset == at
+    ));
+}
+
+/// Only some source index families are compared with earlier payloads. The
+/// frozen segment holds a binding index and then a statement index: the
+/// direct-only stream gives the first the ordinary stream's claim, and refuses
+/// the second at its offset.
+#[test]
+fn a_direct_only_stream_admits_a_source_index_by_its_family() {
+    let claims = |mut stream: Stream<'_>| {
+        let mut claims = Vec::new();
+        let result = stream.feed(SOURCE_ALL, |event| {
+            if let Event::Fold(frame) = event
+                && frame.frame_type == Some(SOURCE_INDEX)
+            {
+                claims.push(frame.findings.index_claim);
+            }
+        });
+        (claims, result)
+    };
+    let (ordinary, result) = claims(Stream::new(ReadCapacity::default()));
+    result.unwrap();
+    assert_eq!(ordinary[..2], [Some(SummaryClaim::Verified); 2]);
+    let (direct, result) = claims(Stream::direct_only(ReadCapacity::default()));
+    assert_eq!(direct, ordinary[..1]);
+    let at = offset_of_nth_frame(SOURCE_ALL, SOURCE_INDEX, 1) as u64;
+    assert!(matches!(
+        result,
+        Err(ReadFailure::DirectOnly {
+            offset,
+            reason: DirectOnlyRefusal::FrameType(SOURCE_INDEX),
+        }) if offset == at
+    ));
 }
 
 /// An admitted pack index retires the member prefix while leaving later
