@@ -365,8 +365,8 @@ failure travels inline so reporting it needs no further allocation.
   bytes and took 87.1 ms in a native release build. The whole-relation scan
   needed one order and took 27.1 ms. Binding the same node as the start of
   `ex:next*` built two orders, about 8 bytes a quad.
-- With a live-byte limit, two holdings that save work are taken only for a path of one
-  predicate step. A one-row inline table written after the path is evaluated first. No walk
+- With a live-byte limit, a one-row inline table written after a path is evaluated first
+  only where the path is one predicate step. No walk
   back is begun under the limit: its retained pairs cannot be bounded before it runs, so every
   path is evaluated forward and a larger limit never stops a query that a smaller one
   completes (`a_larger_live_byte_limit_never_stops_a_query_a_smaller_one_completes`). A path that is the whole body of a `LATERAL` is joined with
