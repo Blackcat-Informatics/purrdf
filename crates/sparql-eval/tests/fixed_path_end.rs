@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use purrdf_core::{
     RdfDataset, RdfDatasetBuilder, RdfLiteral, ResourceDimension, SparqlEngine, SparqlRequest,
-    TermId,
+    TermId, TermValue,
 };
 use purrdf_sparql_eval::{
     EvalOptions, NativeSparqlEngine, PartialAnswers, QueryGovernors, QueryOptions,
@@ -52,10 +52,22 @@ fn rows(dataset: &Arc<RdfDataset>, query: &str) -> Vec<Vec<String>> {
 
 /// The fuel `query` consumes, and the size of its result.
 fn fuel(dataset: &Arc<RdfDataset>, query: &str) -> (u64, usize) {
+    fuel_with(dataset, query, &[])
+}
+
+/// [`fuel`] with variables bound before the evaluation.
+fn fuel_with(
+    dataset: &Arc<RdfDataset>,
+    query: &str,
+    substitutions: &[(String, TermValue)],
+) -> (u64, usize) {
     let outcome = NativeSparqlEngine::new()
         .query_governed(
             dataset,
-            request(query),
+            SparqlRequest {
+                substitutions,
+                ..request(query)
+            },
             &QueryOptions::EMPTY,
             &QueryGovernors::METERED,
         )
@@ -195,6 +207,107 @@ fn a_table_that_fixes_the_end_leaves_the_walk_to_the_starts_the_patterns_bind() 
     assert!(used < 200, "{used} fuel");
 }
 
+/// `this`, bound to a node before the evaluation, as a SHACL constraint binds it.
+fn this(node: &str) -> [(String, TermValue); 1] {
+    [("this".to_owned(), TermValue::Iri(format!("{EX}{node}")))]
+}
+
+#[test]
+fn a_prebound_end_is_a_fixed_end() {
+    let small = part_trees(2_000);
+    let large = part_trees(4_000);
+    for (node, body, expected) in [
+        ("part1999", "$this ex:partOf+ ?x . ?x ex:tag ?t", 3),
+        ("part1019", "?x ex:partOf+ $this . ?x ex:tag ?t", 10),
+        // The patterns hold the pre-bound variable as well, or only it.
+        (
+            "part1999",
+            "$this ex:tag ?own . $this ex:partOf+ ?x . ?x ex:tag ?t",
+            3,
+        ),
+        (
+            "part1999",
+            "$this ex:partOf+ ?x . ?x ex:tag ?t FILTER(STRLEN(?t) > 7)",
+            3,
+        ),
+        (
+            "part1999",
+            "$this ex:tag ?own FILTER EXISTS { $this ex:partOf+ ?x . ?x ex:tag ?t }",
+            1,
+        ),
+        (
+            "part1999",
+            "$this ex:tag ?own FILTER NOT EXISTS { $this ex:tag ?again . $this ex:partOf+ ?x . ?x ex:tag ?t }",
+            0,
+        ),
+        (
+            "part1999",
+            "$this ex:tag ?own OPTIONAL { $this ex:partOf+ ?x . ?x ex:tag ?t }",
+            3,
+        ),
+    ] {
+        let query = format!("{PREFIX}SELECT * {{ {body} }}");
+        let (before, count) = fuel_with(&small, &query, &this(node));
+        let (after, again) = fuel_with(&large, &query, &this(node));
+        assert_eq!((count, again), (expected, expected), "{body}");
+        assert_eq!(before, after, "{body}: twice the data, the same work");
+        assert!(after < 200, "{body}: {after} fuel");
+    }
+}
+
+#[test]
+fn a_table_beside_the_patterns_keeps_its_effect() {
+    let dataset = part_trees(2_000);
+    let block = "{ ?x ex:tag ?t VALUES ?k { TABLE } }";
+    let path = "{ ex:part1999 ex:partOf+ ?x VALUES ?k { 1 } }";
+    for (block, path, expected) in [
+        // The same term, another term, and a column the table beside the path lacks.
+        (block.replace("TABLE", "1"), path.to_owned(), 3),
+        (block.replace("TABLE", "2"), path.to_owned(), 0),
+        (
+            block.replace("TABLE", "1").replace("?k", "?other"),
+            path.to_owned(),
+            3,
+        ),
+        // Projections that hide the columns of both tables, of one, or of the patterns.
+        (
+            "{ SELECT ?x ?t { ?x ex:tag ?t VALUES ?k { 2 } } }".to_owned(),
+            "{ SELECT ?x { ex:part1999 ex:partOf+ ?x VALUES ?k { 1 } } }".to_owned(),
+            3,
+        ),
+        (
+            "{ SELECT ?x ?k { ?x ex:tag ?t VALUES ?k { 1 } } }".to_owned(),
+            "{ SELECT ?x { ex:part1999 ex:partOf+ ?x VALUES ?k { 1 } } }".to_owned(),
+            3,
+        ),
+        (
+            "{ SELECT ?x { ?x ex:tag ?k VALUES ?k { \"TAG-1000\" } } }".to_owned(),
+            "{ SELECT ?x { ex:part1999 ex:partOf+ ?x VALUES ?k { 1 } } }".to_owned(),
+            1,
+        ),
+        // The projection hides the shared variable: every tag joins every row.
+        (
+            "{ SELECT ?t { ?x ex:tag ?t VALUES ?k { 1 } } }".to_owned(),
+            path.to_owned(),
+            6_000,
+        ),
+        (
+            "{ ?x ex:tag ?t }".to_owned(),
+            "{ SELECT ?k { ex:part1999 ex:partOf+ ?x VALUES ?k { 1 } } }".to_owned(),
+            6_000,
+        ),
+    ] {
+        let query = format!("{PREFIX}SELECT * {{ {block} {path} }}");
+        let reference = format!(
+            "{PREFIX}SELECT * {{ {{ SELECT * {{ {{ SELECT * {block} }} }} }} \
+             {{ SELECT * {{ {{ SELECT * {path} }} }} }} }}"
+        );
+        let found = rows(&dataset, &query);
+        assert_eq!(found.len(), expected, "{query}");
+        assert_eq!(found, rows(&dataset, &reference), "{query}");
+    }
+}
+
 /// Up to six nodes with tags and random edges in the default graph and one named graph.
 fn random_dataset(state: &mut SplitMix64) -> Arc<RdfDataset> {
     let mut builder = RdfDatasetBuilder::new();
@@ -284,6 +397,25 @@ fn random_paths_give_the_rows_of_two_separate_operands() {
             let forced = sequential.query(&dataset, request(&query)).unwrap();
             assert_eq!(sorted(forced), expected, "case {case}, sequential: {query}");
             nonempty += usize::from(!expected.is_empty());
+
+            // The same node, bound before the evaluation, beside a pattern of its own.
+            let own = ["", " . $this ex:p1 ?z"][case % 2];
+            let prebound = query.replace(&path, &format!("{}{own}", path.replace(node, "$this")));
+            let written = query.replace(&path, &format!("{path}{}", own.replace("$this", node)));
+            let result = NativeSparqlEngine::new()
+                .query(
+                    &dataset,
+                    SparqlRequest {
+                        substitutions: &this(&node["ex:".len()..]),
+                        ..request(&prebound)
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                sorted(result),
+                rows(&dataset, &written),
+                "case {case}: {prebound}"
+            );
 
             // A part of the rows holds none that the whole lacks, and none more often.
             let limited = rows(&dataset, &format!("{query} LIMIT 2"));

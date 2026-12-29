@@ -84,6 +84,10 @@ contract; this file covers cost.
   either order. The patterns are then looked up at the nodes it reached, unless the nodes
   outnumber the estimated rows of the most selective pattern that shared variables connect
   to the path. In that case the patterns are evaluated on their own and joined as before.
+  A variable bound before the evaluation, such as `$this` in a SHACL constraint, fixes an
+  end as well. Pre-binding joins each leaf with a table of one row that restores the
+  variable; the table beside the patterns is left out where the path side already holds its
+  values or a projection hides them.
   The choice changes the sequence of rows, and with it `LIMIT` and `OFFSET` without `ORDER
   BY`, as a different join order does; the solutions are equal as a multiset. An execution
   that collects evidence or has a live-byte limit keeps the patterns first

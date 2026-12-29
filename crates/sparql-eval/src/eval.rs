@@ -8088,7 +8088,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                             );
                         let reverse = if inserted_seed
                             || crate::path::binds_left_path(left, right, runner.ctx)
-                            || crate::path::fixed_end_path(left, right, runner.ctx).is_some()
+                            || crate::path::fixed_end_path(left, right, runner.ctx)?.is_some()
                         {
                             Ok(true)
                         } else {
@@ -8881,21 +8881,16 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                 ));
                             };
                             if let GraphPattern::Join { left, right } = node
-                                && let Some((patterns, variable)) =
-                                    crate::path::fixed_end_path(left, right, pending.ctx)
-                                && crate::path::seeds_patterns(
-                                    rows.len(),
-                                    patterns,
-                                    variable,
-                                    pending.ctx,
-                                )?
+                                && let Some(path) =
+                                    crate::path::fixed_end_path(left, right, pending.ctx)?
+                                && crate::path::seeds_patterns(rows.len(), &path, pending.ctx)?
                             {
                                 let output = syntactic_schema_admitted(left, &pending.ctx.growth)?
                                     .union_admitted(&rows.schema, &pending.ctx.growth)?;
                                 return crate::binop::finish_seeded_join(
                                     lift,
                                     rows,
-                                    left,
+                                    path.block,
                                     0,
                                     Some(&output),
                                     pending.ctx,
@@ -9296,25 +9291,23 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     };
                     // A completed path with a fixed end drives the patterns before it only
                     // where that reads less than they do on their own.
-                    let drives = match pattern {
+                    let (driven, drives) = match pattern {
                         GraphPattern::Join { left, right } if first == 1 => {
-                            match crate::path::fixed_end_path(left, right, runner.ctx) {
-                                Some((patterns, variable)) => crate::path::seeds_patterns(
-                                    rows.len(),
-                                    patterns,
-                                    variable,
-                                    runner.ctx,
-                                )?,
-                                None => true,
+                            match crate::path::fixed_end_path(left, right, runner.ctx)? {
+                                Some(path) => (
+                                    path.block,
+                                    crate::path::seeds_patterns(rows.len(), &path, runner.ctx)?,
+                                ),
+                                None => (other, true),
                             }
                         }
-                        _ => true,
+                        _ => (other, true),
                     };
                     if matches!(kind, OrdinaryBinary::Join)
                         && drives
-                        && (first == 0 || matches!(other, GraphPattern::Bgp { .. }))
+                        && (first == 0 || matches!(driven, GraphPattern::Bgp { .. }))
                         && crate::bgp::PositivePlan::seed_eligible_admitted(
-                            other,
+                            driven,
                             &rows.schema,
                             &runner.ctx.growth,
                         )?
@@ -9328,7 +9321,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                             return crate::binop::finish_seeded_join(
                                 lift,
                                 rows,
-                                other,
+                                driven,
                                 0,
                                 Some(&output),
                                 runner.ctx,

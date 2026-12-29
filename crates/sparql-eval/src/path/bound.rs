@@ -21,7 +21,7 @@
 
 use purrdf_core::DatasetView;
 use purrdf_sparql_algebra::{
-    GraphPattern, PropertyPathExpression, TermPattern, TriplePattern, Variable,
+    GraphPattern, GroundTerm, PropertyPathExpression, TermPattern, TriplePattern, Variable,
 };
 
 use crate::error::EvalError;
@@ -290,6 +290,95 @@ pub(crate) fn binds_left_path<D: DatasetView + Sync>(
         && (binds(subject) || bindings.len() == 1 && binds(object))
 }
 
+/// The operand order [`fixed_end_path`] found for `patterns ⋈ path`.
+#[derive(Clone, Copy)]
+pub(crate) struct FixedEndPath<'p> {
+    /// The basic graph pattern to look up at the nodes of the path.
+    pub(crate) block: &'p GraphPattern,
+    /// The triple patterns of `block`.
+    pub(crate) patterns: &'p [TriplePattern],
+    /// The variable at the open end of the path, which the patterns hold.
+    pub(crate) variable: &'p Variable,
+}
+
+/// A leaf, alone or joined with a table of one complete row.
+struct RestoredLeaf<'p> {
+    leaf: &'p GraphPattern,
+    /// The columns of the table and their terms.
+    columns: &'p [Variable],
+    row: &'p [Option<GroundTerm>],
+    /// What a projection around the join keeps. Without one, every column is visible.
+    kept: Option<&'p [Variable]>,
+}
+
+impl<'p> RestoredLeaf<'p> {
+    /// `pattern` in one of the forms pre-binding writes: `leaf`, `leaf ⋈ table`, or a
+    /// projection of that join. A projection without a table is the author's own scope.
+    fn of(pattern: &'p GraphPattern) -> Option<Self> {
+        let (joined, kept) = match pattern {
+            GraphPattern::Project { inner, variables }
+                if matches!(**inner, GraphPattern::Join { .. }) =>
+            {
+                (&**inner, Some(variables.as_slice()))
+            }
+            pattern => (pattern, None),
+        };
+        let GraphPattern::Join { left, right } = joined else {
+            return Some(Self {
+                leaf: joined,
+                columns: &[],
+                row: &[],
+                kept,
+            });
+        };
+        let GraphPattern::Values {
+            variables,
+            bindings,
+        } = &**right
+        else {
+            return None;
+        };
+        let [row] = bindings.as_slice() else {
+            return None;
+        };
+        (row.len() == variables.len() && row.iter().all(Option::is_some)).then_some(Self {
+            leaf: left,
+            columns: variables,
+            row,
+            kept,
+        })
+    }
+
+    fn shows(&self, variable: &Variable) -> bool {
+        self.kept.is_none_or(|kept| kept.contains(variable))
+    }
+
+    /// Whether every row of `other` already holds what the table adds to the rows of the
+    /// leaf, so that the leaf alone can take the place of `self` in a join with `other`.
+    fn adds_nothing_to(
+        &self,
+        other: &Self,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<bool, EvalError> {
+        let carried = self.columns.iter().zip(self.row).all(|(column, term)| {
+            !self.shows(column)
+                || other.shows(column)
+                    && other
+                        .columns
+                        .iter()
+                        .zip(other.row)
+                        .any(|entry| entry == (column, term))
+        });
+        if !carried || self.kept.is_none() {
+            return Ok(carried);
+        }
+        // The projection hides no column of the leaf, and no hidden column of the table
+        // restricts the leaf.
+        let schema = crate::eval::syntactic_schema_admitted(self.leaf, workspace)?;
+        Ok(schema.vars().iter().all(|variable| self.shows(variable)))
+    }
+}
+
 /// The triple patterns and the shared variable of `patterns ⋈ path`, where the path has one
 /// fixed end and the patterns hold the variable at the other.
 ///
@@ -298,6 +387,13 @@ pub(crate) fn binds_left_path<D: DatasetView + Sync>(
 /// the graph. The walk from the fixed end takes the same work in either order, so it can run
 /// first, and its nodes then show whether to look the patterns up there
 /// ([`seeds_patterns`]).
+///
+/// Pre-binding writes the value of `$this` into the path and into the patterns, and joins
+/// each of them with a table of one row that restores the column. In an `EXISTS` body it
+/// hides the column again with a projection. The table beside the patterns adds nothing
+/// where the one beside the path binds the same columns to the same terms, or where its
+/// columns are hidden, so the patterns can be looked up without it. With any other table
+/// the operands keep their order.
 ///
 /// An inline table of one term beside the path fixes its start as well: correlated
 /// substitution writes this shape for every outer row. A table does not fix the end here,
@@ -312,47 +408,48 @@ pub(crate) fn fixed_end_path<'p, D: DatasetView + Sync>(
     left: &'p GraphPattern,
     right: &'p GraphPattern,
     ctx: &EvalCtx<'_, D>,
-) -> Option<(&'p [TriplePattern], &'p Variable)> {
-    let GraphPattern::Bgp { patterns } = left else {
-        return None;
-    };
-    let (path, table) = match right {
-        GraphPattern::Join { left, right } => (&**left, Some(&**right)),
-        path => (path, None),
+) -> Result<Option<FixedEndPath<'p>>, EvalError> {
+    // The cheap tests come first: every join of a query passes here.
+    let Some(path) = RestoredLeaf::of(right) else {
+        return Ok(None);
     };
     let GraphPattern::Path {
         subject, object, ..
-    } = path
+    } = path.leaf
     else {
-        return None;
+        return Ok(None);
     };
-    let ground = |end: &TermPattern| {
-        table.is_none() && matches!(end, TermPattern::NamedNode(_) | TermPattern::Literal(_))
+    let Some(block) = RestoredLeaf::of(left) else {
+        return Ok(None);
     };
-    let tabled = |start: &TermPattern| {
-        matches!(
-            (start, table),
-            (
-                TermPattern::Variable(start),
-                Some(GraphPattern::Values { variables, bindings }),
-            ) if matches!(
-                (variables.as_slice(), bindings.as_slice()),
-                ([bound], [row]) if bound == start && matches!(row.as_slice(), [Some(_)])
-            )
-        )
+    let GraphPattern::Bgp { patterns } = block.leaf else {
+        return Ok(None);
     };
+    let tabled = |variable: &Variable| path.columns.contains(variable);
+    let ground =
+        |end: &TermPattern| matches!(end, TermPattern::NamedNode(_) | TermPattern::Literal(_));
     let variable = match (subject, object) {
         (TermPattern::Variable(subject), TermPattern::Variable(object)) if subject == object => {
-            return None;
+            return Ok(None);
         }
-        (start, TermPattern::Variable(variable)) if ground(start) || tabled(start) => variable,
+        (TermPattern::Variable(start), TermPattern::Variable(variable)) if tabled(start) => {
+            variable
+        }
+        (start, TermPattern::Variable(variable)) if ground(start) => variable,
         (TermPattern::Variable(variable), end) if ground(end) => variable,
-        _ => return None,
+        _ => return Ok(None),
     };
-    (ctx.evidence_input.is_none()
+    let applies = !tabled(variable)
+        && path.shows(variable)
+        && ctx.evidence_input.is_none()
         && ctx.growth.admits_extra_holdings()
-        && crate::bgp::holds_variable(patterns, variable))
-    .then_some((patterns, variable))
+        && crate::bgp::holds_variable(patterns, variable)
+        && block.adds_nothing_to(&path, &ctx.growth)?;
+    Ok(applies.then_some(FixedEndPath {
+        block: block.leaf,
+        patterns,
+        variable,
+    }))
 }
 
 /// Whether `patterns ⋈ path` should look its triple patterns up at the `nodes` rows of the
@@ -365,9 +462,9 @@ pub(crate) fn fixed_end_path<'p, D: DatasetView + Sync>(
 /// nodes.
 pub(crate) fn seeds_patterns<D: DatasetView + Sync>(
     nodes: usize,
-    patterns: &[TriplePattern],
-    variable: &Variable,
+    path: &FixedEndPath<'_>,
     ctx: &EvalCtx<'_, D>,
 ) -> Result<bool, EvalError> {
-    Ok(nodes <= 1 || nodes as u64 <= crate::bgp::least_connected_read(patterns, variable, ctx)?)
+    Ok(nodes <= 1
+        || nodes as u64 <= crate::bgp::least_connected_read(path.patterns, path.variable, ctx)?)
 }
