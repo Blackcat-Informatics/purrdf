@@ -24,6 +24,19 @@
 //!   reifier and a resident head over a sealed layer. The read is opened and
 //!   the graph and probe terms are bound before the window. The fixture and
 //!   read owner are released after the window.
+//! * `layered_<shape>_<sources>`: annotation reads over a sixteenth of the
+//!   population as reifiers with up to four annotations each. The shapes are the
+//!   annotations of each bound reifier (`reifier`), the reifiers one annotation
+//!   predicate and object select and then all their annotations (`value`), an
+//!   ordinary pattern whose predicate annotations also carry (`ordinary`), and
+//!   the selected reifiers without an annotation under another predicate
+//!   (`absent`). The rows are one resident head (`head`), one image (`image`),
+//!   or 1, 4 or 16 images under a head; `_removals` adds removals to each source
+//!   after the first. `head_<images>_removals` and `image_<images>_removals` hold
+//!   the rows that remain of the stack of that many images as one source. The
+//!   witness is the number of provider read requests with eight cache blocks. An
+//!   `absent` row needs a population of 49, which is the least that selects a
+//!   reifier.
 //! * `feed_layers`: the change feed after replacing that image with one whose
 //!   middle row changed.
 //! * `feed_head`: the same change in a resident head.
@@ -64,6 +77,9 @@ use thin_rust_alloc_probe::CountingAllocator;
 
 #[path = "../tests/support/source_snapshot.rs"]
 mod source_snapshot;
+
+#[path = "../tests/support/layered_annotations.rs"]
+mod layered_annotations;
 
 use purrdf_testkit::bench::counter::{CountRows, CountWindow, CountWork, run_prepared_count_rows};
 
@@ -286,7 +302,82 @@ fn run_statement_probe(count: usize, annotation: bool, window: &CountWindow<'_>)
     }))
 }
 
+/// The variants of the `layered_` rows after the shape name.
+const LAYERED: [&str; 14] = [
+    "head",
+    "image",
+    "1",
+    "4",
+    "16",
+    "head_1_removals",
+    "image_1_removals",
+    "head_4_removals",
+    "image_4_removals",
+    "head_16_removals",
+    "image_16_removals",
+    "1_removals",
+    "4_removals",
+    "16_removals",
+];
+
+fn layered_name(shape: layered_annotations::Shape, variant: &str) -> String {
+    format!("layered_{shape:?}_{variant}").to_lowercase()
+}
+
+/// The `layered_` row `row`, or `None` for another row.
+fn run_layered(row: &str, count: usize, window: &CountWindow<'_>) -> Option<(u64, String)> {
+    use layered_annotations::{SHAPES, effective, read, resident, sealed, sources, stack};
+    use purrdf_core::{FallibleDatasetView as _, ViewOperationStatus};
+
+    let (shape, variant) = SHAPES
+        .into_iter()
+        .flat_map(|shape| LAYERED.map(|variant| (shape, variant)))
+        .find(|&(shape, variant)| layered_name(shape, variant) == row)?;
+    let limits = SegmentedReadLimits::new(1 << 30, 8, 200_000_000, 1 << 40, 32);
+    let reifiers = count.div_ceil(16);
+    assert!(
+        shape != layered_annotations::Shape::Absent || reifiers >= 4,
+        "an absent row needs 49 rows: the fourth reifier is the first it selects"
+    );
+    let (variant, removals) = variant
+        .strip_suffix("_removals")
+        .map_or((variant, false), |rest| (rest, true));
+    // A single source holds the effective rows of the chronicle of its depth.
+    // Without removals those rows are the same at every depth.
+    let (carrier, depth) = variant.split_once('_').unwrap_or((variant, variant));
+    let sealed_layers = depth.parse().unwrap_or(16);
+    let chronicle = sources(sealed_layers, reifiers, removals);
+    let rows = effective(&chronicle);
+    let rows = rows.each_ref().map(Vec::as_slice);
+    let stack = match carrier {
+        "head" => {
+            let mut stack = SegmentedStack::default();
+            stack.set_head(Some(head(resident(rows))));
+            stack
+        }
+        "image" => {
+            let mut stack = SegmentedStack::default();
+            let layer = sealed(rows, SegmentedLayerMetadata::default());
+            stack.publish(vec![layer], limits).unwrap();
+            stack
+        }
+        _ => stack(&chronicle, limits),
+    };
+    let snapshot = stack.snapshot().unwrap();
+    Some(window(Box::new(|| {
+        let query = snapshot.query(limits).unwrap();
+        assert_ne!(black_box(read(&query, shape, reifiers)).len(), 0);
+        let ViewOperationStatus::Ready { evidence } = query.operation_status() else {
+            panic!("the read completes");
+        };
+        evidence.request_count() as u64
+    })))
+}
+
 fn run_row(row: &str, count: usize, window: &CountWindow<'_>) -> (u64, String) {
+    if let Some(layered) = run_layered(row, count, window) {
+        return layered;
+    }
     match row {
         "statement_target_probe" | "statement_annotation_probe" => {
             run_statement_probe(count, row == "statement_annotation_probe", window)
@@ -478,16 +569,23 @@ fn triples(count: usize) -> TripleDatasetBuilder {
     builder
 }
 
-const SPEC: CountRows<'static> = CountRows {
-    bench: "source_change_counts",
-    rows: &ROWS,
-    size: ("PURRDF_SOURCE_CHANGE_ROWS", 2048),
-    samples: "PURRDF_SOURCE_CHANGE_COUNT_SAMPLES",
-};
-
 /// Run this target's rows through the shared count runner.
 fn main() {
-    run_prepared_count_rows(&SPEC, &run_row, &|work| {
+    let layered: Vec<_> = layered_annotations::SHAPES
+        .into_iter()
+        .flat_map(|shape| LAYERED.map(|variant| layered_name(shape, variant)))
+        .collect();
+    let rows: Vec<_> = ROWS
+        .into_iter()
+        .chain(layered.iter().map(String::as_str))
+        .collect();
+    let spec = CountRows {
+        bench: "source_change_counts",
+        rows: &rows,
+        size: ("PURRDF_SOURCE_CHANGE_ROWS", 2048),
+        samples: "PURRDF_SOURCE_CHANGE_COUNT_SAMPLES",
+    };
+    run_prepared_count_rows(&spec, &run_row, &|work| {
         thin_rust_alloc_probe::whole_process_report(work)
     });
 }

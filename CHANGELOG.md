@@ -242,6 +242,14 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Fixed
 
+- A refused operation of `purrdf_lex::allocation` leaves the account and the value as
+  documented. `Memory::append` and `Memory::sort_by` refund the buffers they destroy,
+  and `SharedOwned::retain_current` returns the account to the admitted total when its
+  allocation fails. `Memory::push_heap` keeps every entry, the new one included, when the
+  refund of the old buffer is refused. `Memory::format` and `format_with_progress` refund
+  the partial text and report a refused write even when the `Display` ignores it, where
+  they returned truncated text. `Memory::push_str` and `push_str_with_progress` restore the
+  original text after a refused progress checkpoint, where a part of the suffix remained.
 - `purrdf-capnp` requires `capnp` 0.28.8, and the lock file holds it. The
   requirement was 0.28.6. Release 0.28.7 prevents a type confusion on an
   ill-formed list of lists, and 0.28.8 corrects the answer of `is_canonical` for
@@ -304,6 +312,17 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   starts its `EXISTS` caches empty. Answers, their order and the reported
   fuel are unchanged. The SHACL SPARQL surfaces allocate 40, 87 and 50 times
   for each focus node where they allocated 41, 95 and 53.
+- Annotation reads over a `SegmentedStackQuery` do not repeat work for each row
+  and layer. Within one query, a term is looked up by value once in each source,
+  and the layers are probed for a reifier's declaration once in each graph, while
+  the query's live-byte ceiling has room to remember the answers. What is
+  remembered is charged to that ceiling, holds at most half of it, and is given
+  up before a cached block is evicted. It counts in
+  `SegmentedEvidence::bookkeeping_bytes`. Peak memory is higher for a single
+  source and for scans whose terms do not repeat, and lower for most layered
+  reads. More reads complete under a given ceiling, but a read that runs close to
+  its ceiling can now be refused, because it can read some blocks again. Rows and
+  their order are unchanged.
 - Planning over a `SegmentedStackQuery` reads fewer rows. A single source
   takes an exact statistic as the estimate for an unbound subject, and divides
   a join by the source's dictionary size, not by the terms planning happened
