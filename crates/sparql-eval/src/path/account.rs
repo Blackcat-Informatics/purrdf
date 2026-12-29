@@ -99,6 +99,20 @@ impl Walk {
         }
     }
 
+    /// Whether the live-byte room admits `bytes` more before the walk grows. When it does
+    /// not, the walk gives up here, before the growth, so the refusal is never the query's
+    /// denial and the query takes its forward evaluation.
+    pub(super) fn admits(&self, growth: &crate::WorkspaceCapability, bytes: u64) -> bool {
+        let Some(room) = growth.live_room() else {
+            return true;
+        };
+        if room >= bytes.saturating_add(ROOM_MARGIN) {
+            return true;
+        }
+        self.give_up();
+        false
+    }
+
     /// Enter one edge. Returns `false`, giving the walk up, once its edges exceed the fuel
     /// that remained when it began.
     fn edge(&self) -> bool {
