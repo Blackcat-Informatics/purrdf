@@ -198,6 +198,7 @@ Cost on each frontier:
 | `purrdf-iri` | [crates/iri/OPTIMIZATIONS.md](../crates/iri/OPTIMIZATIONS.md) | Allocation-free `absolute_verdict`, borrowed `components`, single-allocation resolution without dot segments, `BaseIri::relativize`, `*_with_memory` variants |
 | `purrdf-xsd` | [crates/xsd/OPTIMIZATIONS.md](../crates/xsd/OPTIMIZATIONS.md) | `XsdDatatype::from_iri` once, memory-admitted parsing, prepared coefficients, explicit XSD 1.0 parsing |
 | `purrdf-layout` | [crates/layout/OPTIMIZATIONS.md](../crates/layout/OPTIMIZATIONS.md) | One shared compiled field table, overlap checks without per-element storage, masked and whole-byte checked writes, validated bulk writes and patches, `read_parts` range reads |
+| `purrdf-http` | [crates/http/OPTIMIZATIONS.md](../crates/http/OPTIMIZATIONS.md) | Borrowed `Copy` requests, a response body built in the caller's memory with `exchange_with_memory`, `workspace_certificate` |
 | `purrdf-events` | [crates/rdf-events/OPTIMIZATIONS.md](../crates/rdf-events/OPTIMIZATIONS.md) | Batch `quads` rows, skip forward-reference buffering, cancel early |
 | `purrdf-cdt` | [crates/cdt/OPTIMIZATIONS.md](../crates/cdt/OPTIMIZATIONS.md) | Fallible-storage parsing, datatype dispatch once, total value order |
 | `purrdf-deflate` | [crates/deflate/OPTIMIZATIONS.md](../crates/deflate/OPTIMIZATIONS.md) | `Level`, decompression limits, caller-owned output buffers (`Backend` pinning is for measurement and testing) |

@@ -347,15 +347,18 @@ pub use path_relation::{
     PathDirection, PathGraph, PathLimits, PathSnapshotFingerprint, PathStep, PathWitnessRelation,
     ShortestPathWitnessRelation,
 };
+pub use purrdf_http::{
+    HttpBodyError, HttpExchange, HttpExchangeRequest, HttpFailure, HttpMethod, HttpOutcome,
+    HttpResponse, HttpStatus, HttpStop,
+};
 pub use remote::{
     AdmittedRemoteError, AdmittedResolvedBindings, RemoteError, ResolvedBindings,
     ResultsDecodeCause, RetainedServiceFailure, ServiceBuildError, ServiceRequest,
     ServiceResolutionError, ServiceResolver, ServiceWorkspaceCertificate,
 };
 pub use remote_http::{
-    AdmittedHttpBody, DocumentDecoder, HttpExchange, HttpExchangeRequest, HttpFailure,
-    HttpGraphResolver, HttpMethod, HttpOutcome, HttpRemoteQuerySource, HttpResponse, HttpStatus,
-    SECURE_HOST_NETWORK_PROFILE_V1, SecureHostNetworkProfileV1,
+    DocumentDecoder, HttpGraphResolver, HttpRemoteQuerySource, SECURE_HOST_NETWORK_PROFILE_V1,
+    SecureHostNetworkProfileV1,
 };
 // The per-service policy surface: what a resolver may do for one endpoint, what it
 // sends, and the two resolvers that consume it. Re-exported so a host configures

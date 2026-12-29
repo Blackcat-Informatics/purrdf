@@ -10,6 +10,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Removed
 
+- Breaking: `AdmittedHttpBody` and `HttpExchange::exchange_admitted` are removed.
+  A host that built its body in admitted memory implements
+  `HttpExchange::exchange_with_memory`: replace
+  `AdmittedHttpBody::try_build(&workspace, |memory| body)` with
+  `Some(body)`, where `body` is built through the `memory` argument and fails
+  with `HttpBodyError`. A status other than success is
+  `HttpBodyError::Status`, an opaque redirect is
+  `HttpBodyError::OpaqueRedirect`, a storage refusal is
+  `HttpBodyError::Storage` and a host failure is `HttpBodyError::Failure`.
 - Breaking: the crate `purrdf-alloc-probe`, the unpublished crate `purrdf-args` and the
   error inspection of `purrdf-hash` leave the suite. The published crates
   [`thin-rust-alloc-probe`](https://crates.io/crates/thin-rust-alloc-probe),
@@ -89,6 +98,14 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   implementation: `ranking_estimate` and `ranking_cost`, which order joins for
   an execution with no caller ceiling, and `join_domain_size`, the term count a
   join's size is divided by.
+- `purrdf-http` holds the HTTP exchange: `HttpExchange`, `HttpMethod`,
+  `HttpExchangeRequest`, `HttpStatus`, `HttpResponse`, `HttpOutcome` and
+  `HttpFailure`, with `HttpStop` and `HttpBodyError`. A program that evaluates no
+  SPARQL depends on it alone. `purrdf-sparql-eval` re-exports these types, and
+  the umbrella crate exposes the crate as `purrdf::http`. `HttpMethod` gains
+  `Put`, `Patch`, `Delete` and `Head`; `HttpFailure` implements `Display` and
+  `std::error::Error`. The evaluator sends `GET` and `POST` only, and the
+  WebAssembly package's exchanges deny every other method.
 - `purrdf-layout` holds the fixed-width state layouts that `purrdf_model::layout`
   held, with the same layout identities, hash domains and frozen images, and the
   umbrella crate exposes it as `purrdf::layout`.
@@ -141,6 +158,13 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- Breaking: `HttpExchangeRequest::stop` is `Option<HttpStop>` rather than
+  `Option<&dyn StopSignal>`. A host that reads it calls `poll` as before;
+  `poll_after_work` is not offered. A caller that builds a request writes
+  `let poll = || signal.poll();` and `stop: Some(HttpStop::new(&poll))`.
+- Breaking: `HttpExchange::workspace_certificate` returns the certified peak as
+  `Option<u64>`: write `Some(peak_bytes)` where
+  `Some(ServiceWorkspaceCertificate { peak_bytes })` was written.
 - A statement of a change that version 5.1.3 made and its changelog omits. The governed
   queries over a `FallibleDatasetView` return `GovernedFallibleSparqlResult`, whose
   success is a `GovernedFallibleOutcome`. In 5.1.2 they returned `FallibleSparqlResult`,

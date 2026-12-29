@@ -18,12 +18,13 @@ use purrdf_core::{
     RdfDataset, RdfDatasetBuilder, RdfLiteral, SilencedKind, SilencedTarget, SparqlRequest,
     StopCause, TermValue, TrippedGovernor,
 };
+use purrdf_lex::allocation::{Admission, Memory};
 use purrdf_sparql_eval::{
-    CancellationFlag, GraphResolveRequest, GraphResolver, HttpExchange, HttpExchangeRequest,
-    HttpFailure, HttpGraphResolver, HttpMethod, HttpOutcome, HttpRemoteQuerySource, HttpResponse,
-    HttpStatus, LoadError, NativeSparqlEngine, QueryGovernors, QueryOptions, RemoteError,
-    ResultsDecodeCause, SecureHostNetworkProfileV1, ServiceCapabilities, ServiceCapability,
-    ServiceCatalog, ServiceProfile, ServiceRequest, ServiceResolver, StopSignal,
+    CancellationFlag, GraphResolveRequest, GraphResolver, HttpBodyError, HttpExchange,
+    HttpExchangeRequest, HttpFailure, HttpGraphResolver, HttpMethod, HttpOutcome,
+    HttpRemoteQuerySource, HttpResponse, HttpStatus, LoadError, NativeSparqlEngine, QueryGovernors,
+    QueryOptions, RemoteError, ResultsDecodeCause, SecureHostNetworkProfileV1, ServiceCapabilities,
+    ServiceCapability, ServiceCatalog, ServiceProfile, ServiceRequest, ServiceResolver, StopSignal,
 };
 
 const PREDICATE: &str = "http://example.org/body";
@@ -1137,4 +1138,72 @@ fn the_remote_request_ceiling_bounds_each_redirect_hop() {
     assert_eq!(tripped, None);
     assert_eq!(fetches, 2);
     assert_eq!(dataset.quad_count(), 1);
+}
+
+/// A host that answers through the memory path, with no opaque `exchange`.
+enum MemoryHost {
+    Body(&'static [u8]),
+    Status(HttpStatus),
+    OpaqueRedirect,
+    Denied(&'static str),
+}
+
+impl HttpExchange for MemoryHost {
+    fn exchange(&self, _: HttpExchangeRequest<'_>) -> Result<HttpOutcome, HttpFailure> {
+        panic!("a host with a memory path is asked through it")
+    }
+
+    fn exchange_with_memory(
+        &self,
+        _: HttpExchangeRequest<'_>,
+        memory: &mut Memory<'_, dyn Admission>,
+    ) -> Option<Result<Vec<u8>, HttpBodyError>> {
+        Some(match self {
+            Self::Body(body) => memory
+                .collect(body.iter().copied())
+                .map_err(HttpBodyError::from),
+            Self::Status(status) => Err(HttpBodyError::Status(*status)),
+            Self::OpaqueRedirect => Err(HttpBodyError::OpaqueRedirect),
+            Self::Denied(message) => Err(match memory.string(message) {
+                Ok(text) => HttpFailure::Denied(text).into(),
+                Err(error) => error.into(),
+            }),
+        })
+    }
+}
+
+/// Each answer of the memory path is the `SERVICE` error its opaque neighbour is, naming
+/// the endpoint where that error does, and a successful body decodes.
+#[test]
+fn each_memory_path_answer_is_its_service_error() {
+    let endpoint = "https://open.example/sparql";
+    let status = HttpStatus::new(503).expect("a fixture status is valid");
+    let cases = [
+        (
+            MemoryHost::Status(status),
+            RemoteError::HttpStatus {
+                iri: endpoint.to_owned(),
+                status,
+            },
+        ),
+        (
+            MemoryHost::OpaqueRedirect,
+            RemoteError::OpaqueRedirect {
+                endpoint: endpoint.to_owned(),
+            },
+        ),
+        (
+            MemoryHost::Denied("policy"),
+            RemoteError::HostDenied {
+                endpoint: endpoint.to_owned(),
+                message: "policy".to_owned(),
+            },
+        ),
+    ];
+    for (answer, expected) in cases {
+        let source = HttpRemoteQuerySource::new(answer);
+        assert_eq!(service(&source, endpoint), Err(expected));
+    }
+    let source = HttpRemoteQuerySource::new(MemoryHost::Body(RESULTS));
+    assert_eq!(service(&source, endpoint), Ok(1));
 }

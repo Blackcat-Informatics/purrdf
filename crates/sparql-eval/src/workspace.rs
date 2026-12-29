@@ -5519,9 +5519,8 @@ pub(crate) mod owned_row_regressions {
         use crate::remote::{
             RemoteError, ResolvedBindings, ServiceRequest, ServiceResolutionError, ServiceResolver,
         };
-        use crate::remote_http::{
-            HttpExchange, HttpExchangeRequest, HttpFailure, HttpMethod, HttpOutcome,
-        };
+        use crate::remote_http::exchange_admitted;
+        use crate::{HttpExchange, HttpExchangeRequest, HttpFailure, HttpMethod, HttpOutcome};
         struct Opaque(AtomicUsize);
         impl ServiceResolver for Opaque {
             fn resolve(&self, _: ServiceRequest<'_>) -> Result<ResolvedBindings, RemoteError> {
@@ -5554,7 +5553,8 @@ pub(crate) mod owned_row_regressions {
             ))
         ));
         assert!(matches!(
-            source.exchange_admitted(
+            exchange_admitted(
+                &source,
                 HttpExchangeRequest {
                     method: HttpMethod::Post,
                     target: "http://example.org/service",
@@ -5564,7 +5564,7 @@ pub(crate) mod owned_row_regressions {
                     timeout: std::time::Duration::from_secs(1),
                     stop: None
                 },
-                capability
+                &capability
             ),
             Err(ServiceResolutionError::Operational(
                 EvalError::WorkspaceUnpriced("opaque HTTP exchange")
@@ -5577,10 +5577,8 @@ pub(crate) mod owned_row_regressions {
     #[test]
     fn native_in_process_service_and_http_decode_preserve_bags_under_original_grants() {
         use crate::remote::{ServiceRequest, ServiceResolver};
-        use crate::remote_http::{
-            AdmittedHttpBody, HttpExchange, HttpExchangeRequest, HttpFailure, HttpOutcome,
-            HttpRemoteQuerySource,
-        };
+        use crate::remote_http::HttpRemoteQuerySource;
+        use crate::{HttpBodyError, HttpExchange, HttpExchangeRequest, HttpFailure, HttpOutcome};
         use std::sync::atomic::AtomicBool;
         struct Native {
             decoder_ready: Option<Arc<AtomicBool>>,
@@ -5589,18 +5587,23 @@ pub(crate) mod owned_row_regressions {
             fn exchange(&self, _: HttpExchangeRequest<'_>) -> Result<HttpOutcome, HttpFailure> {
                 panic!("bounded production must use the native exchange body")
             }
-            fn exchange_admitted(
+            fn exchange_with_memory(
                 &self,
                 _: HttpExchangeRequest<'_>,
-                workspace: super::WorkspaceCapability,
-            ) -> Result<AdmittedHttpBody, crate::remote::ServiceResolutionError> {
-                let body = AdmittedHttpBody::try_build(&workspace, |memory| {
-                    memory.collect(br#"{"head":{"vars":["x"]},"results":{"bindings":[{"x":{"type":"literal","value":"same"}},{"x":{"type":"literal","value":"same"}}]}}"#.iter().copied()).map_err(Into::into)
-                })?;
-                if let Some(ready) = &self.decoder_ready {
+                memory: &mut purrdf_lex::allocation::Memory<
+                    '_,
+                    dyn purrdf_lex::allocation::Admission,
+                >,
+            ) -> Option<Result<Vec<u8>, HttpBodyError>> {
+                let body = memory
+                    .collect(br#"{"head":{"vars":["x"]},"results":{"bindings":[{"x":{"type":"literal","value":"same"}},{"x":{"type":"literal","value":"same"}}]}}"#.iter().copied())
+                    .map_err(Into::into);
+                if body.is_ok()
+                    && let Some(ready) = &self.decoder_ready
+                {
                     ready.store(true, Ordering::Relaxed);
                 }
-                Ok(body)
+                Some(body)
             }
         }
         let (workspace, ledger, base) = account(4_194_304);

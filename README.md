@@ -573,6 +573,7 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-iri`](./crates/iri/) | IRI/URI, language tags, base resolution and standard vocabularies. |
 | [`purrdf-xsd`](./crates/xsd/) | XSD value spaces, exact numbers and temporal arithmetic. |
 | [`purrdf-layout`](./crates/layout/) | Fixed-width state layouts, checked field access and layout identities. |
+| [`purrdf-http`](./crates/http/) | The host's HTTP exchange trait with its request, response and failure types. |
 | [`purrdf-cdt`](./crates/cdt/) | SPARQL composite datatypes and their function library. |
 | [`purrdf-events`](./crates/rdf-events/) | Ingestion protocol and the shared RDF 1.2 text-direction type. |
 | [`purrdf-lex`](./crates/lex/) | Shared terminals, Unicode, JSON/YAML/CBOR/XML codecs and JSON record codecs. |

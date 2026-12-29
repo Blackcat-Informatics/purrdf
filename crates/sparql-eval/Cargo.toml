@@ -31,6 +31,7 @@ path = "src/lib.rs"
 name = "purrdf_sparql_eval"
 
 [dependencies]
+purrdf-http = { workspace = true }
 thin-rust-error = { workspace = true, default-features = true }
 # The geometry kernel is independent of evaluator and language bindings.
 purrdf-geo-kernel = { workspace = true }
