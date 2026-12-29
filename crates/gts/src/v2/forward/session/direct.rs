@@ -12,14 +12,16 @@ impl Stream<'_> {
     /// ordered events as in a stream created with [`Self::new`].
     ///
     /// The reader retains verification state and releases payload bytes when
-    /// it no longer needs the frame. Use [`Self::new`] for a segment with
-    /// stored references, a segment summary, a string index, or a source index
-    /// of the statement or adjacency family: their checks compare against the
-    /// payloads of earlier frames.
+    /// it no longer needs the frame. The term dictionary keeps the text of
+    /// each term it reads, so retained memory grows with the terms as well as
+    /// with the frames. Use [`Self::new`] for a segment with stored references,
+    /// a segment summary, a string index, or a source index of the statement
+    /// or adjacency family: their checks compare against the payloads of
+    /// earlier frames.
     ///
-    /// [`Self::feed`] and [`Self::result_delta`] end the stream with
-    /// [`ReadFailure::DirectOnly`] when they encounter one of those. A refused
-    /// frame cannot serve as the witness for a pending link.
+    /// [`Self::feed`] ends the stream with [`ReadFailure::DirectOnly`] when it
+    /// encounters one of those. A refused frame cannot serve as the witness
+    /// for a pending link.
     #[must_use]
     pub fn direct_only(limits: ReadCapacity) -> Self {
         let signatures = Arc::default();
