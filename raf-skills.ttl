@@ -1,0 +1,8 @@
+VERSION "1.2"
+PREFIX raf: <https://blackcatinformatics.ca/raf/report/1#>
+
+<> raf:schema "raf-skills-1" ;
+    raf:target ".agents/skills", ".claude/skills" .
+
+<#purrdf-http-exchange> raf:package "purrdf-http" ;
+    raf:digest "078788ef7fbe7b589a4bf85ea50bf7e5037ac5d616c630a6658c8e0ac9829ae2" .
