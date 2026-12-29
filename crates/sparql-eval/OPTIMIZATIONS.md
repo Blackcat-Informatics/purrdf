@@ -41,8 +41,8 @@ contract; this file covers cost.
   backward from the objects where the object is bound and the subject is unbound or bound to
   more nodes than the object. With a live-byte
   limit only the one-row table over a path of one predicate step is evaluated first, and
-  only the certain backward walk below runs; every other form keeps its operand order and
-  its forward walk. The walk runs on a context and storage of its own, enters
+  no backward walk runs; every other form keeps its operand order and its forward walk. The
+  backward walk runs on a context and storage of its own, enters
   every probe, machine step, edge and frontier entry in an account of its own, and gives
   way to the forward walk, at no charge to the query, once its edges exceed the fuel that
   remains. Its storage is released before the forward walk begins. When it completes, its
