@@ -56,6 +56,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 #[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 #[cfg(test)]
 use std::rc::Rc;
 #[cfg(test)]
@@ -576,13 +577,26 @@ const ROOT_OP: usize = 0;
 /// in it — folded up beside it.
 struct PathProgram<I: ViewTermId = TermId> {
     ops: crate::AdmittedVec<PathOp<I>>,
-    /// Per op, whether `reach(op, n, …)` contains `n` for every `n` regardless of the
-    /// graph: `*` and `?` unconditionally, `{min,…}` when `min == 0`, `^inner` as its
-    /// inner, a sequence when every element is, an alternative when any element is.
-    reflexive: crate::AdmittedVec<bool>,
+    /// Per op, how it relates a node to itself by a step of length zero.
+    identity: crate::AdmittedVec<ZeroLength>,
     /// Per op, whether `*`, `+`, `?` or `{n,m}` occurs at or under it — the SPARQL 1.1
     /// §18.3 dividing line between bag and set evaluation.
     repetition: crate::AdmittedVec<bool>,
+}
+
+/// How an op relates a node to itself by a step of length zero, in increasing order: a
+/// sequence takes the least of its elements, an alternative the greatest.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ZeroLength {
+    /// Never: every pair of the relation takes an edge.
+    Never,
+    /// Where its inner op takes such a step, as `+` or `{min,…}` with `min > 0` over a
+    /// reflexive op, as in `(p?)+`.
+    Possible,
+    /// At every node, whatever the graph: `*` and `?`, `{0,…}`, `^inner` as its inner, a
+    /// sequence when every element is, an alternative when any element is. Then
+    /// `reach(op, n, …)` contains `n` for every `n`.
+    Always,
 }
 
 impl<I: ViewTermId> PathProgram<I> {
@@ -624,7 +638,7 @@ impl<I: ViewTermId> PathProgram<I> {
         }
         use PropertyPathExpression as P;
         let mut ops = crate::AdmittedVec::new(workspace);
-        let mut reflexive = crate::AdmittedVec::new(workspace);
+        let mut identity = crate::AdmittedVec::new(workspace);
         let mut repetition = crate::AdmittedVec::new(workspace);
         // The indices of the nodes whose exit step has run, the latest on top: a
         // parent's exit pops its children's, last child first.
@@ -662,7 +676,7 @@ impl<I: ViewTermId> PathProgram<I> {
                         | P::ZeroOrOne(_)
                         | P::Range { .. } => PathOp::Predicate(None),
                     })?;
-                    reflexive.push(false)?;
+                    identity.push(ZeroLength::Never)?;
                     repetition.push(false)?;
                     pending.push(Build::Exit(index, node))?;
                     // Children are pushed last first, so they are entered in source order.
@@ -685,32 +699,39 @@ impl<I: ViewTermId> PathProgram<I> {
                         P::NamedNode(_) | P::NegatedPropertySet(_) | P::Wildcard { .. } => {}
                         P::Reverse(_) => {
                             let inner = pop_child(&mut built);
-                            let child_reflexive = reflexive[inner];
+                            let child_identity = identity[inner];
                             let child_repetition = repetition[inner];
-                            reflexive.as_mut_slice()[index] = child_reflexive;
+                            identity.as_mut_slice()[index] = child_identity;
                             repetition.as_mut_slice()[index] = child_repetition;
                             ops.as_mut_slice()[index] = PathOp::Reverse(inner);
                         }
                         P::ZeroOrOne(_) => {
                             let inner = pop_child(&mut built);
-                            reflexive.as_mut_slice()[index] = true;
+                            identity.as_mut_slice()[index] = ZeroLength::Always;
                             repetition.as_mut_slice()[index] = true;
                             ops.as_mut_slice()[index] = PathOp::ZeroOrOne(inner);
                         }
                         P::ZeroOrMore(_) => {
                             let inner = pop_child(&mut built);
-                            reflexive.as_mut_slice()[index] = true;
+                            identity.as_mut_slice()[index] = ZeroLength::Always;
                             repetition.as_mut_slice()[index] = true;
                             ops.as_mut_slice()[index] = PathOp::ZeroOrMore(inner);
                         }
                         P::OneOrMore(_) => {
                             let inner = pop_child(&mut built);
+                            let child_identity = identity[inner];
+                            identity.as_mut_slice()[index] =
+                                child_identity.min(ZeroLength::Possible);
                             repetition.as_mut_slice()[index] = true;
                             ops.as_mut_slice()[index] = PathOp::OneOrMore(inner);
                         }
                         P::Range { min, max, .. } => {
                             let inner = pop_child(&mut built);
-                            reflexive.as_mut_slice()[index] = *min == 0;
+                            identity.as_mut_slice()[index] = if *min == 0 {
+                                ZeroLength::Always
+                            } else {
+                                identity[inner].min(ZeroLength::Possible)
+                            };
                             repetition.as_mut_slice()[index] = true;
                             ops.as_mut_slice()[index] = PathOp::Range {
                                 inner,
@@ -720,17 +741,22 @@ impl<I: ViewTermId> PathProgram<I> {
                         }
                         P::Sequence(elements) => {
                             let children = pop_children(&mut built, elements.len(), workspace)?;
-                            let child_reflexive = children.iter().all(|&child| reflexive[child]);
+                            let child_identity =
+                                children.iter().fold(ZeroLength::Always, |least, &child| {
+                                    least.min(identity[child])
+                                });
                             let child_repetition = children.iter().any(|&child| repetition[child]);
-                            reflexive.as_mut_slice()[index] = child_reflexive;
+                            identity.as_mut_slice()[index] = child_identity;
                             repetition.as_mut_slice()[index] = child_repetition;
                             ops.as_mut_slice()[index] = PathOp::Sequence(children);
                         }
                         P::Alternative(elements) => {
                             let children = pop_children(&mut built, elements.len(), workspace)?;
-                            let child_reflexive = children.iter().any(|&child| reflexive[child]);
+                            let child_identity = children
+                                .iter()
+                                .fold(ZeroLength::Never, |most, &child| most.max(identity[child]));
                             let child_repetition = children.iter().any(|&child| repetition[child]);
-                            reflexive.as_mut_slice()[index] = child_reflexive;
+                            identity.as_mut_slice()[index] = child_identity;
                             repetition.as_mut_slice()[index] = child_repetition;
                             ops.as_mut_slice()[index] = PathOp::Alternative(children);
                         }
@@ -741,15 +767,48 @@ impl<I: ViewTermId> PathProgram<I> {
         }
         Ok(Self {
             ops,
-            reflexive,
+            identity,
             repetition,
         })
+    }
+
+    /// A program of no ops, held in place of the compiled one while a walk back runs on
+    /// it. It allocates nothing, and nothing evaluates it.
+    fn lent(workspace: &crate::WorkspaceCapability) -> Self {
+        Self {
+            ops: crate::AdmittedVec::new(workspace),
+            identity: crate::AdmittedVec::new(workspace),
+            repetition: crate::AdmittedVec::new(workspace),
+        }
+    }
+
+    /// Whether the whole path can relate a node to itself by a step of length zero. Such
+    /// a step relates only the nodes of the active graph; every other pair of the relation
+    /// takes an edge.
+    fn takes_zero_length(&self) -> bool {
+        self.identity[ROOT_OP] != ZeroLength::Never
+    }
+
+    /// Whether the whole path is one predicate step, in either direction, bare or under
+    /// `+`, `*` or `?`. A walk of it from one node expands each node it reaches once, and
+    /// each expansion reads the quads of that node and predicate once in each graph.
+    fn is_one_predicate_step(&self) -> bool {
+        let (root, forward) = self.normalize_direction(ROOT_OP, true);
+        let inner = match self.ops[root] {
+            PathOp::Predicate(_) => return true,
+            PathOp::OneOrMore(inner) | PathOp::ZeroOrMore(inner) | PathOp::ZeroOrOne(inner) => {
+                inner
+            }
+            _ => return false,
+        };
+        let (step, _) = self.normalize_direction(inner, forward);
+        matches!(self.ops[step], PathOp::Predicate(_))
     }
 
     /// Whether the whole path admits the zero-length identity, i.e. `reach(root, n, …)`
     /// always contains `n` itself regardless of the graph.
     fn is_reflexive(&self) -> bool {
-        self.reflexive[ROOT_OP]
+        self.identity[ROOT_OP] == ZeroLength::Always
     }
 
     /// Whether the whole path contains a repetition operator (`*`, `+`, `?`, `{n,m}`)
@@ -811,6 +870,9 @@ struct PathCtx<'a, D: DatasetView + Sync> {
     growth: crate::WorkspaceCapability,
     storage: PathStorageOwner,
     reach_cache: ReachCache<D::Id>,
+    /// The account of the walk back this context runs, which takes its work in place of
+    /// the query's fuel ([`account`]); `None` for every other traversal.
+    walk: Option<&'a account::Walk>,
     /// The live governor accounting of the execution this traversal belongs to, shared
     /// by [`Arc`] with the evaluation context rather than copied — a traversal that
     /// spent its own copy of the budget would let a query with `N` property paths spend
@@ -864,6 +926,10 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         if self.storage.failed.load(Ordering::Acquire) {
             return false;
         }
+        if let Some(walk) = self.walk {
+            walk.note(1, &self.growth);
+            return self.defer_candidate(walk);
+        }
         let Some(state) = self.governors.as_ref() else {
             return true;
         };
@@ -882,13 +948,35 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         }
     }
 
-    /// Whether a governor has already stopped this execution, so that anything computed
-    /// from here on is a partial view of the graph rather than a finished one.
+    /// Enter `units` of machine steps or frontier entries in the account of a walk back;
+    /// nothing for any other traversal.
+    #[inline]
+    fn note_work(&self, units: usize) {
+        if let Some(walk) = self.walk {
+            walk.note(units as u64, &self.growth);
+        }
+    }
+
+    /// Whether the walk back this context runs is given up. Its result is discarded.
+    #[inline]
+    fn overspent(&self) -> bool {
+        self.walk.is_some_and(account::Walk::given_up)
+    }
+
+    /// Whether anything computed from here on is a partial view of the graph rather than
+    /// a finished one: a governor has stopped this execution, or the traversal is given
+    /// up.
+    #[inline]
+    fn stopped(&self) -> bool {
+        self.overspent() || self.halted()
+    }
+
+    /// Whether a governor or a failure has already stopped this execution.
     ///
     /// One null test on an ungoverned traversal — which is every traversal that did not
     /// ask for a budget — and one write-once cell read on a governed one.
     #[inline]
-    fn stopped(&self) -> bool {
+    fn halted(&self) -> bool {
         self.storage.failed.load(Ordering::Acquire)
             || self
                 .governors
@@ -913,6 +1001,7 @@ impl<'a, D: DatasetView + Sync> PathCtx<'a, D> {
             program,
             growth,
             reach_cache: RefCell::new(PathMap::new(&storage)),
+            walk: None,
             storage,
             governors,
             ledger: None,
@@ -922,7 +1011,10 @@ impl<'a, D: DatasetView + Sync> PathCtx<'a, D> {
     }
 }
 
+mod account;
+mod bound;
 mod cursor;
+pub(crate) use bound::{BoundPath, binds_left_path, enter_bound_paths};
 pub(crate) use cursor::{PathRows, eval_path};
 
 /// A resolved path endpoint: a ground dataset id, a ground term absent from the
@@ -1016,25 +1108,49 @@ fn visible_var(term: &TermPattern) -> Option<Variable> {
 /// `BTreeSet` de-dupes endpoints, so a `FROM`-merged scope needs no extra triple dedup.
 fn node_universe<D: DatasetView + Sync>(ctx: &PathCtx<'_, D>) -> Result<PathSet<D::Id>, EvalError> {
     let mut out = PathSet::new(&ctx.storage);
+    if ctx.halted() {
+        ctx.storage.check()?;
+        return Ok(out);
+    }
     // The node universe is a full scan of the active scope, and it seeds every
     // both-endpoints-variable path — so it is charged per candidate endpoint examined,
     // exactly like a frontier expansion. Stopping early yields a smaller universe, hence
-    // a subset of the true solutions: a sound lower bound.
-    let mut stopped = false;
+    // a subset of the true solutions: a sound lower bound. The scan ends at the first
+    // refused charge: the one quad it reads without a charge is the quad whose charge is
+    // refused.
     ctx.scope.for_each_quad(ctx.dataset, None, None, None, |q| {
-        if stopped {
-            return;
-        }
         if !ctx.charge_candidate() {
-            stopped = true;
-            return;
+            return ControlFlow::Break(());
         }
         out.insert(q.s);
         out.insert(q.o);
+        ControlFlow::Continue(())
     });
     ctx.storage.check()?;
     Ok(out)
 }
+
+/// Whether `node` is in [`node_universe`], by index lookups instead of the scan: at most
+/// [`UNIVERSE_LOOKUPS`] in each graph of the scope, each one charged. A lookup the budget
+/// refuses finds nothing, which leaves a start out: a sound lower bound.
+fn in_node_universe<D: DatasetView + Sync>(node: D::Id, ctx: &PathCtx<'_, D>) -> bool {
+    for graph in ctx.scope.graphs() {
+        let ends: [_; UNIVERSE_LOOKUPS] = [(Some(node), None), (None, Some(node))];
+        for (s, o) in ends {
+            if !ctx.charge_candidate() {
+                return false;
+            }
+            let mut quads = ctx.dataset.quads_for_pattern(s, None, o, graph);
+            if quads.next().is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A node is looked up as a subject and as an object.
+const UNIVERSE_LOOKUPS: usize = 2;
 
 // ---------------------------------------------------------------------------
 // The reach machine (set semantics)
@@ -1059,6 +1175,10 @@ fn reach<D: DatasetView + Sync>(
     let mut returned: Option<Value<D::Id>> = None;
     loop {
         ctx.storage.check()?;
+        ctx.note_work(1);
+        if ctx.overspent() {
+            return Ok(SetRef::new(PathSet::new(&ctx.storage)));
+        }
         let top = frames
             .last_mut()
             .expect("the root frame's return ends the loop before the list empties");
@@ -1398,6 +1518,8 @@ impl<I: ViewTermId> SequenceFrame<I> {
     ) -> Step<I> {
         if let Some(value) = returned {
             let reached = value.into_reach();
+            // A set answered from the memo cost one machine step; composing it costs its size.
+            ctx.note_work(reached.len());
             let original = self.frontier.evidence_of(self.frontier[self.pos]);
             for &target in reached.iter() {
                 self.next
@@ -1457,7 +1579,9 @@ impl<I: ViewTermId> AlternativeFrame<I> {
         ctx: &PathCtx<'_, D>,
     ) -> Step<I> {
         if let Some(value) = returned {
-            self.out.extend_witnesses(value.into_reach().as_ref());
+            let reached = value.into_reach();
+            ctx.note_work(reached.len());
+            self.out.extend_witnesses(reached.as_ref());
             self.i += 1;
         }
         match elements_of(&ctx.program, self.op).get(self.i) {
@@ -1474,9 +1598,9 @@ impl<I: ViewTermId> AlternativeFrame<I> {
 /// behaviour). Over several seeds this equals the union of each seed's closure, and
 /// visits each node at most once (O(V+E), not O(|seeds|·(V+E))).
 ///
-/// `result` stays ordered — it is the returned set, and its iteration
-/// order determines solution-row order — while `visited` is a membership-only guard,
-/// never iterated into output, so it uses the fixed-key admitted table.
+/// The visited table proves each ordinary result unique. Append in traversal
+/// order and sort once for publication. With evidence a node may be revisited
+/// to combine witnesses, so the set stays ordered throughout that traversal.
 struct ClosureFrame<I: ViewTermId> {
     inner: usize,
     forward: bool,
@@ -1517,6 +1641,7 @@ impl<I: ViewTermId> ClosureFrame<I> {
     ) -> Step<I> {
         if let Some(value) = returned {
             let reached = value.into_reach();
+            ctx.note_work(reached.len());
             let premise = if self.walking {
                 self.result.evidence_of(
                     self.expanded
@@ -1594,7 +1719,11 @@ impl<I: ViewTermId> ClosureFrame<I> {
                 if ctx.stopped() {
                     break;
                 }
-                self.result.insert(n);
+                if ctx.evidence_input.is_none() {
+                    self.result.values.push(n);
+                } else {
+                    self.result.insert(n);
+                }
                 self.expanded = Some(n);
                 return Step::Call(FrameRequest::Reach(self.inner, n, self.forward));
             }
@@ -1608,6 +1737,9 @@ impl<I: ViewTermId> ClosureFrame<I> {
             self.result.insert_evidence(n, evidence);
             self.expanded = Some(n);
             return Step::Call(FrameRequest::Reach(self.inner, n, self.forward));
+        }
+        if ctx.evidence_input.is_none() {
+            self.result.values.sort_unstable();
         }
         Step::Return(Value::Built(self.result.take()))
     }
@@ -2211,6 +2343,10 @@ fn bag_reach<D: DatasetView + Sync>(
     let mut returned = None;
     loop {
         ctx.storage.check()?;
+        ctx.note_work(1);
+        if ctx.overspent() {
+            return Ok(PathBag::new(&ctx.growth));
+        }
         let top = frames
             .as_mut_slice()
             .last_mut()
@@ -2442,32 +2578,21 @@ fn step_predicate<D: DatasetView + Sync>(
         return PathSet::new(&ctx.storage);
     };
     let mut out = PathSet::new(&ctx.storage);
-    let mut stopped = false;
-    if forward {
-        ctx.scope
-            .for_each_quad(ctx.dataset, Some(node), Some(pid), None, |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                ctx.insert_claim(&mut out, &q, q.o);
-            });
-    } else {
-        ctx.scope
-            .for_each_quad(ctx.dataset, None, Some(pid), Some(node), |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                ctx.insert_claim(&mut out, &q, q.s);
-            });
+    if !ctx.enter_probes() {
+        return out;
     }
+    let (s, o) = if forward {
+        (Some(node), None)
+    } else {
+        (None, Some(node))
+    };
+    ctx.scope.for_each_quad(ctx.dataset, s, Some(pid), o, |q| {
+        if !ctx.charge_candidate() {
+            return ControlFlow::Break(());
+        }
+        ctx.insert_claim(&mut out, &q, if forward { q.o } else { q.s });
+        ControlFlow::Continue(())
+    });
     out
 }
 
@@ -2502,37 +2627,37 @@ fn step_excluding<D: DatasetView + Sync>(
     forward: bool,
     ctx: &PathCtx<'_, D>,
 ) -> PathSet<D::Id> {
+    step_any(node, forward, ctx, |predicate| {
+        !excluded.contains(&predicate)
+    })
+}
+
+/// One hop along every predicate `admits`, in the given direction. Each quad read is
+/// charged, and the read ends at the first quad whose charge the budget refuses.
+fn step_any<D: DatasetView + Sync>(
+    node: D::Id,
+    forward: bool,
+    ctx: &PathCtx<'_, D>,
+    admits: impl Fn(D::Id) -> bool,
+) -> PathSet<D::Id> {
     let mut out = PathSet::new(&ctx.storage);
-    let mut stopped = false;
-    if forward {
-        ctx.scope
-            .for_each_quad(ctx.dataset, Some(node), None, None, |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                if !excluded.contains(&q.p) {
-                    ctx.insert_claim(&mut out, &q, q.o);
-                }
-            });
-    } else {
-        ctx.scope
-            .for_each_quad(ctx.dataset, None, None, Some(node), |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                if !excluded.contains(&q.p) {
-                    ctx.insert_claim(&mut out, &q, q.s);
-                }
-            });
+    if !ctx.enter_probes() {
+        return out;
     }
+    let (s, o) = if forward {
+        (Some(node), None)
+    } else {
+        (None, Some(node))
+    };
+    ctx.scope.for_each_quad(ctx.dataset, s, None, o, |q| {
+        if !ctx.charge_candidate() {
+            return ControlFlow::Break(());
+        }
+        if admits(q.p) {
+            ctx.insert_claim(&mut out, &q, if forward { q.o } else { q.s });
+        }
+        ControlFlow::Continue(())
+    });
     out
 }
 
@@ -2559,38 +2684,7 @@ fn step_wildcard<D: DatasetView + Sync>(
             },
         }
     };
-    let mut out = PathSet::new(&ctx.storage);
-    let mut stopped = false;
-    if forward {
-        ctx.scope
-            .for_each_quad(ctx.dataset, Some(node), None, None, |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                if pred_ok(q.p) {
-                    ctx.insert_claim(&mut out, &q, q.o);
-                }
-            });
-    } else {
-        ctx.scope
-            .for_each_quad(ctx.dataset, None, None, Some(node), |q| {
-                if stopped {
-                    return;
-                }
-                if !ctx.charge_candidate() {
-                    stopped = true;
-                    return;
-                }
-                if pred_ok(q.p) {
-                    ctx.insert_claim(&mut out, &q, q.s);
-                }
-            });
-    }
-    out
+    step_any(node, forward, ctx, pred_ok)
 }
 
 #[cfg(test)]

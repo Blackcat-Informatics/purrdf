@@ -59,6 +59,7 @@ PURRDF_RELEASE_CRATES=(
   purrdf-ed25519
   purrdf-aes
   purrdf-core
+  purrdf-http
   purrdf-gts
   purrdf-geo-kernel
   purrdf-columnar
@@ -107,4 +108,5 @@ PURRDF_RELEASE_CRATES=(
 # shellcheck disable=SC2034  # consumed by the sourcing script.
 PURRDF_UNBOOTSTRAPPED_CRATES=(
   purrdf-layout
+  purrdf-http
 )

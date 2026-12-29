@@ -166,7 +166,8 @@ Design pillars:
 - **Multiset (bag) semantics** — solutions are a bag, preserved until
   `DISTINCT`/`REDUCED`.
 - **Property paths in-engine** — the full path algebra (`* + ? / | ^ !()`)
-  evaluated over the same indexed surface, wasm-safe.
+  evaluated over the same indexed surface, wasm-safe, and from the nodes an enclosing
+  join already binds an endpoint to.
 - **Query features** — aggregates, `EXISTS`/`NOT EXISTS` answered by a
   memoized existence probe where a prepare-time proof licenses it and by the
   per-row definition otherwise, cost-based BGP planning (with an
@@ -174,14 +175,16 @@ Design pillars:
   datatypes (`FOLD`/`UNFOLD` and the `cdt:` function library), and
   host-injectable `SERVICE` and `LOAD` sources so federation stays
   wasm-portable (no HTTP client ships; the host supplies the `HttpExchange`
-  and the resolvers). A caller hands a request its sources through
+  of [`purrdf-http`](../http/README.md) and the resolvers). A caller hands a request its sources through
   `QueryOptions` — `remote` answers `SERVICE` in a query and in an UPDATE's
   `WHERE` alike, and `load` answers `LOAD`, taking precedence over a resolver
   installed on the engine — so every entry, governed or not, federates the
   same way. One exchange, `HttpExchange`, carries both operations: the
   method, target, ordered headers and body go in, and a response (status,
   headers, body and the final URL), an opaque redirect, a dataset the host
-  holds, or a typed `HttpFailure` comes out. `HttpRemoteQuerySource` sends
+  holds, a diagnostic when freezing it fails, or a typed `HttpFailure` comes
+  out. These types are defined in
+  `purrdf-http` and re-exported here. `HttpRemoteQuerySource` sends
   `SERVICE` over it and `HttpGraphResolver` sends `LOAD`, re-authorizing
   every redirect hop it follows against the catalog, charging each hop against
   the remote-request ceiling, and parsing the document against the final URL,

@@ -280,8 +280,8 @@ fn service_public_forms_direct_prepared_and_governed_price_the_real_native_produ
 #[test]
 fn http_native_decode_and_blank_ingest_preserve_duplicates_and_physical_refusal_beats_silent() {
     use purrdf_sparql_eval::{
-        AdmittedHttpBody, HttpExchange, HttpExchangeRequest, HttpFailure, HttpOutcome,
-        HttpRemoteQuerySource, ServiceResolutionError, WorkspaceCapability,
+        HttpBodyError, HttpExchange, HttpExchangeRequest, HttpFailure, HttpOutcome,
+        HttpRemoteQuerySource,
     };
     struct Native {
         refuse: bool,
@@ -290,19 +290,21 @@ fn http_native_decode_and_blank_ingest_preserve_duplicates_and_physical_refusal_
         fn exchange(&self, _: HttpExchangeRequest<'_>) -> Result<HttpOutcome, HttpFailure> {
             panic!("bounded route cannot enter the opaque resident producer")
         }
-        fn exchange_admitted(
+        fn exchange_with_memory(
             &self,
             _: HttpExchangeRequest<'_>,
-            workspace: WorkspaceCapability,
-        ) -> Result<AdmittedHttpBody, ServiceResolutionError> {
-            AdmittedHttpBody::try_build(&workspace, |memory| {
-                if self.refuse {
-                    let mut bytes = Vec::<u8>::new();
-                    memory.reserve(&mut bytes, usize::MAX)?;
-                    return Ok(bytes);
-                }
-                memory.collect(br#"{"head":{"vars":["b","x"]},"results":{"bindings":[{"b":{"type":"bnode","value":"shared"},"x":{"type":"literal","value":"same"}},{"b":{"type":"bnode","value":"shared"},"x":{"type":"literal","value":"same"}}]}}"#.iter().copied()).map_err(Into::into)
-            })
+            memory: &mut purrdf_lex::allocation::Memory<'_, dyn purrdf_lex::allocation::Admission>,
+        ) -> Option<Result<Vec<u8>, HttpBodyError>> {
+            if self.refuse {
+                let mut bytes = Vec::<u8>::new();
+                return Some(
+                    memory
+                        .reserve(&mut bytes, usize::MAX)
+                        .map(|()| bytes)
+                        .map_err(Into::into),
+                );
+            }
+            Some(memory.collect(br#"{"head":{"vars":["b","x"]},"results":{"bindings":[{"b":{"type":"bnode","value":"shared"},"x":{"type":"literal","value":"same"}},{"b":{"type":"bnode","value":"shared"},"x":{"type":"literal","value":"same"}}]}}"#.iter().copied()).map_err(Into::into))
         }
     }
     let (image, _) = fixture();

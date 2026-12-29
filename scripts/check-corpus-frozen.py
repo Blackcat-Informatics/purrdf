@@ -12,7 +12,7 @@ byte) fails the build. Exact-count assertions in the harnesses catch add / remov
 / rename drift; this catches *content* drift, which counts alone cannot.
 
 The manifests live under ``scripts/conformance-frozen/`` — deliberately OUTSIDE
-the vendored trees, so the vendored corpora stay pure (AGENTS/CLAUDE: never
+the vendored trees, so the vendored corpora stay pure (AGENTS.md: never
 hand-edit ``vectors/``) and the manifest never has to exclude itself.
 
     python3 scripts/check-corpus-frozen.py            # verify (exit 1 on drift)

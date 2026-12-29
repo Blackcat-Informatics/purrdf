@@ -201,6 +201,7 @@ let schema = purrdf::shex::parse_shexc(
 | `retrieval` | [`purrdf-retrieval`](https://crates.io/crates/purrdf-retrieval) (plan → compile → execute → fuse over the ranked producers) |
 | `validate` | [`purrdf-validate`](https://crates.io/crates/purrdf-validate) (SARIF 2.1.0 boundary) |
 | `layout` | [`purrdf-layout`](https://crates.io/crates/purrdf-layout) (fixed-width state layouts and checked field access) |
+| `http` | [`purrdf-http`](https://crates.io/crates/purrdf-http) (the HTTP exchange a host supplies) |
 | `datalog` | [`purrdf-datalog`](https://crates.io/crates/purrdf-datalog) (the semi-naive engine `entail`'s public types carry) |
 | `slice` | [`purrdf-slice`](https://crates.io/crates/purrdf-slice) (slice catalog) |
 | `viz` | RDF 1.2 semantic projection, deterministic layout, and SVG export |

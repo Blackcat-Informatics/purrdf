@@ -201,6 +201,21 @@ struct Budget {
 }
 impl Budget {
     fn reserve(self: &Arc<Self>, bytes: u64) -> Result<SegmentedReservation, SegmentedError> {
+        self.charge(bytes)?;
+        Ok(SegmentedReservation {
+            budget: Arc::clone(self),
+            bytes,
+            control: 0,
+            cache: None,
+            base: None,
+        })
+    }
+
+    /// Lock order: a holder of `State` can take this lock. Nothing takes `State`
+    /// while it holds this one, which covers arithmetic only: no value is dropped
+    /// and no foreign code runs under it. A reservation's drop takes this lock
+    /// alone, so blocks and reservations can be dropped under `State`.
+    fn charge(&self, bytes: u64) -> Result<(), SegmentedError> {
         let mut state = lock_read_state(&self.state);
         let requested = state
             .live
@@ -215,13 +230,7 @@ impl Budget {
         state.live = requested;
         state.peak = state.peak.max(requested);
         drop(state);
-        Ok(SegmentedReservation {
-            budget: Arc::clone(self),
-            bytes,
-            control: 0,
-            cache: None,
-            base: None,
-        })
+        Ok(())
     }
 }
 
@@ -274,23 +283,18 @@ impl crate::WorkspaceReservation for SegmentedReservation {
             return Ok(());
         }
         let growth = bytes - self.bytes;
-        if let Some(cache) = self.cache.as_ref().and_then(std::sync::Weak::upgrade) {
-            make_room(&mut lock_read_state(&cache), &self.budget, growth, None)?;
+        // This can be the last owner of `State`. Its drop returns the bytes of the
+        // cached blocks, so it comes after both guards.
+        let cache = self.cache.as_ref().and_then(std::sync::Weak::upgrade);
+        if let Some(cache) = &cache {
+            let mut state = lock_read_state(cache);
+            make_room(&mut state, &self.budget, growth, None)?;
+            // Still under `State`: no other reader takes the room before the charge.
+            self.budget.charge(growth)?;
+            drop(state);
+        } else {
+            self.budget.charge(growth)?;
         }
-        let mut state = lock_read_state(&self.budget.state);
-        let requested = state
-            .live
-            .checked_add(growth)
-            .ok_or(SegmentedError::AddressExhausted)?;
-        if requested > self.budget.limit {
-            return Err(SegmentedError::Residency {
-                requested,
-                limit: self.budget.limit,
-            });
-        }
-        state.live = requested;
-        state.peak = state.peak.max(requested);
-        drop(state);
         self.bytes = bytes;
         Ok(())
     }
@@ -388,6 +392,8 @@ struct State {
     io_bytes: u64,
     evictions: u64,
     hash: Hasher,
+    // Optional answers of the stack queries. Empty in a single-image session.
+    memo: super::query::StackMemo,
     // Buffers die before their original live-byte grant is released. This
     // reservation has no cache backlink: resizing while holding State must not
     // lock State again.
@@ -488,7 +494,7 @@ impl State {
             };
             // State is already locked. Evict here rather than installing a
             // reservation backlink that would recursively acquire that lock.
-            // Optional routing must fit spare capacity without evicting payloads.
+            // Optional routing must fit without evicting payloads.
             let can_evict = matches!(
                 buffer,
                 ReaderBuffer::Requests
@@ -497,9 +503,8 @@ impl State {
                         ..
                     }
             );
-            if can_evict
-                && matches!(&result, Err(SegmentedError::Residency { .. }))
-                && self.evict_one()?
+            if matches!(&result, Err(SegmentedError::Residency { .. }))
+                && self.free_bytes(can_evict)?
             {
                 continue;
             }
@@ -529,10 +534,16 @@ fn make_room(
                     < usize::try_from(slots).map_err(|_| SegmentedError::AddressExhausted)?
             }
         };
-        if requested <= budget.limit && slots_available {
+        let bytes_available = requested <= budget.limit;
+        if bytes_available && slots_available {
             return Ok(());
         }
-        if !state.evict_one()? {
+        let freed = if bytes_available {
+            state.evict_one()?
+        } else {
+            state.free_bytes(true)?
+        };
+        if !freed {
             let error = if state.cache.is_empty() {
                 SegmentedError::Residency {
                     requested,
@@ -563,12 +574,24 @@ fn reserve_workspace(
     base: &Arc<SegmentedReservation>,
     bytes: u64,
 ) -> Result<SegmentedReservation, SegmentedError> {
-    make_room(&mut lock_read_state(state), budget, bytes, None)?;
-    budget.reserve(bytes).map(|mut reservation| {
-        reservation.cache = Some(Arc::downgrade(state));
-        reservation.base = Some(Arc::clone(base));
-        reservation
-    })
+    let mut reservation = reserve_with_room(state, budget, bytes)?;
+    reservation.cache = Some(Arc::downgrade(state));
+    reservation.base = Some(Arc::clone(base));
+    Ok(reservation)
+}
+
+/// Reclaim and charge under one hold of `State`. Every growth of the account runs
+/// under that lock, so no other reader takes the room in between.
+fn reserve_with_room(
+    state: &Mutex<State>,
+    budget: &Arc<Budget>,
+    bytes: u64,
+) -> Result<SegmentedReservation, SegmentedError> {
+    let mut state = lock_read_state(state);
+    make_room(&mut state, budget, bytes, None)?;
+    let reservation = budget.reserve(bytes);
+    drop(state);
+    reservation
 }
 
 /// Snapshot evidence shares the bounded ledger allocation. Its exact prefix and
@@ -729,7 +752,8 @@ impl<Identity> SegmentedEvidence<Identity> {
     pub const fn unpinned_cache_bytes(&self) -> u64 {
         self.unpinned_cache_bytes
     }
-    /// Charged request-ledger and cache-slot capacity retained by the reader.
+    /// Charged request-ledger and cache-slot capacity retained by the reader, and
+    /// what a stack query remembers of its layers.
     ///
     /// These buffers grow on demand and survive individual query results.
     /// Subtract this and [`Self::unpinned_cache_bytes`] from live residency to
@@ -773,7 +797,7 @@ fn checkpoint<I>(
         hash: *state.hash.finalize().as_bytes(),
         io_bytes: state.io_bytes,
         live_bytes: residency.live,
-        bookkeeping_bytes: state.storage.reservation.bytes(),
+        bookkeeping_bytes: state.storage.reservation.bytes() + state.memo.bytes(),
         // Disjoint charged reservations cannot sum past checked live residency.
         unpinned_cache_bytes: state
             .cache
@@ -863,6 +887,7 @@ impl SegmentedOperation {
                 hash.update(super::SEGMENTED_REQUESTS_DOMAIN.as_bytes());
                 hash
             },
+            memo: super::query::StackMemo::new(budget.reserve(0)?, limits.live_bytes),
             storage: super::query::QueryStorage {
                 reservation: budget.reserve(0)?,
                 cause: None,
@@ -879,6 +904,27 @@ impl SegmentedOperation {
     pub(super) fn ready(&self) -> Result<(), SegmentedError> {
         let error = lock_read_state(&self.state).error.clone();
         error.map_or(Ok(()), Err)
+    }
+
+    /// Consult or extend the stack memo.
+    ///
+    /// # Errors
+    /// Returns the operation's first failure instead, so that nothing learned
+    /// after a failure is remembered or answered.
+    pub(super) fn with_memo<T>(
+        &self,
+        body: impl FnOnce(&mut super::query::StackMemo) -> Result<T, SegmentedError>,
+    ) -> Result<T, SegmentedError> {
+        let mut state = lock_read_state(&self.state);
+        match &state.error {
+            Some(error) => Err(error.clone()),
+            None => body(&mut state.memo),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn inspect_memo<T>(&self, inspect: impl FnOnce(&super::query::StackMemo) -> T) -> T {
+        inspect(&lock_read_state(&self.state).memo)
     }
 
     pub(super) fn evidence<I>(&self, identity: I) -> SegmentedEvidence<I> {
@@ -917,8 +963,7 @@ impl SegmentedOperation {
         let descriptor = (|| {
             let bytes = u64::try_from(size_of::<SegmentedSession>())
                 .map_err(|_| SegmentedError::AddressExhausted)?;
-            make_room(&mut lock_read_state(&self.state), &self.budget, bytes, None)?;
-            self.budget.reserve(bytes)
+            reserve_with_room(&self.state, &self.budget, bytes)
         })()
         .or_else(|error| latch_error(&self.state, error))?;
         let identity = (|| {

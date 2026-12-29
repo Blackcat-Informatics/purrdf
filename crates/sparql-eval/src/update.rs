@@ -380,7 +380,7 @@ pub enum LoadError {
     Storage(purrdf_lex::allocation::StorageError),
     /// The fetch of the named IRI was redirected and the host could not see the
     /// redirect's status or `Location`: a browser's opaque-redirect response
-    /// ([`HttpOutcome::OpaqueRedirect`](crate::remote_http::HttpOutcome::OpaqueRedirect)).
+    /// ([`HttpOutcome::OpaqueRedirect`](crate::HttpOutcome::OpaqueRedirect)).
     /// `LOAD` follows a redirect only to a location it can authorize, so it refuses one it
     /// cannot see. Reported under the transport code `native-sparql-load-failed`.
     OpaqueRedirect(String),

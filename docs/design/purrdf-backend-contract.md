@@ -134,6 +134,9 @@ no per-quad allocation and no term-string clones. Its surface:
   nothing. Absence is an empty match, never an error.
 - `capabilities()` — the capability probe for this view's backing data (see C7).
 - `len_hint()` — an optional quad-count hint.
+- `indexed_quad_count(graph)` — the exact number of ordinary quads matching the
+  graph selector, from metadata or index bounds. Return `None` if counting
+  would require draining a stream. A first lookup may build a reusable index.
 
 Statement-layer reads retain the same local identity and graph scope.
 `reifier_quads_for_target` selects an exact triple term;
@@ -876,13 +879,23 @@ empty physical streams are skipped before translating a bound pattern, without
 skipping descriptor validation. Raw and prepared evaluator entries consume this
 guarded view, preserving solution multiplicity and unbound cells.
 
-Removal probes reuse recent source-local translations of query terms by
-position in the pattern. The query holds a fixed-size memo, so the number of
-rows and touched terms cannot grow its storage. A completed lookup may prove
-absence. A read or admission failure never enters the memo, and the original
-operation and final descriptor checks still govern the result.
-The [removal translation benchmark](../benchmarks/segmented-removal-translation.md)
-records work and allocation traffic separately from live query memory.
+A query remembers, for each source and term, the local address or the proven
+absence, and for each reifier and graph, whether a declaration applies and as of
+which sources one did. Lookups by value therefore follow the distinct terms and
+sources a query touches, and the reifier streams are probed for the first
+annotation of a reifier in a graph only. Both hold while the memo has room. It
+is charged to the operation and holds at most half of the live-byte ceiling. It
+is optional storage: when it cannot grow it starts over empty, and it gives its
+bytes back before the operation evicts a block or refuses a reservation. A
+residency refusal of the memo alone fails nothing. The memo does change which
+blocks were used last, so the blocks a query reads again can differ. The request
+and I/O byte limits count every such read, and the live-byte ceiling its record,
+so a query can be refused at limits under which it completes without the memo.
+Every other failure is the operation's failure. Only a completed lookup may
+prove absence. A read or admission failure never enters the memo, and the
+original operation and final descriptor checks still govern the result.
+The [stack memo benchmark](../benchmarks/segmented-removal-translation.md)
+records read requests, instructions, allocation traffic and peak memory.
 
 Operation evidence retains the original publication identity and immutable prefix
 of source-qualified requests. That identity compares original descriptor and
