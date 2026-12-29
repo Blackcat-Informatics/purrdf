@@ -57,7 +57,8 @@ where an entry says so. The per-package pages name the exact entry points.
   touched members during refinement. A fold of a single triple with leaf
   components needs no traversal allocation for a small answer. Segmented
   visibility checks stop translating a row as soon as one of its terms is
-  absent from the removal dictionary. Composite views allocate traversal
+  absent from the removal dictionary, and a stack query remembers term addresses
+  and reifier declarations for each source. Composite views allocate traversal
   stacks only for triple terms. Provenance tables index the original
   values by id. Import closure borrows linked roots and the FnO writer
   streams quads into the output. Parsers in `purrdf-lex` and `purrdf-iri` return

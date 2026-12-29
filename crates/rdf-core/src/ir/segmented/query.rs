@@ -24,8 +24,9 @@ use super::{
 mod changes;
 mod statistics;
 pub(crate) use changes::SegmentedSourceVersion;
+mod memo;
 mod view;
-use view::RemovalTranslationMemo;
+pub(super) use memo::StackMemo;
 pub use view::SegmentedStackTermGuard;
 
 /// A dictionary in the pinned chronological publication. Layer indexes are oldest
@@ -89,7 +90,7 @@ pub struct SegmentedStackQuery<'a> {
     snapshot: &'a SegmentedStackSnapshot,
     sessions: Vec<SegmentedSession>,
     identities: Mutex<Identities>,
-    removal_translations: Mutex<RemovalTranslationMemo>,
+    view: memo::ViewKey,
     _sessions_storage: QueryStorage,
     operation: SegmentedOperation,
 }
@@ -123,11 +124,12 @@ impl SegmentedStackSnapshot {
             aliases: HashTable::new(),
             storage: QueryStorage::new(&operation)?,
         };
+        let view = operation.with_memo(StackMemo::open_view)?;
         let query = SegmentedStackQuery {
             snapshot: self,
             sessions,
             identities: Mutex::new(identities),
-            removal_translations: Mutex::default(),
+            view,
             _sessions_storage: storage,
             operation,
         };
