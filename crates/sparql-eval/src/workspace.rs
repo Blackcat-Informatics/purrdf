@@ -2006,8 +2006,11 @@ impl WorkspaceCapability {
     /// bound nodes it needs: true without a live-byte limit. It decides the two such
     /// holdings of a path with a bound end, evaluating a table before the path it binds and
     /// keeping the pairs of a completed walk back for the forward evaluation. With a limit
-    /// neither is taken, so the execution's least live-byte limit stays that of the plan
-    /// without them. A different rule for these holdings is a change to this function.
+    /// neither is taken in general. The one exception is a one-row table over a path of one
+    /// predicate step, which is evaluated first, and the certain backward walk of such a
+    /// path, whose pairs are its result and whose storage the walk accounts for. Both keep
+    /// the live bytes they hold inside the limit. A different rule for these holdings is a
+    /// change to this function.
     pub(crate) fn admits_extra_holdings(&self) -> bool {
         self.live_room().is_none()
     }
@@ -5107,6 +5110,67 @@ pub(crate) mod owned_row_regressions {
         drop(capability);
         drop(workspace);
         assert_eq!(ledger.live.load(Ordering::Relaxed), 0);
+    }
+
+    /// Recording the nodes that bind a path holds the scan of an expression around the path
+    /// in the query's workspace: a wide filter is refused, with the workspace's own cause,
+    /// where the same filter over few operands is admitted.
+    #[test]
+    fn the_scan_for_a_stateful_filter_around_a_bound_path_is_held_by_the_workspace() {
+        let mut builder = purrdf_core::RdfDatasetBuilder::new();
+        let [s, p] = ["s", "p"].map(|name| {
+            builder
+                .intern_iri(&format!("http://example.org/{name}"))
+                .unwrap()
+        });
+        builder.push_quad(s, p, s, None).unwrap();
+        let dataset = builder.freeze().unwrap();
+        let pattern = |operands: usize| {
+            let text = format!(
+                "SELECT * WHERE {{ VALUES ?s {{ <http://example.org/s> }} \
+                 {{ ?s <http://example.org/p>+ ?x FILTER(COALESCE({})) }} }}",
+                vec!["?x"; operands].join(", ")
+            );
+            purrdf_sparql_algebra::SparqlParser::new()
+                .parse_query(&text)
+                .unwrap()
+        };
+        let enter = |operands: usize| {
+            use purrdf_sparql_algebra::{GraphPattern, Query};
+            let query = pattern(operands);
+            let Query::Select { pattern, .. } = &query else {
+                unreachable!("a SELECT was parsed")
+            };
+            let mut pending = vec![pattern];
+            let (left, right) = loop {
+                match pending
+                    .pop()
+                    .expect("the query joins its table and the group")
+                {
+                    GraphPattern::Join { left, right } => break (left, right),
+                    GraphPattern::Project { inner, .. }
+                    | GraphPattern::ProjectStar { inner, .. } => {
+                        pending.push(inner);
+                    }
+                    other => panic!("{other:?}"),
+                }
+            };
+            let mut ctx = crate::EvalCtx::new(dataset.as_ref());
+            let rows = crate::eval(left, &mut ctx).unwrap();
+            let base = QueryWorkspace::<Refusal>::control_bytes().unwrap();
+            let (workspace, _, _) = account(base + 16_384);
+            ctx.growth = workspace.capability();
+            let entered = crate::path::enter_bound_paths(&rows, right, false, &mut ctx);
+            (
+                entered,
+                workspace.take_failure().map(|cause| cause.identity),
+            )
+        };
+        let (narrow, cause) = enter(2);
+        assert!(narrow.is_ok() && cause.is_none(), "{narrow:?}");
+        let (wide, cause) = enter(4_096);
+        assert!(matches!(wide, Err(EvalError::WorkspaceStopped)), "{wide:?}");
+        assert_eq!(cause, Some(7));
     }
 
     #[test]

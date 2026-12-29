@@ -159,7 +159,19 @@ pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
     while let Some(node) = next.take().or_else(|| pending.pop()) {
         // Dropping rows must not change what a stateful expression draws for the rest. In
         // a substituted copy an `EXISTS` placeholder is judged by the body it stands for.
-        let pure = |expression| ctx.expression_is_parallel_safe(expression);
+        let pure = match node {
+            GraphPattern::LeftJoin {
+                expression: Some(expression),
+                ..
+            }
+            | GraphPattern::Filter {
+                expr: expression, ..
+            }
+            | GraphPattern::Extend { expression, .. } => {
+                ctx.expression_is_parallel_safe_admitted(expression)?
+            }
+            _ => true,
+        };
         let children: &[&GraphPattern] = match node {
             GraphPattern::Path {
                 subject: TermPattern::Variable(subject),
@@ -199,13 +211,10 @@ pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
             GraphPattern::Join { left, right } => &[&**right, &**left],
             GraphPattern::Graph { inner, .. } => &[&**inner],
             GraphPattern::Minus { left, .. } => &[&**left],
-            GraphPattern::LeftJoin {
-                left, expression, ..
-            } if expression.as_ref().is_none_or(pure) => &[&**left],
-            GraphPattern::Filter { expr, inner } if pure(expr) => &[&**inner],
-            GraphPattern::Extend {
-                inner, expression, ..
-            } if pure(expression) => &[&**inner],
+            GraphPattern::LeftJoin { left, .. } if pure => &[&**left],
+            GraphPattern::Filter { inner, .. } | GraphPattern::Extend { inner, .. } if pure => {
+                &[&**inner]
+            }
             GraphPattern::Union { arms } => {
                 for arm in arms {
                     pending
@@ -246,9 +255,10 @@ pub(crate) fn enter_bound_paths<D: DatasetView + Sync>(
 /// The join still runs as written, in the row order of the path. An inline table of
 /// several objects would reorder the derivations of a repetition-free path, so the object
 /// qualifies only for a single row. Evaluating the table first holds it while the path is
-/// evaluated, so it is done only where the execution admits holdings that save work
-/// ([`crate::WorkspaceCapability::admits_extra_holdings`]); otherwise the join keeps its
-/// operand order.
+/// evaluated. An execution that admits no holdings that save work
+/// ([`crate::WorkspaceCapability::admits_extra_holdings`]) evaluates the table first only
+/// for a single row over one predicate step, whose holdings are that row and the path's
+/// own pairs; otherwise the join keeps its operand order.
 pub(crate) fn binds_left_path<D: DatasetView + Sync>(
     left: &GraphPattern,
     right: &GraphPattern,
@@ -258,7 +268,7 @@ pub(crate) fn binds_left_path<D: DatasetView + Sync>(
         GraphPattern::Path {
             subject: TermPattern::Variable(subject),
             object: TermPattern::Variable(object),
-            ..
+            path,
         },
         GraphPattern::Values {
             variables,
@@ -279,7 +289,26 @@ pub(crate) fn binds_left_path<D: DatasetView + Sync>(
                     .all(|row| row.get(column).is_some_and(Option::is_some))
             })
     };
+    let single_row = bindings.len() == 1;
+    let reverses = binds(subject) || single_row && binds(object);
     ctx.evidence_input.is_none()
-        && ctx.growth.admits_extra_holdings()
-        && (binds(subject) || bindings.len() == 1 && binds(object))
+        && reverses
+        && (ctx.growth.admits_extra_holdings() || single_row && is_one_predicate_step(path))
+}
+
+/// Whether `path` is one predicate, in either direction, alone or under `*`, `+` or `?`.
+fn is_one_predicate_step(path: &PropertyPathExpression) -> bool {
+    fn forward(mut path: &PropertyPathExpression) -> &PropertyPathExpression {
+        while let PropertyPathExpression::Reverse(inner) = path {
+            path = inner;
+        }
+        path
+    }
+    let step = match forward(path) {
+        PropertyPathExpression::ZeroOrMore(inner)
+        | PropertyPathExpression::OneOrMore(inner)
+        | PropertyPathExpression::ZeroOrOne(inner) => forward(inner),
+        path => path,
+    };
+    matches!(step, PropertyPathExpression::NamedNode(_))
 }

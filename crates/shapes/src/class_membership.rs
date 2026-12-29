@@ -796,6 +796,11 @@ impl DatasetView for ClassMembershipView {
         Ok(self.base.resolve_term(id))
     }
 
+    /// A lookup is answered by an index or prunes storage units.
+    fn lookup_reads_every_quad(&self) -> bool {
+        false
+    }
+
     fn quads_for_pattern(
         &self,
         s: Option<TermId>,

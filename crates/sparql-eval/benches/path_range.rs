@@ -111,7 +111,7 @@ fn bench_path_endpoints(c: &mut Bench) {
     }
     // One below a power of two, repeated starts used to fill the buffer
     // after each compaction. All those starts also lead to one shared end.
-    for count in [4_095, 16_383] {
+    for count in [4_095, 16_383, 100_000] {
         let dataset = support::local_dataset(
             (0..count).map(|i| (format!("leaf{i}"), "next", "hub".to_owned())),
         );
