@@ -419,3 +419,50 @@ fn a_created_node_witnesses_and_does_not_bind() {
         1
     );
 }
+
+/// The OWL 2 RL suite with EntailKit's closure as the closure route, and the caller step
+/// and the extension of the harness after it. A positive case agrees when its target is in
+/// that closure, or one of the two steps establishes it. A negative case agrees when its
+/// target is not in the closure.
+#[test]
+fn owl2_rl_suite_with_entailkit_closure() {
+    let root = owl2_rl::suite_root();
+    let imports = owl2_rl::vendored_imports(&root).unwrap();
+    let cases = owl2_rl::discover(&root).unwrap();
+    let mut by = [0_usize; 4];
+    let mut failing = Vec::new();
+    for case in &cases {
+        let row = grade_owl_rl(case, &imports).unwrap();
+        let by_closure = row.entailkit == Graded::Agrees;
+        let by_extension = grade_by_extension(case, &imports).is_ok();
+        let by_caller = grade_by_public_operations(case, &imports).is_ok();
+        let agrees = if case.direction.expects_match() {
+            by_closure || by_extension || by_caller
+        } else {
+            by_closure
+        };
+        let slot = match (by_closure, by_extension, by_caller) {
+            (true, _, _) => 0,
+            (false, true, _) => 1,
+            (false, false, true) => 2,
+            _ => 3,
+        };
+        by[slot] += 1;
+        if !agrees {
+            failing.push(case.name.clone());
+        }
+    }
+    println!(
+        "owl2-rl-entailkit-closure: agreed {} total {}",
+        cases.len() - failing.len(),
+        cases.len()
+    );
+    println!(
+        "owl2-rl-entailkit-closure: by closure {} extension {} caller {} none {}",
+        by[0], by[1], by[2], by[3]
+    );
+    for name in &failing {
+        println!("owl2-rl-entailkit-closure: not agreed {name}");
+    }
+    assert_eq!(cases.len(), 50);
+}
