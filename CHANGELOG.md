@@ -64,6 +64,13 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   version 27, which 5.1.5 implements. No 5.1 release implements version 28. Re-measure fuel
   ceilings for such queries.
 
+### Security
+
+- The Python `parquet` extra requires `pyarrow` 26.0.1 or later. Earlier releases carry a
+  Brotli decoder with an out-of-bounds write (CVE-2026-111497). PurRDF writes Parquet with
+  its own codec and never calls that decoder. A program that installs `purrdf[parquet]` and
+  reads a Brotli-compressed file with `pyarrow` could reach it.
+
 ## [5.1.5] - 2026-12-27
 
 ### Fixed
