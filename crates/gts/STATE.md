@@ -256,6 +256,8 @@ evidence after discarding the execution result. A pending key never
 permits another send. Neither a signed receipt nor a committed state
 proves that a destination accepted an effect.
 
+The host ledger keys committed intents as the [GTS v2 invocation ABI](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P12.md#6-invocation-abi) defines, and reserves each key before any send.
+
 ## Reuse verification under an exclusive fence
 
 Use `Session::new(maximum_retained)` for repeated edits of one
