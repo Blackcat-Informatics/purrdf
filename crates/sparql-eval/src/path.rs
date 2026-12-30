@@ -1045,7 +1045,9 @@ impl<'a, D: DatasetView + Sync> PathCtx<'a, D> {
 mod account;
 mod bound;
 mod cursor;
-pub(crate) use bound::{BoundPath, binds_left_path, enter_bound_paths};
+pub(crate) use bound::{
+    BoundPath, binds_left_path, enter_bound_paths, fixed_end_path, seeds_patterns,
+};
 pub(crate) use cursor::{PathRows, eval_path};
 
 /// A resolved path endpoint: a ground dataset id, a ground term absent from the
