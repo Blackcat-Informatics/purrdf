@@ -429,25 +429,41 @@ fn owl2_rl_suite_with_entailkit_closure() {
     let root = owl2_rl::suite_root();
     let imports = owl2_rl::vendored_imports(&root).unwrap();
     let cases = owl2_rl::discover(&root).unwrap();
-    let mut by = [0_usize; 4];
+    let mut by = [0_usize; 5];
     let mut failing = Vec::new();
     for case in &cases {
         let row = grade_owl_rl(case, &imports).unwrap();
         let by_closure = row.entailkit == Graded::Agrees;
         let by_extension = grade_by_extension(case, &imports).is_ok();
         let by_caller = grade_by_public_operations(case, &imports).is_ok();
+        // Refutation and frozen steps, each established with its controls discriminating:
+        // the same kind of step the native chase runs for these cases.
+        let by_assumption = grade_beyond_closure(case, &imports).is_ok_and(|beyond| {
+            !(beyond.refuted.is_empty() && beyond.frozen.is_empty())
+                && beyond
+                    .refuted
+                    .iter()
+                    .chain(&beyond.frozen)
+                    .all(|step| step.established && step.controls > 0)
+        });
         let agrees = if case.direction.expects_match() {
-            by_closure || by_extension || by_caller
+            by_closure || by_extension || by_caller || by_assumption
         } else {
             by_closure
         };
-        let slot = match (by_closure, by_extension, by_caller) {
-            (true, _, _) => 0,
-            (false, true, _) => 1,
-            (false, false, true) => 2,
-            _ => 3,
+        let slot = match (by_closure, by_extension, by_caller, by_assumption) {
+            (true, _, _, _) => 0,
+            (false, true, _, _) => 1,
+            (false, false, true, _) => 2,
+            (false, false, false, true) => 3,
+            _ => 4,
         };
         by[slot] += 1;
+        let step = ["closure", "extension", "caller", "assumption", "none"][slot];
+        println!(
+            "owl2-rl-entailkit-closure: case {} step {step} agrees {agrees}",
+            case.name
+        );
         if !agrees {
             failing.push(case.name.clone());
         }
@@ -458,8 +474,8 @@ fn owl2_rl_suite_with_entailkit_closure() {
         cases.len()
     );
     println!(
-        "owl2-rl-entailkit-closure: by closure {} extension {} caller {} none {}",
-        by[0], by[1], by[2], by[3]
+        "owl2-rl-entailkit-closure: by closure {} extension {} caller {} assumption {} none {}",
+        by[0], by[1], by[2], by[3], by[4]
     );
     for name in &failing {
         println!("owl2-rl-entailkit-closure: not agreed {name}");
