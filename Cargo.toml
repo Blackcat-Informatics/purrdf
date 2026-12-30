@@ -132,6 +132,8 @@ purrdf-zstd = { path = "crates/zstd", version = "6.0.0" }
 # default feature `std` adds the implementations for `String`, `std::io::Error`
 # and the other standard-library types, and `io_error`. A crate that is `no_std`
 # itself takes it without that feature unless it uses that part.
+# The reasoning engine the unpublished conformance harness compares closures with.
+entailkit = { git = "https://github.com/Blackcat-Informatics/entailkit", rev = "5e8fbdc195734b34ee1fe9a3dd45d57526fb0604" }
 thin-rust-args = "0.1.0"
 thin-rust-error = { version = "0.1.0", default-features = false }
 # The counting allocator and measurement windows of tests, benches and examples.

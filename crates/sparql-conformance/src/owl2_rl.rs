@@ -1045,6 +1045,38 @@ fn parse(path: &Path, base: &str) -> Result<std::sync::Arc<purrdf_core::RdfDatas
         .map_err(|e| format!("RDF/XML parse of {}: {e}", path.display()))
 }
 
+/// The premise, the target and the support documents of `case`.
+///
+/// # Errors
+///
+/// Returns a message if a document does not parse or its import closure is refused.
+pub fn documents(
+    case: &RlCase,
+    imports: &purrdf_entail::ImportMap,
+) -> Result<
+    (
+        std::sync::Arc<purrdf_core::RdfDataset>,
+        std::sync::Arc<purrdf_core::RdfDataset>,
+        purrdf_entail::ImportMap,
+    ),
+    String,
+> {
+    let base = format!("http://example.org/w3c-owl2-rl/{}", case.name);
+    let premise = parse(&case.premise, &base)?;
+    let target = parse(&case.target, &base)?;
+    // `imports` is the corpus's POOL of vendored support documents, keyed by ontology IRI;
+    // the upstream manifest names a case's support documents per case, so a case is handed
+    // exactly the ones its own `owl:imports` closure reaches. Handing every case the whole
+    // pool would be supplying documents its premise never names, which the service
+    // refuses (`EntailError::UnreachedImport`) rather than silently ignoring.
+    let mut own = purrdf_entail::ImportMap::default();
+    for (iri, document) in imports.closure(&premise).documents() {
+        own.try_insert(iri.clone(), std::sync::Arc::clone(document))
+            .map_err(|error| format!("OWL-RL import closure: {error}"))?;
+    }
+    Ok((premise, target, own))
+}
+
 /// Answer one case, through the library's conclusion-directed entailment service.
 ///
 /// This harness owns **no** reasoning of its own. It parses two documents and hands
@@ -1093,19 +1125,7 @@ pub fn certify(
     case: &RlCase,
     imports: &purrdf_entail::ImportMap,
 ) -> Result<EntailmentCertificate, String> {
-    let base = format!("http://example.org/w3c-owl2-rl/{}", case.name);
-    let premise = parse(&case.premise, &base)?;
-    let target = parse(&case.target, &base)?;
-    // `imports` is the corpus's POOL of vendored support documents, keyed by ontology IRI;
-    // the upstream manifest names a case's support documents per case, so a case is handed
-    // exactly the ones its own `owl:imports` closure reaches. Handing every case the whole
-    // pool would be supplying documents its premise never names, which the service
-    // refuses (`EntailError::UnreachedImport`) rather than silently ignoring.
-    let mut own = purrdf_entail::ImportMap::default();
-    for (iri, document) in imports.closure(&premise).documents() {
-        own.try_insert(iri.clone(), std::sync::Arc::clone(document))
-            .map_err(|error| format!("OWL-RL import closure: {error}"))?;
-    }
+    let (premise, target, own) = documents(case, imports)?;
     purrdf_entail::entails(&premise, &target, purrdf_entail::Regime::OwlRl, &own)
         .map_err(|e| format!("OWL-RL entailment: {e}"))
 }

@@ -30,6 +30,163 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9eb1aa714776b75c7e67e1da744b81a129b3ff919c8712b5e1b32252c1f07cc7"
 
 [[package]]
+name = "entailkit"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-chase",
+ "entailkit-contract",
+ "entailkit-core",
+ "entailkit-datalog",
+ "entailkit-entailment",
+ "entailkit-evidence",
+ "entailkit-ir",
+ "entailkit-kernel",
+ "entailkit-session",
+ "entailkit-terms",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "entailkit-chase"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-core",
+ "entailkit-datalog",
+ "entailkit-evidence",
+ "entailkit-ir",
+ "entailkit-relations",
+ "entailkit-terms",
+]
+
+[[package]]
+name = "entailkit-contract"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-core",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "entailkit-core"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "thin-rust-error",
+ "thin-rust-sha2",
+]
+
+[[package]]
+name = "entailkit-datalog"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-core",
+ "entailkit-evidence",
+ "entailkit-ir",
+ "entailkit-relations",
+ "entailkit-terms",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "entailkit-entailment"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-core",
+ "entailkit-datalog",
+ "entailkit-evidence",
+ "entailkit-ir",
+ "entailkit-rdf",
+ "entailkit-terms",
+ "entailkit-theories",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "entailkit-evidence"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-core",
+ "entailkit-ir",
+ "entailkit-terms",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "entailkit-ir"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-contract",
+ "entailkit-core",
+ "entailkit-terms",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "entailkit-kernel"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-core",
+ "entailkit-evidence",
+ "entailkit-ir",
+ "entailkit-terms",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "entailkit-rdf"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-core",
+ "entailkit-ir",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "entailkit-relations"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-core",
+ "entailkit-terms",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "entailkit-session"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-core",
+ "entailkit-evidence",
+]
+
+[[package]]
+name = "entailkit-terms"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "entailkit-core",
+ "thin-rust-error",
+]
+
+[[package]]
+name = "entailkit-theories"
+version = "0.1.2"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=5e8fbdc195734b34ee1fe9a3dd45d57526fb0604#5e8fbdc195734b34ee1fe9a3dd45d57526fb0604"
+dependencies = [
+ "thin-rust-error",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -681,6 +838,7 @@ dependencies = [
 name = "purrdf-sparql-conformance"
 version = "6.0.0"
 dependencies = [
+ "entailkit",
  "purrdf",
  "purrdf-cdt",
  "purrdf-conformance-kit",
@@ -964,9 +1122,15 @@ dependencies = [
 
 [[package]]
 name = "thin-rust-error"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95150ff6ccb431f48904717b4c12e031aa370882f40e3995a3e9411289df9a7e"
+
+[[package]]
+name = "thin-rust-sha2"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7799c10efcbe003c7270d5bafcec00140090c136519ce1c25c8d79551200ff11"
+checksum = "933ce5ddf95acb389a8f9ac61ef3c60eb8fc973dab719a5899e1f959d65f086a"
 
 [[package]]
 name = "unicode-ident"
