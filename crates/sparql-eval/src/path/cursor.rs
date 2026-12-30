@@ -130,13 +130,6 @@ fn walk_reach<D: DatasetView + Sync>(
     }
     let reached = reach(ROOT_OP, node, forward, ctx)?;
     let mut nodes = PathBag::new(&ctx.growth);
-    if let Some(walk) = ctx.walk {
-        let bytes = reached.iter().count() as u64 * 2 * size_of::<D::Id>() as u64;
-        if !walk.admits(&ctx.growth, bytes) {
-            expire_completed_root(ctx, node, forward);
-            return Ok(nodes);
-        }
-    }
     for &node in reached.iter() {
         nodes.push(node, reached.evidence.get(&node).cloned(), &ctx.growth)?;
     }
@@ -187,12 +180,11 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
 ///   [`DatasetView::len_hint`]. A view without a size hint or indexed counts of
 ///   each graph is walked forward.
 ///
-/// The speculative walk is not begun where the execution may not hold storage beyond its
-/// records ([`crate::WorkspaceCapability::admits_extra_holdings`]), since the pairs are held
-/// while the forward evaluation reads them. The certain walk is begun there too: its pairs
-/// are the result, and it is given up when the live-byte room runs short. Neither is begun
-/// where finding the objects alone would take more lookups than the fuel admits. The walk runs on a context of its own; that context, with
-/// every reverse set and memo it holds, is released before the forward walk begins.
+/// Neither walk is begun where the execution may not hold storage beyond its records
+/// ([`crate::WorkspaceCapability::admits_extra_holdings`]), so none is begun under a
+/// live-byte limit, nor where finding the objects alone would take more lookups than the
+/// fuel admits. The walk runs on a context of its own; that context, with every reverse set
+/// and memo it holds, is released before the forward walk begins.
 ///
 /// The pairs are sorted by subject and then object. For a path without repetition that
 /// is the forward order only where each subject has one object, so where the path's own
@@ -205,10 +197,10 @@ fn backward<D: DatasetView + Sync>(
     let Some(objects) = &bounds.objects else {
         return Ok(None);
     };
+    let certain = objects.len() == 1 && ctx.program.is_one_predicate_step();
     // Under a live-byte limit no walk back is begun. Its retained pairs cannot be bounded
     // before the walk runs, and a walk that is refused partway can leave the limit's
     // denial standing for the forward evaluation, so the forward path answers instead.
-    let certain = objects.len() == 1 && ctx.program.is_one_predicate_step();
     if !ctx.growth.admits_extra_holdings()
         || bounds
             .subjects
@@ -241,10 +233,6 @@ fn backward<D: DatasetView + Sync>(
         }
         (ctx.begin_walk(allowance), Some(quads))
     };
-    walk.check_room(&ctx.growth);
-    if walk.given_up() {
-        return Ok(None);
-    }
     let found = walk_back(ctx, bag, objects, &walk);
     let outcome = ctx.end_walk(&walk, quads);
     let mut pairs = found?;
@@ -303,19 +291,9 @@ fn predecessors<D: DatasetView + Sync>(
             continue;
         }
         for &subject in walk_reach(ctx, bag, object, false)?.iter() {
-            let pair_bytes = 2 * size_of::<D::Id>() as u64;
-            if ctx
-                .walk
-                .is_some_and(|walk| !walk.admits(&ctx.growth, pair_bytes))
-            {
-                return Ok(pairs);
-            }
             pairs.push((subject, object))?;
         }
         ctx.storage.check()?;
-        if let Some(walk) = ctx.walk {
-            walk.check_room(&ctx.growth);
-        }
     }
     Ok(pairs)
 }

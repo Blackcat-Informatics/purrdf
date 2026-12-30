@@ -2000,12 +2000,18 @@ fn a_pack_walks_a_longer_path_back_from_its_bound_end() {
         let Ok(result) = outcome.into_complete() else {
             panic!("{query}: incomplete")
         };
-        (used, rendered(&solutions(result).1).len())
+        let mut found = rendered(&solutions(result).1);
+        found.sort();
+        (used, found)
     };
     let bound = select("VALUES ?x { ex:hub } ?s ex:into/ex:to ?x");
     let whole = select("VALUES ?x { ex:hub } { SELECT ?s ?x WHERE { ?s ex:into/ex:to ?x } }");
-    assert_eq!(over_pack(&bound), fuel(&dataset, &bound));
-    assert!(over_pack(&bound).0 < over_pack(&whole).0);
+    let (used, found) = over_pack(&bound);
+    let mut expected = rows(&dataset, &bound);
+    expected.sort();
+    assert_eq!(found, expected);
+    assert_eq!(used, fuel(&dataset, &bound).0);
+    assert!(used < over_pack(&whole).0);
 }
 
 /// Without indexed counts the scope is counted by reading it, before a strategy is chosen.
@@ -2106,6 +2112,41 @@ fn a_cancellation_ends_the_read_for_the_bound_starts() {
     );
     let reads = view.reads.load(Ordering::Relaxed);
     assert!((100..=101).contains(&reads), "{reads} quads read");
+}
+
+/// A quad outside the active graph polls the stop signal too, in the count of the scope and
+/// in the read of its nodes: over a view without an index, both read it.
+#[test]
+fn a_cancellation_among_the_quads_of_another_graph_ends_the_read() {
+    let mut builder = RdfDatasetBuilder::new();
+    let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
+    let [next, other] = ["next", "other"].map(&mut node);
+    let nodes: Vec<_> = (0..8_001).map(|index| node(&format!("n{index}"))).collect();
+    builder.push_quad(nodes[0], next, nodes[1], None).unwrap();
+    for pair in nodes.windows(2) {
+        builder
+            .push_quad(pair[0], next, pair[1], Some(other))
+            .unwrap();
+    }
+    let dataset = builder.freeze().unwrap();
+    // One start is counted against the scope first; several are found in one read.
+    for starts in ["ex:n0", "ex:n0 ex:n1"] {
+        let query = select(&format!("VALUES ?s {{ {starts} }} ?s ex:unknown* ?x"));
+        let complete = rows_of_view(
+            &ReadCounting::scanning(&dataset),
+            &query,
+            &QueryGovernors::METERED,
+        );
+        assert_eq!(complete, Some(rows(&dataset, &query)), "{starts}");
+
+        let flag = CancellationFlag::new();
+        let mut view = ReadCounting::scanning(&dataset);
+        view.cancel = Some((100, flag.clone()));
+        let governors = QueryGovernors::METERED.with_stop_signal(Arc::new(flag));
+        assert_eq!(rows_of_view(&view, &query, &governors), None, "{starts}");
+        let reads = view.reads.load(Ordering::Relaxed);
+        assert!((100..=101).contains(&reads), "{starts}: {reads} quads read");
+    }
 }
 
 /// The rows a `SERVICE` returns bind the end of a path as any other operand does. Its
