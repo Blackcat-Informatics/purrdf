@@ -247,6 +247,19 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   path needs the same. The governor profile version is 29, because a query whose path has
   a bound end performs a different number of charged events, in either direction, from
   version 28. Re-measure fuel ceilings for such queries.
+- Triple patterns beside a property path with one fixed end are looked up at the nodes the
+  path reaches. Before, `ex:part ex:partOf+ ?x . ?x ex:mass ?m` read every mass of the
+  graph, because the patterns of a block are joined before its paths, so a SHACL constraint
+  with such a query took time quadratic in the number of focus nodes. The same holds for an
+  end fixed by `$this`, and for a start fixed by an inline table of one term or by
+  `LATERAL`. Where the path reaches more nodes than the most selective connected pattern is
+  estimated to match, the patterns are evaluated on their own as before. Solutions are equal
+  as a multiset. Their sequence, and `LIMIT` and `OFFSET` without `ORDER BY`, may differ, and so
+  may an order-sensitive aggregate over them (`SUM`, `AVG`, `SAMPLE`, `GROUP_CONCAT`): an
+  `ORDER BY` on the query does not stabilize such an aggregate, and an `ORDER BY` inside `FOLD`
+  does so only where its keys leave no ties. An execution that collects evidence or has a
+  live-byte limit is unchanged. The governor
+  profile version is 30, because such a query performs fewer charged events.
 - Breaking: the help text and the usage errors of the `purrdf` command have new
   wording. Command names, options, exit statuses and the stream each text goes to are
   the same. Migration: a script that compares the text of a usage error reads

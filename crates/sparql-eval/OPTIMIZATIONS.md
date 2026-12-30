@@ -81,6 +81,26 @@ contract; this file covers cost.
   when a left solution leaves the endpoint unbound, when the path stands below a projection, a
   `LIMIT`, a grouping or in an `EXISTS`, and when the execution collects evidence.
 
+- **Patterns beside a fixed path end.** The parser joins the paths of a block after its
+  triple patterns, wherever they were written. In `ex:part ex:partOf+ ?x . ?x ex:mass ?m`
+  the patterns on their own read every mass of the graph. Where one end of the path is an
+  IRI or a literal, or its start is an inline table of one term, and a pattern holds the
+  variable at the other end, the path is walked first. That walk takes the same work in
+  either order. The patterns are then looked up at the nodes it reached, unless the nodes
+  outnumber the estimated rows of the most selective pattern that shared variables connect
+  to the path. In that case the patterns are evaluated on their own and joined as before.
+  A variable bound before the evaluation, such as `$this` in a SHACL constraint, fixes an
+  end as well. Pre-binding joins each leaf with a table of one row that restores the
+  variable; the table beside the patterns is left out where the path side already holds its
+  values or a projection hides them.
+  The choice changes the sequence of rows, and with it `LIMIT` and `OFFSET` without `ORDER
+  BY`, as a different join order does; the solutions are equal as a multiset. An
+  order-sensitive aggregate (`SUM`, `AVG`, `SAMPLE`, `GROUP_CONCAT`) over the rows can differ,
+  because a query-level `ORDER BY` does not fix its input order; an `ORDER BY` inside `FOLD`
+  fixes it only where its keys leave no ties. An execution
+  that collects evidence or has a live-byte limit keeps the patterns first
+  (`benches/path_range.rs`, group `path_endpoints`).
+
 - **Ordered subject joins.** Each dependent arm can offer a cursor
   over the driver's subject interval. If the view declines that range,
   the evaluator opens the arm for one driver subject at a time. This
