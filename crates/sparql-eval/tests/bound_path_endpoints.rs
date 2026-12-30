@@ -2126,15 +2126,16 @@ fn a_cancellation_ends_the_read_for_the_bound_starts() {
     assert!((100..=101).contains(&reads), "{reads} quads read");
 }
 
-/// One edge in each of the graphs `one` and `two`, beside 8,000 in the graph `other`.
+/// A chain of two edges, the first in the graph `one` and the second in `two`, beside 8,000
+/// edges in the graph `other`.
 fn two_small_graphs_beside_a_large_one() -> Arc<RdfDataset> {
     let mut builder = RdfDatasetBuilder::new();
     let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
     let [next, one, two, other] = ["next", "one", "two", "other"].map(&mut node);
     let nodes: Vec<_> = (0..8_001).map(|index| node(&format!("n{index}"))).collect();
-    for graph in [one, two] {
+    for (edge, graph) in nodes.windows(2).zip([one, two]) {
         builder
-            .push_quad(nodes[0], next, nodes[1], Some(graph))
+            .push_quad(edge[0], next, edge[1], Some(graph))
             .unwrap();
     }
     for pair in nodes.windows(2) {

@@ -141,6 +141,9 @@ no per-quad allocation and no term-string clones. Its surface:
   an object reads every quad of the view. The default is `true`. A backend that overrides
   `quads_for_pattern` with an index overrides this with `false`; otherwise a property path
   with several bound starts can read the active graph where a few lookups suffice.
+  A path reads a merged default graph with one lookup in each of its graphs, so a view
+  without an index reads all its quads once for each graph. The evaluator checks for
+  cancellation at the quads a lookup yields, and not at those the view filters out.
 
 Statement-layer reads retain the same local identity and graph scope.
 `reifier_quads_for_target` selects an exact triple term;
