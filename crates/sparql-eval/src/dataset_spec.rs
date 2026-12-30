@@ -353,4 +353,35 @@ impl<I: ViewTermId> GraphScope<I> {
             }
         }
     }
+
+    /// Visit every quad of this scope over a view whose every lookup reads all its quads
+    /// ([`DatasetView::lookup_reads_every_quad`]): the quads are read once, however many
+    /// graphs the scope merges, and each quad in it is visited once. The visit ends, with
+    /// no further quad read, when `f` breaks, or when `stopped` answers true at a quad
+    /// outside the scope, which `f` does not see.
+    pub(crate) fn scan<D: DatasetView<Id = I>>(
+        &self,
+        dataset: &D,
+        stopped: impl Fn() -> bool,
+        mut f: impl FnMut(QuadIds<I>) -> ControlFlow<()>,
+    ) {
+        for q in dataset.quads() {
+            let ended = if self.holds(q.g) {
+                f(q).is_break()
+            } else {
+                stopped()
+            };
+            if ended {
+                return;
+            }
+        }
+    }
+
+    /// Whether a quad in `graph` is in this scope. A merged list is sorted.
+    fn holds(&self, graph: Option<I>) -> bool {
+        match self {
+            Self::One(only) => only.matches(graph),
+            Self::Merge(graphs) => graph.is_some_and(|id| graphs.binary_search(&id).is_ok()),
+        }
+    }
 }

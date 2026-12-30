@@ -10,9 +10,9 @@
 //! The walk back from bound objects runs on a context of its own, with its own storage and
 //! memo, and enters every probe, machine step, edge and frontier entry in a [`Walk`]
 //! account instead of charging the query. It is given up once its edges exceed the fuel
-//! that remains, or once the live bytes it holds leave too little room under the live-byte
-//! limit; its storage is then released before the forward walk begins. A walk that
-//! completes is kept, and the query is then charged its edges in one charge.
+//! that remains; its storage is then released before the forward walk begins. A walk that
+//! completes is kept, and the query is then charged its edges in one charge. Under a
+//! live-byte limit no walk back is begun.
 //!
 //! A certain walk has no work allowance: it does no more than the walk over the whole
 //! relation would, but for two lookups at most in each graph of the scope where the step
@@ -26,6 +26,7 @@
 //! `RdfDataset` builds each order once, over all of its quads, on the first lookup that
 //! needs it, and holds it for the life of the dataset.
 
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::{DatasetView, PathCtx};
@@ -33,21 +34,12 @@ use super::{DatasetView, PathCtx};
 /// How many quads the scope count reads between polls of the stop signal.
 const POLL_EVERY: u64 = 1024;
 
-/// How many units of work a walk does between checks of the live-byte room.
-const ROOM_EVERY: u64 = 64;
-
-/// Live bytes a walk keeps free beyond twice what it holds: room for the next growth of
-/// the largest structure it holds, and for the fixed controls a new one admits.
-const ROOM_MARGIN: u64 = 4096;
-
 /// The account of one walk back: its work, its edges and whether it is given up.
 pub(super) struct Walk {
     /// The work at which the walk is given up.
     allowance: u64,
     /// The edges the query's fuel admitted when the walk began.
     fuel_room: u64,
-    /// The live-byte room when the walk began; `None` without a live-byte limit.
-    live_room: Option<u64>,
     work: AtomicU64,
     edges: AtomicU64,
     given_up: AtomicBool,
@@ -57,8 +49,8 @@ pub(super) struct Walk {
 pub(super) enum Speculation {
     /// Its result is kept, and the query has been charged for it.
     Kept,
-    /// It passed its allowance, the fuel or the live-byte room that remains, or the
-    /// scope's size. The query was charged nothing, and its storage is released.
+    /// It passed its allowance, the fuel that remains or the scope's size. The query was
+    /// charged nothing, and its storage is released.
     GivenUp,
     /// The query's budget refused the charge. Nothing it found may be used.
     Refused,
@@ -75,42 +67,12 @@ impl Walk {
         self.given_up.store(true, Ordering::Relaxed);
     }
 
-    /// Enter `units` of work, and give the walk up once it passes its allowance or holds
-    /// too much of the live-byte room.
-    pub(super) fn note(&self, units: u64, growth: &crate::WorkspaceCapability) {
+    /// Enter `units` of work, and give the walk up once it passes its allowance.
+    pub(super) fn note(&self, units: u64) {
         let before = self.work.fetch_add(units, Ordering::Relaxed);
-        let work = before.saturating_add(units);
-        if work > self.allowance {
-            self.give_up();
-        } else if before / ROOM_EVERY != work / ROOM_EVERY {
-            self.check_room(growth);
-        }
-    }
-
-    /// Give the walk up when the live bytes it holds leave less room than it may need to
-    /// grow once more.
-    pub(super) fn check_room(&self, growth: &crate::WorkspaceCapability) {
-        let (Some(start), Some(room)) = (self.live_room, growth.live_room()) else {
-            return;
-        };
-        let held = start.saturating_sub(room);
-        if room < held.saturating_mul(2).saturating_add(ROOM_MARGIN) {
+        if before.saturating_add(units) > self.allowance {
             self.give_up();
         }
-    }
-
-    /// Whether the live-byte room admits `bytes` more before the walk grows. When it does
-    /// not, the walk gives up here, before the growth, so the refusal is never the query's
-    /// denial and the query takes its forward evaluation.
-    pub(super) fn admits(&self, growth: &crate::WorkspaceCapability, bytes: u64) -> bool {
-        let Some(room) = growth.live_room() else {
-            return true;
-        };
-        if room >= bytes.saturating_add(ROOM_MARGIN) {
-            return true;
-        }
-        self.give_up();
-        false
     }
 
     /// Enter one edge. Returns `false`, giving the walk up, once its edges exceed the fuel
@@ -137,6 +99,20 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
             return size >= quads;
         }
         let mut counted = 0_u64;
+        if self.dataset.lookup_reads_every_quad() {
+            self.scope.scan(
+                self.dataset,
+                || self.halted(),
+                |_| {
+                    counted += 1;
+                    if counted == quads || self.halted() {
+                        return ControlFlow::Break(());
+                    }
+                    ControlFlow::Continue(())
+                },
+            );
+            return counted == quads && !self.halted();
+        }
         for graph in self.scope.graphs() {
             if self.halted() {
                 return false;
@@ -179,7 +155,6 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         Walk {
             allowance,
             fuel_room: self.fuel_room(),
-            live_room: self.growth.live_room(),
             work: AtomicU64::new(0),
             edges: AtomicU64::new(0),
             given_up: AtomicBool::new(false),
@@ -198,7 +173,7 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         let Some(walk) = self.walk else {
             return true;
         };
-        walk.note(self.scope.graphs().len() as u64, &self.growth);
+        walk.note(self.scope.graphs().len() as u64);
         !walk.given_up()
     }
 

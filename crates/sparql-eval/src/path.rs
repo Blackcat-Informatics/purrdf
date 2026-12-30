@@ -66,7 +66,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[cfg(test)]
 use purrdf_core::TermValue;
-use purrdf_core::{DatasetView, TermId, TermRef, ViewTermId};
+use purrdf_core::{DatasetView, QuadIds, TermId, TermRef, ViewTermId};
 use purrdf_sparql_algebra::{NegatedPathElement, PropertyPathExpression, TermPattern, Variable};
 
 #[cfg(test)]
@@ -926,12 +926,7 @@ struct PathCtx<'a, D: DatasetView + Sync> {
 impl<D: DatasetView + Sync> PathCtx<'_, D> {
     /// Retain the original matched edge's declaration at the actual leaf read.
     /// Failure stops this traversal before any endpoint can be published.
-    fn insert_claim(
-        &self,
-        out: &mut PathSet<D::Id>,
-        quad: &purrdf_core::QuadIds<D::Id>,
-        target: D::Id,
-    ) {
+    fn insert_claim(&self, out: &mut PathSet<D::Id>, quad: &QuadIds<D::Id>, target: D::Id) {
         let evidence = match &self.evidence_input {
             Some(input) => match input.claim(quad, &self.growth) {
                 Ok(evidence) => evidence,
@@ -962,7 +957,7 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
             return false;
         }
         if let Some(walk) = self.walk {
-            walk.note(self.storage.take_moves() + 1, &self.growth);
+            walk.note(self.storage.take_moves() + 1);
             return self.defer_candidate(walk);
         }
         let Some(state) = self.governors.as_ref() else {
@@ -989,7 +984,7 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
     #[inline]
     fn note_work(&self, units: usize) {
         if let Some(walk) = self.walk {
-            walk.note(self.storage.take_moves() + units as u64, &self.growth);
+            walk.note(self.storage.take_moves() + units as u64);
         }
     }
 
@@ -1159,8 +1154,9 @@ fn node_universe<D: DatasetView + Sync>(
     // exactly like a frontier expansion. Stopping early yields a smaller universe, hence
     // a subset of the true solutions: a sound lower bound. The scan ends at the first
     // refused charge: the one quad it reads without a charge is the quad whose charge is
-    // refused.
-    ctx.scope.for_each_quad(ctx.dataset, None, None, None, |q| {
+    // refused. Where every lookup reads the whole view, a quad outside the scope polls the
+    // stop signal and is not charged.
+    let visit = |q: QuadIds<D::Id>| {
         if !ctx.charge_candidate() {
             return ControlFlow::Break(());
         }
@@ -1170,7 +1166,13 @@ fn node_universe<D: DatasetView + Sync>(
             }
         }
         ControlFlow::Continue(())
-    });
+    };
+    if ctx.dataset.lookup_reads_every_quad() {
+        ctx.scope.scan(ctx.dataset, || ctx.halted(), visit);
+    } else {
+        ctx.scope
+            .for_each_quad(ctx.dataset, None, None, None, visit);
+    }
     ctx.storage.check()?;
     Ok(out)
 }

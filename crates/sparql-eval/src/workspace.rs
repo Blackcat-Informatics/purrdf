@@ -2006,11 +2006,9 @@ impl WorkspaceCapability {
     /// bound nodes it needs: true without a live-byte limit. It decides the two such
     /// holdings of a path with a bound end, evaluating a table before the path it binds and
     /// keeping the pairs of a completed walk back for the forward evaluation. With a limit
-    /// neither is taken in general. The one exception is a one-row table over a path of one
-    /// predicate step, which is evaluated first, and the certain backward walk of such a
-    /// path, whose pairs are its result and whose storage the walk accounts for. Both keep
-    /// the live bytes they hold inside the limit. A different rule for these holdings is a
-    /// change to this function.
+    /// no path is walked back, and a table is evaluated first only where it has one row and
+    /// the path is one predicate step. A different rule for these holdings is a change to
+    /// this function.
     pub(crate) fn admits_extra_holdings(&self) -> bool {
         self.live_room().is_none()
     }
