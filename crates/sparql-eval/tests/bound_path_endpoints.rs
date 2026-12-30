@@ -15,17 +15,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use purrdf_core::{
-    DatasetView, GraphMatch, InMemoryPageProvider, PagedDataset, QuadIds, QuadProbePlan,
-    RdfDataset, RdfDatasetBuilder, RdfLiteral, RdfStoreCapabilities, ResourceDimension,
-    SparqlEngine, SparqlRequest, TermId, TermValue, TrippedGovernor,
+    DatasetView, GraphMatch, InMemoryPageProvider, PackBuilder, PackView, PagedDataset, QuadIds,
+    QuadProbePlan, RdfDataset, RdfDatasetBuilder, RdfLiteral, RdfStoreCapabilities,
+    ResourceDimension, SparqlEngine, SparqlRequest, TermId, TermValue, TrippedGovernor,
 };
 use purrdf_sparql_algebra::{
     Chain, Child, GraphPattern, GroundTerm, NamedNode, PropertyPathExpression, TermPattern,
     Variable,
 };
 use purrdf_sparql_eval::{
-    EvalCtx, EvalError, EvalOptions, GovernorState, NativeSparqlEngine, PartialAnswers,
-    QueryGovernors, QueryOptions, eval,
+    CancellationFlag, EvalCtx, EvalError, EvalOptions, GovernorState, NativeSparqlEngine,
+    PartialAnswers, QueryGovernors, QueryOptions, RemoteError, ResolvedBindings, ServiceRequest,
+    ServiceResolver, eval,
 };
 use purrdf_testkit::rng::SplitMix64;
 use support::{EX, part_trees, render_cell, solutions};
@@ -988,6 +989,10 @@ fn a_stateful_filter_inside_lateral_sees_the_rows_of_the_whole_relation() {
 struct ReadCounting {
     inner: Arc<RdfDataset>,
     indexed_counts: bool,
+    /// Each lookup reads every quad and filters them, as the trait's default does.
+    scanning: bool,
+    /// Cancelled at the read of this number.
+    cancel: Option<(usize, CancellationFlag)>,
     reads: AtomicUsize,
     lookups: AtomicUsize,
 }
@@ -997,13 +1002,55 @@ impl ReadCounting {
         Self {
             inner: Arc::clone(inner),
             indexed_counts: true,
+            scanning: false,
+            cancel: None,
             reads: AtomicUsize::new(0),
             lookups: AtomicUsize::new(0),
         }
     }
 
+    /// A view with neither indexes nor indexed counts.
+    fn scanning(inner: &Arc<RdfDataset>) -> Self {
+        Self {
+            indexed_counts: false,
+            scanning: true,
+            ..Self::new(inner)
+        }
+    }
+
+    /// The quads of a lookup, each quad read on the way counted.
+    fn matching(
+        &self,
+        s: Option<TermId>,
+        p: Option<TermId>,
+        o: Option<TermId>,
+        g: GraphMatch,
+    ) -> impl Iterator<Item = QuadIds> + '_ {
+        self.look_up();
+        let every = self.scanning.then(|| {
+            DatasetView::quads(self).filter(move |quad| {
+                s.is_none_or(|id| quad.s == id)
+                    && p.is_none_or(|id| quad.p == id)
+                    && o.is_none_or(|id| quad.o == id)
+                    && g.matches(quad.g)
+            })
+        });
+        let indexed = (!self.scanning).then(|| {
+            DatasetView::quads_for_pattern(&*self.inner, s, p, o, g).inspect(|_| self.count())
+        });
+        every
+            .into_iter()
+            .flatten()
+            .chain(indexed.into_iter().flatten())
+    }
+
     fn count(&self) {
-        self.reads.fetch_add(1, Ordering::Relaxed);
+        let read = self.reads.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some((at, flag)) = &self.cancel
+            && read == *at
+        {
+            flag.cancel();
+        }
     }
 
     fn look_up(&self) {
@@ -1035,8 +1082,11 @@ impl DatasetView for ReadCounting {
         o: Option<TermId>,
         g: GraphMatch,
     ) -> impl Iterator<Item = QuadIds> + '_ {
-        self.look_up();
-        DatasetView::quads_for_pattern(&*self.inner, s, p, o, g).inspect(|_| self.count())
+        self.matching(s, p, o, g)
+    }
+
+    fn lookup_reads_every_quad(&self) -> bool {
+        self.scanning
     }
 
     fn term_id_by_value(&self, value: &TermValue) -> Result<Option<Self::Id>, Self::ReadError> {
@@ -1071,15 +1121,13 @@ impl DatasetView for ReadCounting {
 
     fn quads_for_pattern_with_plan(
         &self,
-        plan: &QuadProbePlan,
+        _plan: &QuadProbePlan,
         s: Option<TermId>,
         p: Option<TermId>,
         o: Option<TermId>,
         g: GraphMatch,
     ) -> impl Iterator<Item = QuadIds> + '_ {
-        self.look_up();
-        DatasetView::quads_for_pattern_with_plan(&*self.inner, plan, s, p, o, g)
-            .inspect(|_| self.count())
+        self.matching(s, p, o, g)
     }
 
     fn cardinality_estimate(
@@ -1300,12 +1348,15 @@ fn select(body: &str) -> String {
 
 /// The live-byte peak `query` reports under a limit far above it. A query that makes no
 /// choice by the room it has completes under a limit of exactly its peak.
-fn live_peak(dataset: &Arc<RdfDataset>, query: &str) -> u64 {
+fn live_peak<D>(view: &D, query: &str) -> u64
+where
+    D: DatasetView<ReadError = std::convert::Infallible> + Sync,
+{
     let engine = NativeSparqlEngine::new();
     let prepared = engine.prepare_query(query, None).unwrap();
     engine
         .query_prepared_governed_view(
-            dataset.as_ref(),
+            view,
             &prepared,
             &[],
             &QueryOptions::EMPTY,
@@ -1324,6 +1375,39 @@ fn hub(side: usize) -> Arc<RdfDataset> {
             .map(move |subject| (format!("s{subject}"), "into", format!("m{middle}")))
             .chain([(format!("m{middle}"), "to", "hub".to_owned())])
     }))
+}
+
+/// Under a live-byte limit a path with a bound end is evaluated forward, so no limit can make
+/// a larger limit stop a query that a smaller one completes. The query has two bound ends
+/// and a single bound object under `*` and `?`, the shapes that a walk back would take
+/// without a limit.
+#[test]
+fn a_larger_live_byte_limit_never_stops_a_query_a_smaller_one_completes() {
+    let data = support::local_dataset(
+        (0..3_000).map(|index| (format!("s{index}"), "to", "hub".to_owned())),
+    );
+    for path in ["ex:to+", "ex:to?"] {
+        let query = select(&format!(
+            "VALUES (?s ?x) {{ (ex:s1 ex:hub) (ex:s2 ex:hub) }} ?s {path} ?x"
+        ));
+        let peak = live_peak(&*data, &query);
+        let expected = rows_in_bytes(&data, &query, ROOM).expect("room for every row");
+        assert_eq!(expected.len(), 2, "{path}");
+        let mut first = None;
+        for limit in (0..=256).map(|part| peak * part / 256) {
+            match (rows_in_bytes(&data, &query, limit), first) {
+                (Some(rows), _) => {
+                    assert_eq!(rows, expected, "{path} under {limit} live bytes");
+                    first.get_or_insert(limit);
+                }
+                (None, Some(first)) => {
+                    panic!("{path}: completes under {first} live bytes and stops under {limit}")
+                }
+                (None, None) => {}
+            }
+        }
+        assert!(first.is_some(), "{path}: the peak admits the query");
+    }
 }
 
 /// Under a live-byte limit a path that a join binds holds its records of bound nodes and
@@ -1399,7 +1483,7 @@ fn under_a_live_byte_limit_a_bound_path_holds_only_its_records() {
                 .iter()
                 .map(|nodes| RECORD_FIXED + RECORD_PER_NODE * nodes)
                 .sum();
-            let limit = live_peak(&data, &reference) + held;
+            let limit = live_peak(&*data, &reference) + held;
             assert_eq!(
                 rows_in_bytes(&data, &bound, limit),
                 expected,
@@ -1827,4 +1911,298 @@ fn a_spent_budget_still_returns_a_part_of_the_answer() {
             }
         }
     }
+}
+
+/// A single row binding one end of a one-step path is read before the path under a
+/// live-byte limit too. Under a tight limit the query either stops with a live-byte refusal
+/// or gives the same rows as with room: the forward path may need more than the limit allows,
+/// and it never answers differently.
+#[test]
+fn under_a_live_byte_limit_a_single_row_binds_a_one_step_path() {
+    let pairs = |body: &str| format!("{PREFIX}SELECT ?s ?x WHERE {{ {body} }}");
+    for n in [500_usize, 2_000] {
+        let data = line(n);
+        for (end, lateral) in [("?x", false), ("?s", false), ("?x", true), ("?s", true)] {
+            let table = format!("VALUES {end} {{ ex:n1 }}");
+            let query = pairs(&if lateral {
+                format!("{table} LATERAL {{ ?s ex:next+ ?x }}")
+            } else {
+                format!("?s ex:next+ ?x {table}")
+            });
+            let reference = pairs(&format!(
+                "{{ SELECT * WHERE {{ ?s ex:next+ ?x }} }} {table}"
+            ));
+            let expected = rows_in_bytes(&data, &reference, ROOM);
+            assert!(expected.is_some(), "{n}, {query}: refused with room");
+            let tight = live_peak(&*data, &reference) / 4;
+            if let Some(rows) = rows_in_bytes(&data, &query, tight) {
+                assert_eq!(Some(rows), expected, "{n}, {query}");
+            }
+            assert_eq!(rows_in_bytes(&data, &query, ROOM), expected, "{n}, {query}");
+        }
+    }
+}
+
+/// A pack states how many quads each graph holds, so a longer path is walked back from its
+/// bound end over a pack as over the dataset the pack was built from: the same rows for
+/// the same fuel, and less fuel than the whole relation takes.
+#[test]
+fn a_pack_walks_a_longer_path_back_from_its_bound_end() {
+    let packed = |dataset: &Arc<RdfDataset>| {
+        PackBuilder::build_bytes(
+            dataset,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        )
+        .unwrap()
+    };
+    // One quad in the default graph, two in `g2`, three in `g3`, none in `s`.
+    let mut builder = RdfDatasetBuilder::new();
+    let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
+    let [s, p, g2, g3] = ["s", "p", "g2", "g3"].map(&mut node);
+    let objects = ["a", "b", "c"].map(&mut node);
+    for (graph, count) in [(None, 1), (Some(g2), 2), (Some(g3), 3)] {
+        for &object in &objects[..count] {
+            builder.push_quad(s, p, object, graph).unwrap();
+        }
+    }
+    let bytes = packed(&builder.freeze().unwrap());
+    let pack = PackView::from_bytes(&bytes).unwrap();
+    let named = |name: &str| {
+        let graph = TermValue::iri(format!("{EX}{name}"));
+        GraphMatch::Named(pack.term_id_by_value(&graph).unwrap().unwrap())
+    };
+    for (graph, count) in [
+        (GraphMatch::Any, 6),
+        (GraphMatch::Default, 1),
+        (named("g2"), 2),
+        (named("g3"), 3),
+        (named("s"), 0),
+    ] {
+        assert_eq!(pack.indexed_quad_count(graph), Some(count), "{graph:?}");
+    }
+
+    let dataset = hub(16);
+    let bytes = packed(&dataset);
+    let pack = PackView::from_bytes(&bytes).unwrap();
+    let engine = NativeSparqlEngine::new();
+    let over_pack = |query: &str| {
+        let prepared = engine.prepare_query(query, None).unwrap();
+        let outcome = engine
+            .query_prepared_governed_view(
+                &pack,
+                &prepared,
+                &[],
+                &QueryOptions::EMPTY,
+                &QueryGovernors::METERED,
+            )
+            .unwrap_or_else(|error| panic!("{query}\n{error}"));
+        let used = outcome.evidence().consumed_in(ResourceDimension::Fuel);
+        let Ok(result) = outcome.into_complete() else {
+            panic!("{query}: incomplete")
+        };
+        let mut found = rendered(&solutions(result).1);
+        found.sort();
+        (used, found)
+    };
+    let bound = select("VALUES ?x { ex:hub } ?s ex:into/ex:to ?x");
+    let whole = select("VALUES ?x { ex:hub } { SELECT ?s ?x WHERE { ?s ex:into/ex:to ?x } }");
+    let (used, found) = over_pack(&bound);
+    let mut expected = rows(&dataset, &bound);
+    expected.sort();
+    assert_eq!(found, expected);
+    assert_eq!(used, fuel(&dataset, &bound).0);
+    assert!(used < over_pack(&whole).0);
+}
+
+/// Without indexed counts the scope is counted by reading it, before a strategy is chosen.
+/// A cancellation during that count ends it within one polling interval.
+#[test]
+fn a_cancellation_ends_the_count_of_the_scope() {
+    let dataset = line(8_000);
+    let starts: Vec<String> = (0..3_000).map(|index| format!("ex:n{index}")).collect();
+    let query = select(&format!(
+        "VALUES ?s {{ {} }} ?s ex:next* ?x",
+        starts.join(" ")
+    ));
+    let flag = CancellationFlag::new();
+    let mut view = ReadCounting::new(&dataset);
+    view.indexed_counts = false;
+    view.cancel = Some((100, flag.clone()));
+    let engine = NativeSparqlEngine::new();
+    let prepared = engine.prepare_query(&query, None).unwrap();
+    let outcome = engine.query_prepared_governed_view(
+        &view,
+        &prepared,
+        &[],
+        &QueryOptions::EMPTY,
+        &QueryGovernors::METERED.with_stop_signal(Arc::new(flag)),
+    );
+    assert!(
+        outcome.is_ok_and(|outcome| outcome.into_complete().is_err()),
+        "a cancelled query is not complete"
+    );
+    // The count would read 6,000 quads for two lookups at each start.
+    let reads = view.reads.load(Ordering::Relaxed);
+    assert!((100..=1_024).contains(&reads), "{reads} quads read");
+}
+
+/// `VALUES` over `n` nodes of a line before a path that only its zero-length step can match:
+/// the predicate is not in the data, so every quad read is read to find the starts.
+fn zero_length_starts(n: usize) -> String {
+    let starts: Vec<String> = (0..n).map(|index| format!("ex:n{index}")).collect();
+    select(&format!(
+        "VALUES ?s {{ {} ex:absent }} ?s ex:unknown* ?x",
+        starts.join(" ")
+    ))
+}
+
+/// The outcome of `query` over `view`, its rows rendered when it completes.
+fn rows_of_view(
+    view: &ReadCounting,
+    query: &str,
+    governors: &QueryGovernors,
+) -> Option<Vec<Vec<String>>> {
+    let engine = NativeSparqlEngine::new();
+    let prepared = engine.prepare_query(query, None).unwrap();
+    let outcome = engine
+        .query_prepared_governed_view(view, &prepared, &[], &QueryOptions::EMPTY, governors)
+        .unwrap_or_else(|error| panic!("{query}\n{error}"));
+    let result = outcome.into_complete().ok()?;
+    Some(rendered(&solutions(result).1))
+}
+
+/// Over a view whose every lookup reads all its quads, the bound starts of a zero-length
+/// step are found in one read of the scope, however many there are, and the rows are those
+/// of the indexed dataset. A live-byte limit too small for the nodes of the scope still
+/// admits it, because only bound nodes are held.
+#[test]
+fn a_view_without_an_index_is_read_once_for_every_bound_start() {
+    let small = line(400);
+    let expected = rows(&small, &zero_length_starts(300));
+    assert_eq!(expected.len(), 300);
+    for starts in [2, 300] {
+        let view = ReadCounting::scanning(&small);
+        let found = rows_of_view(&view, &zero_length_starts(starts), &QueryGovernors::METERED);
+        assert_eq!(found.as_deref(), Some(&expected[..starts]), "{starts}");
+        assert_eq!(view.reads.load(Ordering::Relaxed), 400, "{starts} starts");
+    }
+
+    // The limit is the peak over the small line. The scope of the large one alone holds
+    // 40,001 nodes of 4 bytes.
+    let query = zero_length_starts(20);
+    let peak = live_peak(&ReadCounting::scanning(&small), &query);
+    assert!(peak < 4 * 40_000, "{peak} bytes would hold every node");
+    let view = ReadCounting::scanning(&line(40_000));
+    let limited = QueryGovernors::METERED.with_max_live_bytes(peak);
+    let found = rows_of_view(&view, &query, &limited);
+    assert_eq!(found.as_deref(), Some(&expected[..20]), "{peak} live bytes");
+}
+
+/// A cancellation during that one read ends it: each quad read polls the stop signal.
+#[test]
+fn a_cancellation_ends_the_read_for_the_bound_starts() {
+    let flag = CancellationFlag::new();
+    let mut view = ReadCounting::scanning(&line(8_000));
+    view.cancel = Some((100, flag.clone()));
+    let governors = QueryGovernors::METERED.with_stop_signal(Arc::new(flag));
+    assert_eq!(
+        rows_of_view(&view, &zero_length_starts(300), &governors),
+        None,
+        "a cancelled query is not complete"
+    );
+    let reads = view.reads.load(Ordering::Relaxed);
+    assert!((100..=101).contains(&reads), "{reads} quads read");
+}
+
+/// A quad outside the active graph polls the stop signal too, in the count of the scope and
+/// in the read of its nodes: over a view without an index, both read it.
+#[test]
+fn a_cancellation_among_the_quads_of_another_graph_ends_the_read() {
+    let mut builder = RdfDatasetBuilder::new();
+    let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
+    let [next, other] = ["next", "other"].map(&mut node);
+    let nodes: Vec<_> = (0..8_001).map(|index| node(&format!("n{index}"))).collect();
+    builder.push_quad(nodes[0], next, nodes[1], None).unwrap();
+    for pair in nodes.windows(2) {
+        builder
+            .push_quad(pair[0], next, pair[1], Some(other))
+            .unwrap();
+    }
+    let dataset = builder.freeze().unwrap();
+    // One start is counted against the scope first; several are found in one read.
+    for starts in ["ex:n0", "ex:n0 ex:n1"] {
+        let query = select(&format!("VALUES ?s {{ {starts} }} ?s ex:unknown* ?x"));
+        let complete = rows_of_view(
+            &ReadCounting::scanning(&dataset),
+            &query,
+            &QueryGovernors::METERED,
+        );
+        assert_eq!(complete, Some(rows(&dataset, &query)), "{starts}");
+
+        let flag = CancellationFlag::new();
+        let mut view = ReadCounting::scanning(&dataset);
+        view.cancel = Some((100, flag.clone()));
+        let governors = QueryGovernors::METERED.with_stop_signal(Arc::new(flag));
+        assert_eq!(rows_of_view(&view, &query, &governors), None, "{starts}");
+        let reads = view.reads.load(Ordering::Relaxed);
+        assert!((100..=101).contains(&reads), "{starts}: {reads} quads read");
+    }
+}
+
+/// The rows a `SERVICE` returns bind the end of a path as any other operand does. Its
+/// nodes are recorded once and in order, and the result keeps the order and the
+/// repetitions of the response.
+#[test]
+fn a_service_response_that_binds_an_end_keeps_its_order_and_repetitions() {
+    struct Ends;
+    impl ServiceResolver for Ends {
+        fn resolve(&self, _: ServiceRequest<'_>) -> Result<ResolvedBindings, RemoteError> {
+            Ok(ResolvedBindings {
+                variables: vec![Variable::new("x")],
+                rows: ["n5", "n2", "n5", "elsewhere", "n3"]
+                    .map(|name| vec![Some(TermValue::iri(format!("{EX}{name}")))])
+                    .to_vec(),
+                cell_limit_exceeded_at: None,
+            })
+        }
+    }
+    let dataset = line(40);
+    let run = |path: &str| {
+        let query = select(&format!(
+            "SERVICE <http://example.org/service> {{ ?a ex:end ?x }} {path}"
+        ));
+        let result = NativeSparqlEngine::new()
+            .query_with_source(&dataset, request(&query), &Ends, &QueryOptions::EMPTY)
+            .unwrap_or_else(|error| panic!("{query}\n{error}"));
+        rendered(&solutions(result).1)
+    };
+    let bound = run("?s ex:next+ ?x");
+    assert_eq!(bound.len(), 5 + 2 + 5 + 3);
+    assert_eq!(
+        bound,
+        run("{ SELECT ?s ?x WHERE { ?s ex:next+ ?x } }"),
+        "the rows and their order"
+    );
+}
+
+/// The live-byte peak of a path between two variables that no join binds, over a chain of
+/// 200 edges, on a 64-bit target in the test profile. When a change lowers the figure,
+/// this constant is lowered to it.
+#[cfg(target_pointer_width = "64")]
+const UNBOUND_PATH_PEAK: u64 = 8_487_826;
+
+/// A path with no bound end holds no record, so recording bound ends elsewhere may not
+/// raise what it holds. Its peak is pinned as a figure, because a comparison with another
+/// query of the same build passes when both rise.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn the_live_bytes_of_a_path_with_no_bound_end_do_not_rise() {
+    let data = line(200);
+    let query = select("?s ex:next+ ?x");
+    let peak = live_peak(&*data, &query);
+    assert!(
+        peak <= UNBOUND_PATH_PEAK,
+        "the peak rose to {peak} from {UNBOUND_PATH_PEAK}"
+    );
+    assert!(rows_in_bytes(&data, &query, peak).is_some());
 }

@@ -115,6 +115,10 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   from graph prefix bounds. A named or default graph may build the graph and
   subject order on first use, retaining four bytes per quad. A view without
   indexed counts returns `None`, so consumers can avoid an extra scan.
+- **Lookup cost.** `DatasetView::lookup_reads_every_quad` says whether a lookup by subject
+  or by object reads the whole view. The default is `true`, as the default
+  `quads_for_pattern` filters every quad. A view with an index, or one that skips pages or
+  blocks, answers `false`. `UnionDatasetView` and the ledger view keep the default.
 - **Segmented visibility.** A physical row cannot match a removal if one of
   its terms is missing from the removal dictionary. The lookup skips the
   remaining columns on that carrier, and the same holds for every other source
