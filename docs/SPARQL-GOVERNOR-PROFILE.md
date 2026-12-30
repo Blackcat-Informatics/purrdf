@@ -3,7 +3,7 @@
 
 # `purrdf-sparql-governors` — SPARQL Execution Governor Profile
 
-English | [简体中文（profile v28）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
+English | [简体中文（profile v29）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
 
 **Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 29
 

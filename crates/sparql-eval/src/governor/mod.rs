@@ -2093,11 +2093,16 @@ pub const GOVERNOR_PROFILE_ID: &str = "purrdf-sparql-governors";
 ///
 /// # v28
 /// The charge schedule stays unchanged. A property path whose endpoint a join, `OPTIONAL`
-/// or `MINUS` binds is walked from the bound nodes, and the walk is charged for its own
-/// edges and lookups; under a live-byte ceiling no path is walked back from a bound object.
-/// A view whose lookups each read every quad finds the bound starts of a zero-length step
-/// in one read, which charges each quad. Fuel and its cut points move for such queries even
-/// when the answer is unchanged.
+/// or `MINUS` binds starts its walk at the bound nodes instead of every node of the active
+/// scope. Fuel and its cut points move for such queries even when the answer is unchanged.
+///
+/// # v29
+/// The charge schedule stays unchanged. The walk from the bound nodes is charged for its own
+/// edges and lookups. Under a live-byte ceiling no path is walked back from a bound object.
+/// A view whose lookups each read every quad
+/// (`DatasetView::lookup_reads_every_quad`) finds the bound starts of a zero-length step in
+/// one read, which charges each quad. Fuel and its cut points move for queries that join a
+/// path or take a zero-length step.
 pub const GOVERNOR_PROFILE_VERSION: u32 = 29;
 
 /// The charge schedule, as data rather than as scattered literals.

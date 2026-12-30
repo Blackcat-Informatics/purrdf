@@ -26,7 +26,6 @@
 //! `RdfDataset` builds each order once, over all of its quads, on the first lookup that
 //! needs it, and holds it for the life of the dataset.
 
-use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::{DatasetView, PathCtx};
@@ -99,20 +98,6 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
             return size >= quads;
         }
         let mut counted = 0_u64;
-        if self.dataset.lookup_reads_every_quad() {
-            self.scope.scan(
-                self.dataset,
-                || self.halted(),
-                |_| {
-                    counted += 1;
-                    if counted == quads || self.halted() {
-                        return ControlFlow::Break(());
-                    }
-                    ControlFlow::Continue(())
-                },
-            );
-            return counted == quads && !self.halted();
-        }
         for graph in self.scope.graphs() {
             if self.halted() {
                 return false;

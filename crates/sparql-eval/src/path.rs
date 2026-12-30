@@ -1154,8 +1154,7 @@ fn node_universe<D: DatasetView + Sync>(
     // exactly like a frontier expansion. Stopping early yields a smaller universe, hence
     // a subset of the true solutions: a sound lower bound. The scan ends at the first
     // refused charge: the one quad it reads without a charge is the quad whose charge is
-    // refused. Where every lookup reads the whole view, a quad outside the scope polls the
-    // stop signal and is not charged.
+    // refused.
     let visit = |q: QuadIds<D::Id>| {
         if !ctx.charge_candidate() {
             return ControlFlow::Break(());
@@ -1167,12 +1166,8 @@ fn node_universe<D: DatasetView + Sync>(
         }
         ControlFlow::Continue(())
     };
-    if ctx.dataset.lookup_reads_every_quad() {
-        ctx.scope.scan(ctx.dataset, || ctx.halted(), visit);
-    } else {
-        ctx.scope
-            .for_each_quad(ctx.dataset, None, None, None, visit);
-    }
+    ctx.scope
+        .for_each_quad(ctx.dataset, None, None, None, visit);
     ctx.storage.check()?;
     Ok(out)
 }

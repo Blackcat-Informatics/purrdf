@@ -25,7 +25,8 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   zero-length step are found in one read of the graph, which charges each quad, so a fuel
   limit that admits the lookups and not the graph stops such a query. The new
   `DatasetView::lookup_reads_every_quad` states that cost: it defaults to `true`, and a view
-  that overrides `quads_for_pattern` with an index overrides it with `false`.
+  that overrides `quads_for_pattern` with an index overrides it with `false`. Such a view
+  that keeps the default gives the same rows and reads only the active graph.
   `DatasetView::indexed_quad_count` is added too: it returns `None` unless a view counts
   the quads of a graph from an index.
   Where ends are bound, the path may first be walked back from them, on storage of its own that is released before the
@@ -52,7 +53,7 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   a view with global ids. The peak of a query that evaluates a path
   from bound nodes is not bounded by its records alone. A limit close to the peak of the
   whole-relation evaluation can refuse such a query. Under a live-byte limit
-  only a one-row inline table written after a path with a bound end is evaluated before it,
+  only a one-row inline table written after a path of one predicate step is evaluated before it,
   and no path is walked back from its bound ends. Every other table
   keeps its place, and every other path is evaluated forward. Without a
   limit the table is evaluated first and a completed walk back is kept, and the query
@@ -60,7 +61,8 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   paths have no bound end needs no more live bytes than before, and a query without a
   path needs the same. The governor profile version is 29, because a query whose path has
   a bound end performs a different number of charged events, in either direction, from
-  version 28. Re-measure fuel ceilings for such queries.
+  version 27, which 5.1.5 implements. No 5.1 release implements version 28. Re-measure fuel
+  ceilings for such queries.
 
 ## [5.1.5] - 2026-12-27
 
