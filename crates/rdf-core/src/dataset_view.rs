@@ -1250,6 +1250,17 @@ pub trait DatasetView {
         None
     }
 
+    /// Whether [`Self::quads_for_pattern`] with only a subject or only an object reads
+    /// every quad of the view, as its default does.
+    ///
+    /// A view that overrides that method with an index, or that skips the storage units
+    /// that cannot match, answers `false`. A consumer with several nodes to look up reads
+    /// the quads once instead where the answer is `true`. This is a statement of cost: the
+    /// quads a lookup yields are the same either way.
+    fn lookup_reads_every_quad(&self) -> bool {
+        true
+    }
+
     /// How deeply the triple terms this view holds can nest, if the view knows a bound:
     /// no term it resolves holds a chain of more triple terms than this, the outermost
     /// included (`<<( s p <<( s p o )>> )>>` holds two).
@@ -2486,6 +2497,11 @@ impl DatasetView for RdfDataset {
         Ok(Self::resolve(self, id))
     }
 
+    /// A lookup is answered by an index or prunes storage units.
+    fn lookup_reads_every_quad(&self) -> bool {
+        false
+    }
+
     #[inline]
     fn quads_for_pattern(
         &self,
@@ -2822,6 +2838,11 @@ impl<T: DatasetView> DatasetView for Arc<T> {
     #[inline]
     fn resolve(&self, id: Self::Id) -> Result<Self::TermGuard<'_>, Self::ReadError> {
         (**self).resolve(id)
+    }
+
+    #[inline]
+    fn lookup_reads_every_quad(&self) -> bool {
+        (**self).lookup_reads_every_quad()
     }
 
     #[inline]

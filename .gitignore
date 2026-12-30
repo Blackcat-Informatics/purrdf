@@ -27,3 +27,15 @@ __pycache__/
 .claude/skills/purrdf-build-lock-hygiene
 .claude/skills/purrdf-gate-preflight
 .claude/skills/purrdf-release
+
+# Dependency skills installed by discovery-skills --sync (generated from raf-skills.ttl).
+/.agents/skills/purrdf-http-exchange/
+/.agents/skills/raf-discovery/
+/.claude/skills/purrdf-http-exchange/
+/.claude/skills/raf-discovery/
+/crates/capnp/codegen/.agents/skills/raf-discovery/
+/crates/capnp/codegen/.claude/skills/raf-discovery/
+/crates/gts/fuzz/.agents/skills/raf-discovery/
+/crates/gts/fuzz/.claude/skills/raf-discovery/
+/crates/jsonschema/tests/preserve_order_consumer/.agents/skills/raf-discovery/
+/crates/jsonschema/tests/preserve_order_consumer/.claude/skills/raf-discovery/

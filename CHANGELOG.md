@@ -163,6 +163,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- A least fixpoint of `purrdf-datalog` leaves out a match that makes a rule conclude one
+  of its own premises. An OWL-RL closure has many: `eq-ref` equates every term with
+  itself, and `eq-sym`, `eq-trans` and `eq-rep-*` then restated every triple of the graph.
+  The closure takes less time, with and without `owl:sameAs` in the source. Conclusions,
+  rule counts, witnesses and proofs are unchanged. The join steps that a report states are
+  lower, so the calculus identity advances to `purrdf-datalog-calculus-v5` and the planner
+  version to `purrdf-datalog-plan-v7`. Every reasoning-contract hash changes, and cached
+  closures and plans must be computed again. `AtomShape::restatements` names the term
+  positions that a plan compares for this.
 - Breaking: `HttpExchangeRequest::stop` is `Option<HttpStop>` rather than
   `Option<&dyn StopSignal>`. A host that reads it calls `poll` as before;
   `poll_after_work` is not offered. A caller that builds a request writes
@@ -196,16 +205,21 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   probe in each graph for any other. Where those charges would outnumber the quads of the
   active graph or exceed the fuel that remains, the graph is read instead, as before.
   The comparison uses exact indexed counts where available. Otherwise it counts up
-  to the number of probes and can read the graph again to collect its nodes.
-  Where ends are bound and the execution has no live-byte limit, the path
-  may first be walked back from them, on storage of its own that is released before the
+  to the number of probes and can read the graph again to collect its nodes. Where each
+  lookup reads every quad of the view, two or more bound starts of a path that can take a
+  zero-length step are found in one read of the graph, which charges each quad, so a fuel
+  limit that admits the lookups and not the graph stops such a query. The new
+  `DatasetView::lookup_reads_every_quad` states that cost: it defaults to `true`, and a view
+  that overrides `quads_for_pattern` with an index overrides it with `false`.
+  Where ends are bound, the path may first be walked back from them, on storage of its own that is released before the
   forward walk begins. That walk charges the query nothing unless it is kept, and it is
   given up once its edges exceed the fuel that remains; a kept walk is charged its edges
   in one charge. From one bound object over one predicate step, bare or under `+`,
   the reverse walk expands each node at most once. Under `*` and `?` it first
   checks membership, at most two lookups in each graph. It runs only if the
   scope holds enough quads to cover those probes. From several objects, or over
-  a longer path, the walk requires indexed counts and is given up once its work
+  a longer path, the walk requires indexed counts, which `RdfDataset` and `PackView`
+  give, and is given up once its work
   passes an eighth of the active scope's quads, up to the fuel that remains, and it is
   begun only where that scope holds an eighth of the dataset's quads at least, by the
   view's size hint. Each index builds once over the full dataset and retains
@@ -217,20 +231,35 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   the node's quads, or of the graph, without charging them. The nodes recorded for a
   bound end are optional: without room under the live-byte limit for three times their
   rows' ids and 4,096 bytes, the path is evaluated over the whole relation. Each record
-  taken is held while its path runs and holds about 272 bytes plus 4 bytes for each
-  distinct node it records, on a 64-bit target. The peak of a query that evaluates a path
-  from bound nodes is not bounded by its records alone. Over the measured random queries,
-  the largest rise of the least live-byte limit that completes a query, against the
-  evaluator that read the whole relation, was 3,184 bytes. That figure is the largest
-  excess observed, not a bound, and a limit within a few kilobytes of the earlier peak can
+  taken is held while its path runs and holds about 272 bytes, on a 64-bit target, plus
+  one node id for each distinct node it records: 4 bytes for `RdfDataset` and 8 bytes for
+  a view with global ids. The peak of a query that evaluates a path
+  from bound nodes is not bounded by its records alone. One pinned query completes within
+  23,524 bytes, where the evaluator that read the whole relation needed 20,376. That is one
+  measurement, not a bound, and a limit within a few kilobytes of the earlier peak can
   refuse such a query. Under a live-byte limit
-  neither of two holdings that save work is taken: an inline table written after the
-  path keeps its place and is evaluated after the path, and the path is not walked back. Without a
+  only a one-row inline table written after a path with a bound end is evaluated before it,
+  and no path is walked back from its bound ends. Every other table
+  keeps its place, and every other path is evaluated forward. Without a
   limit the table is evaluated first and a completed walk back is kept, and the query
   then holds the table's rows, or the walk's pairs, while the path runs. A query whose
   paths have no bound end needs no more live bytes than before, and a query without a
-  path needs the same. The governor profile version is 28, because a query whose path has
-  a bound end performs fewer charged events.
+  path needs the same. The governor profile version is 29, because a query whose path has
+  a bound end performs a different number of charged events, in either direction, from
+  version 28. Re-measure fuel ceilings for such queries.
+- Triple patterns beside a property path with one fixed end are looked up at the nodes the
+  path reaches. Before, `ex:part ex:partOf+ ?x . ?x ex:mass ?m` read every mass of the
+  graph, because the patterns of a block are joined before its paths, so a SHACL constraint
+  with such a query took time quadratic in the number of focus nodes. The same holds for an
+  end fixed by `$this`, and for a start fixed by an inline table of one term or by
+  `LATERAL`. Where the path reaches more nodes than the most selective connected pattern is
+  estimated to match, the patterns are evaluated on their own as before. Solutions are equal
+  as a multiset. Their sequence, and `LIMIT` and `OFFSET` without `ORDER BY`, may differ, and so
+  may an order-sensitive aggregate over them (`SUM`, `AVG`, `SAMPLE`, `GROUP_CONCAT`): an
+  `ORDER BY` on the query does not stabilize such an aggregate, and an `ORDER BY` inside `FOLD`
+  does so only where its keys leave no ties. An execution that collects evidence or has a
+  live-byte limit is unchanged. The governor
+  profile version is 30, because such a query performs fewer charged events.
 - Breaking: the help text and the usage errors of the `purrdf` command have new
   wording. Command names, options, exit statuses and the stream each text goes to are
   the same. Migration: a script that compares the text of a usage error reads
@@ -350,9 +379,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   witnesses and the calculus contract hash are unchanged. A report no longer counts the
   pairs that are not stored, so a graph can close under a limit that refused it before. An
   inconsistent graph in which `owl:sameAs` relates two different literals is evaluated again
-  with that pair. Its report, a refusal and a prepared explanation count the join steps of
-  each evaluation, so that count can be higher than before. A join-step limit bounds the
-  evaluations of one graph together, so it can refuse such a graph where it did not before.
+  with that pair, until no further pair turns up. Its report, a refusal and a prepared
+  explanation count the join steps of each evaluation, so that count can be higher than
+  before. A join-step limit bounds the evaluations of one graph together, so it can refuse
+  such a graph where it did not before.
 - A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
   first release whose named graphs hold reifiers, the default graph that `FROM` builds
   held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an

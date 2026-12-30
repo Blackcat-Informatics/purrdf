@@ -25,6 +25,10 @@ and reports. The Datalog substrate has its own [notes](../datalog/OPTIMIZATIONS.
   found until no further one turns up, at most once for each pair, and its evaluations
   share one join-step limit.
   `benches/chase.rs` measures a graph of distinct literals and one with a clash.
+- **Reflexive equality.** `eq-ref` equates every term with itself. `eq-sym`, `eq-trans` and
+  `eq-rep-*` skip those assertions, because they only restate a known triple from them. A
+  graph pays for the congruence in proportion to the terms it really equates.
+  `benches/chase.rs` measures a graph without `owl:sameAs` and one with it.
 - **RIF output assembly.** Materialization reads live Datalog row IDs,
   borrows their dictionary spellings, and sorts only added triples by
   first-seen RDF term ID. `benches/rif_materialization.rs` measures allocations

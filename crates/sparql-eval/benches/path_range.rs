@@ -10,9 +10,10 @@
 //! product of those lengths, while the binary-power evaluator is bounded by graph nodes
 //! and the 32 bits of the range exponent.
 //!
-//! `path_endpoints` reads part trees through `partOf+` with a constant start, with a start
-//! or an end that another pattern binds to one node, and with every start or end bound.
-//! The first three follow the answer and must not grow with the dataset.
+//! `path_endpoints` reads part trees through `partOf+` with a constant start, alone and
+//! beside a triple pattern, with a start or an end that another pattern binds to one node,
+//! and with every start or end bound. The first four follow the answer and must not grow
+//! with the dataset.
 
 use std::sync::Arc;
 
@@ -90,6 +91,11 @@ fn bench_path_endpoints(c: &mut Bench) {
         for (name, body, rows) in [
             ("constant_start", "ex:part1999 ex:partOf+ ?x", 3),
             (
+                "constant_start_with_pattern",
+                "ex:part1999 ex:partOf+ ?x . ?x ex:tag ?t",
+                3,
+            ),
+            (
                 "bound_start",
                 "?s ex:tag \"TAG-1999\" . ?s ex:partOf+ ?x",
                 3,
@@ -111,7 +117,7 @@ fn bench_path_endpoints(c: &mut Bench) {
     }
     // One below a power of two, repeated starts used to fill the buffer
     // after each compaction. All those starts also lead to one shared end.
-    for count in [4_095, 16_383] {
+    for count in [4_095, 16_383, 100_000] {
         let dataset = support::local_dataset(
             (0..count).map(|i| (format!("leaf{i}"), "next", "hub".to_owned())),
         );

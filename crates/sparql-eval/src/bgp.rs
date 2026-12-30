@@ -498,6 +498,106 @@ fn compile_bgp<D: DatasetView + Sync>(
     })
 }
 
+/// Whether any of `patterns` has `variable` as its subject, predicate or object.
+pub(crate) fn holds_variable(patterns: &[TriplePattern], variable: &Variable) -> bool {
+    use purrdf_sparql_algebra::NamedNodePattern;
+    patterns.iter().any(|pattern| {
+        matches!(&pattern.predicate, NamedNodePattern::Variable(held) if held == variable)
+            || [&pattern.subject, &pattern.object]
+                .into_iter()
+                .any(|term| matches!(term, TermPattern::Variable(held) if held == variable))
+    })
+}
+
+/// The rows of `pattern` as the dataset's own estimate gives them. [`base_cardinality`]
+/// prefers structural statistics, which a dataset may count anew over all its quads for
+/// every question. That is too much for a decision made once per evaluation of a join.
+fn indexed_rows<D: DatasetView>(
+    estimates: Estimates,
+    dataset: &D,
+    pattern: &CompiledPattern<D::Id>,
+    scope: &GraphScope<D::Id>,
+) -> u64 {
+    let (s, p, o) = (
+        constant_of(&pattern.s),
+        constant_of(&pattern.p),
+        constant_of(&pattern.o),
+    );
+    let rows = |g| {
+        let probe = purrdf_core::ProbePattern { s, p, o, g };
+        let components = components_of(&pattern.o, constant_of);
+        estimates.rows(dataset, s, p, o, g).saturating_add(
+            dataset
+                .statement_cardinality_estimate(probe, components)
+                .unwrap_or(0),
+        )
+    };
+    match scope {
+        GraphScope::One(graph) => rows(*graph),
+        GraphScope::Merge(graphs) => graphs
+            .iter()
+            .map(|&graph| rows(GraphMatch::Named(graph)))
+            .fold(0, u64::saturating_add),
+    }
+}
+
+/// The estimated rows of the most selective pattern that `variable` reaches through shared
+/// slots: the least that evaluating those patterns on their own reads. Patterns apart from
+/// them form a product with the rest in every order and are left out.
+pub(crate) fn least_connected_read<D: DatasetView + Sync>(
+    patterns: &[TriplePattern],
+    variable: &Variable,
+    ctx: &EvalCtx<'_, D>,
+) -> Result<u64, EvalError> {
+    let program = compile_bgp(patterns, None, false, ctx)?;
+    // A ground term the dataset does not hold: nothing is read.
+    let Some(compiled) = &program.compiled else {
+        return Ok(0);
+    };
+    let Some(start) = program.working.index_of(variable) else {
+        return Ok(0);
+    };
+    let scope = ctx.active_dataset.scope_for(ctx.active_graph);
+    let mut reached = AdmittedVec::with_capacity(program.working.len(), &ctx.growth)?;
+    for column in 0..program.working.len() {
+        reached.push_reserved(column == start);
+    }
+    let mut taken = AdmittedVec::with_capacity(compiled.len(), &ctx.growth)?;
+    for _ in 0..compiled.len() {
+        taken.push_reserved(false);
+    }
+    let mut least = u64::MAX;
+    let mut grew = true;
+    while std::mem::take(&mut grew) {
+        for (index, pattern) in compiled.iter().enumerate() {
+            if taken[index] {
+                continue;
+            }
+            let positions = [&pattern.s, &pattern.p, &pattern.o];
+            let mut connected = false;
+            for position in positions {
+                for_each_slot_admitted(position, &ctx.growth, &mut |column| {
+                    connected |= reached[column];
+                    Ok(())
+                })?;
+            }
+            if !connected {
+                continue;
+            }
+            for position in positions {
+                for_each_slot_admitted(position, &ctx.growth, &mut |column| {
+                    reached.as_mut_slice()[column] = true;
+                    Ok(())
+                })?;
+            }
+            taken.as_mut_slice()[index] = true;
+            grew = true;
+            least = least.min(indexed_rows(ctx.estimates(), ctx.dataset, pattern, &scope));
+        }
+    }
+    Ok(least)
+}
+
 /// The single indexed BGP execution kernel, shared by ordinary and retained
 /// preparation. Every occurrence chooses its own binding mask and order.
 fn eval_compiled_bgp<D: DatasetView + Sync>(

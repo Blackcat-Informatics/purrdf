@@ -68,7 +68,7 @@ use crate::seminaive::{EvalError, EvalOptions, compile};
 /// Deliberately independent of the clause digest and the caller's contract hash: a change
 /// to index selection, to the sideways-information-passing order or to the cyclic
 /// certification invalidates every cached plan even though its logical input is unchanged.
-pub const PLAN_SOLVER_VERSION: &str = "purrdf-datalog-plan-v6";
+pub const PLAN_SOLVER_VERSION: &str = "purrdf-datalog-plan-v7";
 
 /// Domain-separation tag for [`canonical_rule_hash`].
 ///
@@ -417,7 +417,7 @@ fn hash_guards<E>(hasher: &mut RuleHasher<'_, E>, guards: &[Guard], native: bool
 /// authored clause encoding remains unchanged.
 /// The calculus refuses unrepresentable chase work and retries a witness
 /// address when its blank-node surface is already occupied.
-pub const CALCULUS_VERSION: &str = "purrdf-datalog-calculus-v4";
+pub const CALCULUS_VERSION: &str = "purrdf-datalog-calculus-v5";
 
 /// Domain-separation tag for [`contract_hash`].
 ///
@@ -1610,8 +1610,8 @@ mod tests {
         assert_eq!(
             [wasm, native].map(|policy| contract_hash_with(&transitive_step(Q), &policy).to_hex()),
             [
-                "e2ef94032870b98ca16b4024764d7bfa3e70f9060d2ad1460ca0fdf7fff4b262",
-                "2f1c6f98d1ba5327310887f0e2f80e67e8ca8e56dac50f9313e7e0904933895f",
+                "cd02e0c2946fa90bfee6e2c18ee13e90e87af73ae91e82febdd241062d161271",
+                "cc7ac32873dc2060b2b953a4e5deab814ff79abcff844c751d24f4c289ea4072",
             ],
             "the contract hash of the fixture under the historical browser and native profiles moved"
         );
@@ -1672,18 +1672,18 @@ mod tests {
         );
         assert_eq!(
             contract_hash_with(&guarded_step(Q), &stated_options()).to_hex(),
-            "a45595fb4e329ce99f994821c5137ac093367a8ab41b34c980c0a82a469ca1ef",
+            "9315b017908fe9a6e4e413c518ad3ad22a1186a4e98eed15944476cde2d90f83",
             "the guarded contract re-fold moved"
         );
         let schedule = Schedule::new(vec![crate::schedule::Layer::new(vec![vec![0]], Vec::new())]);
         assert_eq!(
             scheduled_contract_hash(&transitive_step(Q), &schedule, &stated_options()).to_hex(),
-            "3c5cbf8c819ed0b9b55f094dd982ed0b50e9166edf571172d0fb4f585a0de870",
+            "57d830d4c7814878bd2e9d84c884fc2aaee9f6148ffbad13a364f6229192a033",
             "the scheduled contract hash moved"
         );
         assert_eq!(
             hex(PlanIdentity::new(CONTRACT, &transitive_step(Q)).digest()),
-            "d74e5318609fd61d6e78ac8910ee6fb2386a1d3b7ec711b88638a06ed8e24163",
+            "11d38c52953497fb9b971fd3196582dcdd25440067cb6e32d6a135f9de948770",
             "the plan identity moved"
         );
     }

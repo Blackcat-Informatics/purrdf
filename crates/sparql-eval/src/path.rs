@@ -62,11 +62,11 @@ use std::rc::Rc;
 #[cfg(test)]
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[cfg(test)]
 use purrdf_core::TermValue;
-use purrdf_core::{DatasetView, TermId, TermRef, ViewTermId};
+use purrdf_core::{DatasetView, QuadIds, TermId, TermRef, ViewTermId};
 use purrdf_sparql_algebra::{NegatedPathElement, PropertyPathExpression, TermPattern, Variable};
 
 #[cfg(test)]
@@ -87,6 +87,9 @@ struct PathStorage {
     workspace: crate::WorkspaceCapability,
     error: Mutex<Option<EvalError>>,
     failed: AtomicBool,
+    /// The cells the ordered sets on this storage moved and no walk has entered yet. One
+    /// thread drives a machine, so a load and a store suffice.
+    moved: AtomicU32,
     _control: crate::WorkspaceAllocation,
 }
 
@@ -99,6 +102,7 @@ impl PathStorage {
             workspace: workspace.clone(),
             error: Mutex::new(None),
             failed: AtomicBool::new(false),
+            moved: AtomicU32::new(0),
             _control: control,
         })
         .map_err(|_| EvalError::AllocationFailed {
@@ -116,6 +120,27 @@ impl PathStorage {
             // The poisoned channel remains terminal; check reports it before publication.
             self.failed.store(true, Ordering::Release);
         }
+    }
+
+    /// Record that an ordered set moved `cells` cells.
+    #[inline]
+    fn record_moves(&self, cells: usize) {
+        if cells != 0 {
+            let cells = u32::try_from(cells).unwrap_or(u32::MAX);
+            let total = self.moved.load(Ordering::Relaxed).saturating_add(cells);
+            self.moved.store(total, Ordering::Relaxed);
+        }
+    }
+
+    /// Take the recorded moves as units of work, and leave the part of a unit recorded.
+    #[inline]
+    fn take_moves(&self) -> u64 {
+        let cells = self.moved.load(Ordering::Relaxed);
+        if cells < CELLS_PER_UNIT {
+            return 0;
+        }
+        self.moved.store(cells % CELLS_PER_UNIT, Ordering::Relaxed);
+        u64::from(cells / CELLS_PER_UNIT)
     }
 
     fn check(&self) -> Result<(), EvalError> {
@@ -194,6 +219,11 @@ impl<T> IntoIterator for PathVec<T> {
     }
 }
 
+/// How many cells an ordered set moves for one unit of a walk back's work. A move copies
+/// consecutive cells, so it is far cheaper than the lookup or the edge a unit stands for,
+/// but the cells moved can grow with the square of the set.
+const CELLS_PER_UNIT: u32 = 64;
+
 /// Canonically ordered endpoint ownership. Binary search does not allocate;
 /// insertion grows the common admitted vector before moving any existing cell.
 /// Set insertion removes duplicates; the separate vector preserves bag order.
@@ -221,6 +251,8 @@ impl<I: ViewTermId> PathSet<I> {
     fn insert_evidence(&mut self, value: I, evidence: crate::evidence_exec::RowEvidence) -> bool {
         self.insert_record(value, Some(evidence))
     }
+    /// Insert `value` in order, and record the cells that moved to make room. Returns
+    /// whether the set or its evidence changed.
     fn insert_record(
         &mut self,
         value: I,
@@ -246,17 +278,20 @@ impl<I: ViewTermId> PathSet<I> {
                 Ok(merged) => {
                     let changed = !original.same_attachment(&merged);
                     self.retain_evidence(value, merged);
-                    return changed && !self.values.storage.failed.load(Ordering::Acquire);
+                    let kept = !self.values.storage.failed.load(Ordering::Acquire);
+                    return changed && kept;
                 }
                 Err(error) => self.values.storage.fail(error),
             }
             return false;
         };
+        let moved = self.values.len() - index;
         self.values.push(value);
         if self.values.storage.failed.load(Ordering::Acquire) {
             return false;
         }
         self.values[index..].rotate_right(1);
+        self.values.storage.record_moves(moved);
         if let Some(evidence) = evidence {
             self.retain_evidence(value, evidence);
         }
@@ -280,18 +315,18 @@ impl<I: ViewTermId> PathSet<I> {
             self.values.storage.fail(error);
         }
     }
+    /// Union `other` into this set.
     fn extend_witnesses(&mut self, other: &Self) {
-        if self.evidence.is_empty() && other.evidence.is_empty() {
-            self.extend(other.iter().copied());
-            return;
-        }
+        let plain = self.evidence.is_empty() && other.evidence.is_empty();
         for &value in other.iter() {
-            self.insert_evidence(value, other.evidence_of(value));
+            let evidence = (!plain).then(|| other.evidence_of(value));
+            self.insert_record(value, evidence);
             if self.values.storage.failed.load(Ordering::Acquire) {
                 break;
             }
         }
     }
+    /// Insert `target`, reached from `premise` by `step`.
     fn insert_composed(
         &mut self,
         target: I,
@@ -299,7 +334,7 @@ impl<I: ViewTermId> PathSet<I> {
         step: &Self,
     ) {
         if premise.is_virtual() && step.evidence.is_empty() && self.evidence.is_empty() {
-            self.insert(target);
+            self.insert_record(target, None);
             return;
         }
         match premise.combine(
@@ -307,7 +342,7 @@ impl<I: ViewTermId> PathSet<I> {
             purrdf_core::evidence::EvidenceCombination::Conjunction,
         ) {
             Ok(evidence) => {
-                self.insert_evidence(target, evidence);
+                self.insert_record(target, Some(evidence));
             }
             Err(error) => self.values.storage.fail(error),
         }
@@ -891,12 +926,7 @@ struct PathCtx<'a, D: DatasetView + Sync> {
 impl<D: DatasetView + Sync> PathCtx<'_, D> {
     /// Retain the original matched edge's declaration at the actual leaf read.
     /// Failure stops this traversal before any endpoint can be published.
-    fn insert_claim(
-        &self,
-        out: &mut PathSet<D::Id>,
-        quad: &purrdf_core::QuadIds<D::Id>,
-        target: D::Id,
-    ) {
+    fn insert_claim(&self, out: &mut PathSet<D::Id>, quad: &QuadIds<D::Id>, target: D::Id) {
         let evidence = match &self.evidence_input {
             Some(input) => match input.claim(quad, &self.growth) {
                 Ok(evidence) => evidence,
@@ -927,7 +957,7 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
             return false;
         }
         if let Some(walk) = self.walk {
-            walk.note(1, &self.growth);
+            walk.note(self.storage.take_moves() + 1);
             return self.defer_candidate(walk);
         }
         let Some(state) = self.governors.as_ref() else {
@@ -948,12 +978,13 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         }
     }
 
-    /// Enter `units` of machine steps or frontier entries in the account of a walk back;
-    /// nothing for any other traversal.
+    /// Enter `units` of machine steps or frontier entries in the account of a walk back,
+    /// with the cells its ordered sets moved since the last entry; nothing for any other
+    /// traversal.
     #[inline]
     fn note_work(&self, units: usize) {
         if let Some(walk) = self.walk {
-            walk.note(units as u64, &self.growth);
+            walk.note(self.storage.take_moves() + units as u64);
         }
     }
 
@@ -1014,7 +1045,9 @@ impl<'a, D: DatasetView + Sync> PathCtx<'a, D> {
 mod account;
 mod bound;
 mod cursor;
-pub(crate) use bound::{BoundPath, binds_left_path, enter_bound_paths};
+pub(crate) use bound::{
+    BoundPath, binds_left_path, enter_bound_paths, fixed_end_path, seeds_patterns,
+};
 pub(crate) use cursor::{PathRows, eval_path};
 
 /// A resolved path endpoint: a ground dataset id, a ground term absent from the
@@ -1105,8 +1138,14 @@ fn visible_var(term: &TermPattern) -> Option<Variable> {
 
 /// All terms that appear as a subject or object of a quad in the active-dataset scope
 /// — the node universe for a both-endpoints-variable path (SPARQL §18.1.7). The
-/// `BTreeSet` de-dupes endpoints, so a `FROM`-merged scope needs no extra triple dedup.
-fn node_universe<D: DatasetView + Sync>(ctx: &PathCtx<'_, D>) -> Result<PathSet<D::Id>, EvalError> {
+/// set de-dupes endpoints, so a `FROM`-merged scope needs no extra triple dedup.
+///
+/// With `among`, an ascending list, only its nodes are collected, so the set never
+/// outgrows that list. The scan is charged the same.
+fn node_universe<D: DatasetView + Sync>(
+    ctx: &PathCtx<'_, D>,
+    among: Option<&[D::Id]>,
+) -> Result<PathSet<D::Id>, EvalError> {
     let mut out = PathSet::new(&ctx.storage);
     if ctx.halted() {
         ctx.storage.check()?;
@@ -1117,15 +1156,25 @@ fn node_universe<D: DatasetView + Sync>(ctx: &PathCtx<'_, D>) -> Result<PathSet<
     // exactly like a frontier expansion. Stopping early yields a smaller universe, hence
     // a subset of the true solutions: a sound lower bound. The scan ends at the first
     // refused charge: the one quad it reads without a charge is the quad whose charge is
-    // refused.
-    ctx.scope.for_each_quad(ctx.dataset, None, None, None, |q| {
+    // refused. Where every lookup reads the whole view, a quad outside the scope polls the
+    // stop signal and is not charged.
+    let visit = |q: QuadIds<D::Id>| {
         if !ctx.charge_candidate() {
             return ControlFlow::Break(());
         }
-        out.insert(q.s);
-        out.insert(q.o);
+        for node in [q.s, q.o] {
+            if among.is_none_or(|nodes| nodes.binary_search(&node).is_ok()) {
+                out.insert(node);
+            }
+        }
         ControlFlow::Continue(())
-    });
+    };
+    if ctx.dataset.lookup_reads_every_quad() {
+        ctx.scope.scan(ctx.dataset, || ctx.halted(), visit);
+    } else {
+        ctx.scope
+            .for_each_quad(ctx.dataset, None, None, None, visit);
+    }
     ctx.storage.check()?;
     Ok(out)
 }
@@ -2737,7 +2786,9 @@ fn counting_power_expansions<T>(body: impl FnOnce() -> T) -> (T, u64) {
 mod tests {
     use super::*;
     use crate::governor::{GovernorState, QueryGovernors};
-    use purrdf_core::{RdfDataset, RdfDatasetBuilder, ResourceDimension, TrippedGovernor};
+    use purrdf_core::{
+        GraphMatch, RdfDataset, RdfDatasetBuilder, ResourceDimension, TrippedGovernor,
+    };
     use purrdf_sparql_algebra::{Chain, Child};
     use purrdf_sparql_algebra::{NamedNode, TriplePattern};
 
@@ -2783,6 +2834,113 @@ mod tests {
 
     fn ground(local: &str) -> TermPattern {
         TermPattern::NamedNode(nn(local))
+    }
+
+    /// The least allowance under which the walk back from `hub` along `path` completes.
+    /// `side` nodes lead to `hub` by `p` and `side` by `r`, and one node leads by `p` to each
+    /// of the first. The two datasets hold the same graph and read it in the same steps.
+    /// Only the ids differ: `ascending`, each set meets its nodes in the order it keeps
+    /// them, and otherwise each new node comes before the ones already there.
+    fn least_allowance(path: &PropertyPathExpression, side: usize, ascending: bool) -> u64 {
+        let mut b = RdfDatasetBuilder::new();
+        let mut node = |name: String| b.intern_iri(&iri(&name)).unwrap();
+        let [hub, p, r] = ["hub", "p", "r"].map(|name| node(name.to_owned()));
+        let mut stems = ["near", "other"];
+        if !ascending {
+            stems.reverse();
+        }
+        let mut near = Vec::new();
+        let mut other = Vec::new();
+        for stem in stems {
+            let ids = (0..side).map(|index| node(format!("{stem}{index}")));
+            if stem == "near" {
+                &mut near
+            } else {
+                &mut other
+            }
+            .extend(ids);
+        }
+        let mut far: Vec<TermId> = (0..side).map(|index| node(format!("far{index}"))).collect();
+        if !ascending {
+            far.reverse();
+        }
+        for index in 0..side {
+            b.push_quad(near[index], p, hub, None).unwrap();
+            b.push_quad(other[index], r, hub, None).unwrap();
+            b.push_quad(far[index], p, near[index], None).unwrap();
+        }
+        let ds = b.freeze().unwrap();
+        let completes = |allowance: u64| {
+            let mut ctx = PathCtx::resident(
+                &*ds,
+                GraphScope::One(GraphMatch::Default),
+                PathProgram::compile(path, &*ds),
+                None,
+            );
+            let walk = ctx.begin_walk(allowance);
+            ctx.walk = Some(&walk);
+            let _ = reach(ROOT_OP, hub, false, &ctx).unwrap();
+            ctx.note_work(0);
+            !walk.given_up()
+        };
+        let (mut low, mut high) = (0, 1 << 32);
+        assert!(completes(high));
+        while low < high {
+            let middle = u64::midpoint(low, high);
+            if completes(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        low
+    }
+
+    /// Every step of a walk back enters the cells its ordered sets move, so the moves that
+    /// grow with the square of a set count against the allowance whichever step makes them:
+    /// a composition, a negated set, or a level of a range.
+    #[test]
+    fn a_walk_back_enters_the_cells_every_step_moves() {
+        let side = 1_000;
+        let p = || Child::new(named("p"));
+        let range = |min, max| PropertyPathExpression::Range {
+            inner: p(),
+            min,
+            max,
+        };
+        // The sequence and range shapes below move cells through the recording insert.
+        for path in [
+            PropertyPathExpression::Sequence(
+                Chain::try_from(vec![named("p"), named("p")]).unwrap(),
+            ),
+            range(2, Some(2)),
+            range(1, Some(2)),
+            range(2, None),
+        ] {
+            let ordered = least_allowance(&path, side, true);
+            let moving = least_allowance(&path, side, false);
+            // Each of `side` nodes goes before all the earlier ones of its set.
+            let moves = (side * (side - 1) / 2) as u64 / u64::from(CELLS_PER_UNIT);
+            assert!(
+                moving >= ordered + moves - 1,
+                "{path:?}: {moving} units, {ordered} where nothing moves, {moves} for the moves"
+            );
+        }
+        // A negated set reads every predicate that is not excluded, and its inserts use the
+        // same recording path. In this fixture the scan order puts each new node after the
+        // earlier ones, so no cell moves; its accounting must then match the ordered run
+        // exactly, with no units added or lost.
+        let negated = PropertyPathExpression::NegatedPropertySet(vec![npe("absent", false)]);
+        let ordered = least_allowance(&negated, side, true);
+        assert_eq!(
+            least_allowance(&negated, side, false),
+            ordered,
+            "{negated:?}"
+        );
+        assert!(
+            ordered > side as u64,
+            "{negated:?}: {ordered} units for {side} nodes"
+        );
     }
 
     /// Resolve a dataset id to its IRI local name (tests use only IRIs).
@@ -2852,7 +3010,7 @@ mod tests {
             .expect("start present");
         let pctx = PathCtx::resident(
             ds,
-            GraphScope::One(purrdf_core::GraphMatch::Default),
+            GraphScope::One(GraphMatch::Default),
             PathProgram::compile(path, ds),
             None,
         );
@@ -2908,7 +3066,7 @@ mod tests {
         let state = Arc::new(GovernorState::new(&QueryGovernors::UNBOUNDED.with_fuel(3)));
         let pctx = PathCtx::resident(
             &*ds,
-            GraphScope::One(purrdf_core::GraphMatch::Default),
+            GraphScope::One(GraphMatch::Default),
             PathProgram::compile(&path, &*ds),
             Some(Arc::clone(&state).into()),
         );
@@ -4424,12 +4582,15 @@ mod recursion_free_tests {
                 let dataset = generate_dataset(&mut state);
                 let mut budget = 1 + state.below(5) as u32;
                 let path = generate_path(&mut state, &mut budget);
-                let universe: Vec<TermId> = node_universe(&PathCtx::resident(
-                    &*dataset,
-                    GraphScope::One(GraphMatch::Default),
-                    PathProgram::compile(&path, &*dataset),
+                let universe: Vec<TermId> = node_universe(
+                    &PathCtx::resident(
+                        &*dataset,
+                        GraphScope::One(GraphMatch::Default),
+                        PathProgram::compile(&path, &*dataset),
+                        None,
+                    ),
                     None,
-                ))
+                )
                 .expect("resident node universe allocation")
                 .into_iter()
                 .collect();

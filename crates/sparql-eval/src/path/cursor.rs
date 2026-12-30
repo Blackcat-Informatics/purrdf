@@ -43,8 +43,8 @@ struct Universe<I: ViewTermId> {
 enum Starts<I: ViewTermId> {
     /// Not chosen yet.
     Unread,
-    /// Every node of the active scope, ascending. With bound subjects, a node starts a
-    /// walk only where their record holds it.
+    /// The nodes of the active scope, ascending: every one, or with bound subjects those
+    /// their record holds.
     Read(PathSet<I>),
     /// The bound subjects, read from their record, each charged as the walk reaches it.
     Bound,
@@ -180,11 +180,11 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
 ///   [`DatasetView::len_hint`]. A view without a size hint or indexed counts of
 ///   each graph is walked forward.
 ///
-/// Neither is begun where the execution may not hold storage beyond its records
-/// ([`crate::WorkspaceCapability::admits_extra_holdings`]), since the pairs are held while
-/// the forward evaluation reads them, nor where finding the objects alone would take more
-/// lookups than the fuel admits. The walk runs on a context of its own; that context, with
-/// every reverse set and memo it holds, is released before the forward walk begins.
+/// Neither walk is begun where the execution may not hold storage beyond its records
+/// ([`crate::WorkspaceCapability::admits_extra_holdings`]), so none is begun under a
+/// live-byte limit, nor where finding the objects alone would take more lookups than the
+/// fuel admits. The walk runs on a context of its own; that context, with every reverse set
+/// and memo it holds, is released before the forward walk begins.
 ///
 /// The pairs are sorted by subject and then object. For a path without repetition that
 /// is the forward order only where each subject has one object, so where the path's own
@@ -197,6 +197,10 @@ fn backward<D: DatasetView + Sync>(
     let Some(objects) = &bounds.objects else {
         return Ok(None);
     };
+    let certain = objects.len() == 1 && ctx.program.is_one_predicate_step();
+    // Under a live-byte limit no walk back is begun. Its retained pairs cannot be bounded
+    // before the walk runs, and a walk that is refused partway can leave the limit's
+    // denial standing for the forward evaluation, so the forward path answers instead.
     if !ctx.growth.admits_extra_holdings()
         || bounds
             .subjects
@@ -211,7 +215,6 @@ fn backward<D: DatasetView + Sync>(
     if lookups > fuel_room {
         return Ok(None);
     }
-    let certain = objects.len() == 1 && ctx.program.is_one_predicate_step();
     let (walk, quads) = if certain {
         if ctx.program.takes_zero_length() && !ctx.scope_holds(lookups) {
             return Ok(None);
@@ -230,10 +233,6 @@ fn backward<D: DatasetView + Sync>(
         }
         (ctx.begin_walk(allowance), Some(quads))
     };
-    walk.check_room(&ctx.growth);
-    if walk.given_up() {
-        return Ok(None);
-    }
     let found = walk_back(ctx, bag, objects, &walk);
     let outcome = ctx.end_walk(&walk, quads);
     let mut pairs = found?;
@@ -295,9 +294,6 @@ fn predecessors<D: DatasetView + Sync>(
             pairs.push((subject, object))?;
         }
         ctx.storage.check()?;
-        if let Some(walk) = ctx.walk {
-            walk.check_room(&ctx.growth);
-        }
     }
     Ok(pairs)
 }
@@ -306,20 +302,24 @@ fn predecessors<D: DatasetView + Sync>(
 ///
 /// Each bound start is charged, as [`end_lookups`] counts. Where that would cost more
 /// than reading the active scope or more than the fuel admits, the scope is read instead,
-/// as the walk over the whole relation reads it, and a node of it starts a walk only where
-/// the record of bound subjects holds it.
+/// as the walk over the whole relation reads it, and only the bound subjects it holds are
+/// kept. The scope is also read once for several subjects that a zero-length step must
+/// find in it where the view reads every quad for each lookup.
 fn starts<D: DatasetView + Sync>(
     ctx: &PathCtx<'_, D>,
     bounds: &Bounds<D::Id>,
 ) -> Result<Starts<D::Id>, EvalError> {
     if let Some(subjects) = &bounds.subjects {
         let lookups = end_lookups(ctx, subjects.len());
+        let one_read = subjects.len() > 1
+            && ctx.program.takes_zero_length()
+            && ctx.dataset.lookup_reads_every_quad();
         // Lookups the fuel cannot pay for would stop the query, where the scan might fit.
-        if lookups <= ctx.fuel_room() && ctx.scope_holds(lookups) {
+        if !one_read && lookups <= ctx.fuel_room() && ctx.scope_holds(lookups) {
             return Ok(Starts::Bound);
         }
     }
-    node_universe(ctx).map(Starts::Read)
+    node_universe(ctx, bounds.subjects.as_ref().map(|nodes| &nodes[..])).map(Starts::Read)
 }
 
 /// Charge one bound start, and say whether a walk from it can find anything. A charge the
@@ -333,8 +333,7 @@ fn admit_start<D: DatasetView + Sync>(ctx: &PathCtx<'_, D>, node: D::Id) -> bool
 }
 
 /// The next start of the forward walk, or `None` when they are all walked or the
-/// execution has stopped. A node read from the scope is tested against the sorted record
-/// of bound subjects once, after its quad was read and charged.
+/// execution has stopped.
 fn next_start<D: DatasetView + Sync>(
     ctx: &PathCtx<'_, D>,
     universe: &mut Universe<D::Id>,
@@ -345,10 +344,7 @@ fn next_start<D: DatasetView + Sync>(
             Starts::Read(nodes) => {
                 let node = *nodes.get(index)?;
                 universe.index += 1;
-                let bound = universe.bounds.subjects.as_ref();
-                if bound.is_none_or(|subjects| subjects.binary_search(&node).is_ok()) {
-                    return Some(node);
-                }
+                return Some(node);
             }
             Starts::Bound => {
                 let node = *universe.bounds.subjects.as_ref()?.get(index)?;

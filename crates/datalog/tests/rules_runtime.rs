@@ -3696,6 +3696,80 @@ fn head_probes_preserve_factor_cycles_negation_and_independent_proofs() {
     }
 }
 
+/// A head probe asks whether a rule derives a fact, so an application whose conclusion is
+/// one of its own premises is a witness, although the fixpoint gains nothing from it.
+fn a_head_probe_finds_an_application_that_restates_its_premise() {
+    use purrdf_datalog::seminaive::{EvaluationSession, ResumeProgress, SessionContext};
+    use purrdf_datalog::store::TermInterner;
+    use purrdf_hash::hex::Digest32;
+
+    let atom = |s: &str, p: ClauseTerm, o: &str| {
+        ClauseAtom::triple(ClauseTerm::var(s), p, ClauseTerm::var(o))
+    };
+    let same = |s: &str, o: &str| atom(s, ClauseTerm::literal("same"), o);
+    let any = |s: &str, o: &str| atom(s, ClauseTerm::var("p"), o);
+    let program = compile(vec![
+        DlClause::datalog(same("y", "x"), vec![same("x", "y")]),
+        DlClause::datalog(same("x", "z"), vec![same("x", "y"), same("y", "z")]),
+        DlClause::datalog(any("t", "o"), vec![same("s", "t"), any("s", "o")]),
+    ])
+    .unwrap();
+    let mut input = RelationStore::<TermInterner, 3>::with_dictionary(TermInterner::default());
+    for row in [["a", "same", "a"], ["a", "knows", "b"]] {
+        input.insert_row(row).unwrap();
+    }
+    let options = EvalOptions::default();
+    let mut session = EvaluationSession::new(
+        &program,
+        input,
+        &NoGuards,
+        SessionContext {
+            snapshot: Digest32::new([0x81; 32]),
+            guards: Digest32::new([0x82; 32]),
+            evidence: Digest32::new([0x83; 32]),
+        },
+        options,
+    )
+    .unwrap();
+    assert!(matches!(
+        session.resume(session.binding(), options, None),
+        Ok(ResumeProgress::Complete)
+    ));
+    let model = session.partial_model().unwrap();
+    let facts = model.facts();
+    assert_eq!(facts.row_count(), 2, "no rule adds a fact");
+    let equal = ["a", "same", "a"];
+    let known = ["a", "knows", "b"];
+    for (rule, fact, premises) in [
+        (0, equal, vec![equal]),
+        (1, equal, vec![equal, equal]),
+        (2, equal, vec![equal, equal]),
+        (2, known, vec![equal, known]),
+    ] {
+        let target = fact.map(|surface| facts.term_id(surface).unwrap());
+        let mut probe = session.probe_head(rule, 0, target).unwrap();
+        // One step at a time, so that a resumed probe is covered as well.
+        let mut ceiling = 0;
+        while !matches!(
+            probe.resume(ceiling, None).unwrap(),
+            ResumeProgress::Complete
+        ) {
+            ceiling += 1;
+            assert!(ceiling < 32, "rule {rule} on {fact:?} does not finish");
+        }
+        let witness = probe.witness().unwrap();
+        let witness = witness.unwrap_or_else(|| panic!("rule {rule} derives {fact:?}"));
+        let derivation = witness.derivation().unwrap();
+        assert_eq!(derivation.rule(), rule);
+        let sources = derivation
+            .sources()
+            .iter()
+            .map(|fact| [&*fact.subject, &*fact.predicate, &*fact.object])
+            .collect::<Vec<[&str; 3]>>();
+        assert_eq!(sources, premises, "rule {rule} on {fact:?}");
+    }
+}
+
 fn assert_native_grounding<const N: usize>(
     rules: &[DlClause<N>],
     input: &RelationStore<purrdf_datalog::store::TermInterner, N>,
@@ -5328,6 +5402,7 @@ purrdf_testkit::harness_main!(
     head_probes_bind_variable_predicate_and_graph_partitions,
     head_probes_retain_returned_guard_batches_at_every_credit_cut,
     head_probes_preserve_factor_cycles_negation_and_independent_proofs,
+    a_head_probe_finds_an_application_that_restates_its_premise,
     head_probes_preserve_native_targets_and_original_guard_batches,
     native_signed_transactions_preserve_watermarks_and_exact_cancellation,
     removed_append_slots_preserve_recursive_models_and_proofs,
