@@ -134,6 +134,13 @@ no per-quad allocation and no term-string clones. Its surface:
   nothing. Absence is an empty match, never an error.
 - `capabilities()` — the capability probe for this view's backing data (see C7).
 - `len_hint()` — an optional quad-count hint.
+- `indexed_quad_count(graph)` — the exact number of ordinary quads matching the
+  graph selector, from metadata or index bounds. Return `None` if counting
+  would require draining a stream. A first lookup may build a reusable index.
+- `lookup_reads_every_quad()` — whether `quads_for_pattern` with only a subject or only
+  an object reads every quad of the view. The default is `true`. A backend that overrides
+  `quads_for_pattern` with an index overrides this with `false`; otherwise a property path
+  with several bound starts can read the active graph where a few lookups suffice.
 
 Statement-layer reads retain the same local identity and graph scope.
 `reifier_quads_for_target` selects an exact triple term;

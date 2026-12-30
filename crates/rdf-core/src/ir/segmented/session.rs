@@ -2493,6 +2493,11 @@ impl DatasetView for SegmentedSession {
     fn quads(&self) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
         self.stream(0, (None, None, None, GraphMatch::Any))
     }
+    /// A lookup is answered by an index or prunes storage units.
+    fn lookup_reads_every_quad(&self) -> bool {
+        false
+    }
+
     fn quads_for_pattern(
         &self,
         s: Option<Self::Id>,

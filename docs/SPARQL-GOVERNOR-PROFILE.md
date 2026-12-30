@@ -3,9 +3,9 @@
 
 # `purrdf-sparql-governors` — SPARQL Execution Governor Profile
 
-English | [简体中文（profile v27）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
+English | [简体中文（profile v29）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
 
-**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 27
+**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 29
 
 Every value in this document is readable from the library rather than only from
 here — `purrdf_sparql_eval::GOVERNOR_PROFILE_ID`, `GOVERNOR_PROFILE_VERSION`,
@@ -591,7 +591,7 @@ next and produce an intermittent, essentially undiscoverable bug.
 | Constant | Value / how to read it |
 |---|---|
 | `GOVERNOR_PROFILE_ID` | `purrdf-sparql-governors` |
-| `GOVERNOR_PROFILE_VERSION` | `27` |
+| `GOVERNOR_PROFILE_VERSION` | `29` |
 | `GOVERNOR_PROFILE_DIGEST` | derived — see below |
 | `STOP_POLL_FUEL` | `4093` |
 
@@ -608,7 +608,7 @@ no entry encodes two ways and no two distinct schedules encode alike. A consumer
 therefore recompute it from this document alone:
 
 ```sh
-{ printf 'purrdf-sparql-governors\n27\n'
+{ printf 'purrdf-sparql-governors\n29\n'
   printf '%s\t1\n' algebra-node-entry committed-output-row bgp-candidate-quad \
     path-frontier-expansion row-expression-evaluation user-function-invocation \
     remote-request-issued remote-row-ingested update-mutated-quad \
@@ -617,7 +617,7 @@ therefore recompute it from this document alone:
     exists-probe-answered exists-definition-answered \
     exists-inner-solutions-consumed property-function-work native-function-work
 } | sha256sum
-# 06a4dca52641d2d550179595204fc13c2cb62d80b2219f0e2a9a1e7456601a6d
+# da5c6a58671bbbf79cc569de41716ce477f9c35d18afcb2b4e96d878eb6b424f
 ```
 
 PurRDF derives this identity with `purrdf_hash::sha2::Sha256`. The digest
@@ -769,6 +769,8 @@ increment it. That restraint is what makes the number worth pinning.
 | **25** | The charge schedule is unchanged. Cartesian joins check the host stop signal before admitting each product row. Governed SELECT cursors can deliver committed UNION rows before starting the next arm when the intermediate-cell ceiling is unbounded. |
 | **26** | The charge schedule is unchanged. When the merged UNION width is fixed by the algebra, governed SELECT cursors apply the finite intermediate-cell ceiling as committed rows arrive. Completed UNION arms can certify a prefix when later work exhausts the governor. |
 | **27** | The charge schedule is unchanged. With a finite cell limit, SELECT cursors can stop a UNION of basic graph patterns, property paths, joins, GRAPH and OPTIONAL before opening later arms. The merged width includes columns hidden by an outer projection. DISTINCT and REDUCED remove internal blank columns within their own operands. Each remaining column counts once across all arms. |
+| **28** | The charge schedule is unchanged. A property path between two variables whose endpoint a join, `OPTIONAL` or `MINUS` binds starts its walk at the bound nodes instead of every node of the active scope, so it charges path frontier expansions for those nodes alone. Fuel and its cut points move for such queries even when the answer is unchanged; remeasure fuel ceilings for queries that join a path. |
+| **29** | The charge schedule is unchanged. A property path whose endpoint a join, `OPTIONAL` or `MINUS` binds is walked from the bound nodes, and that walk is charged for its own edges and lookups. Under a live-byte ceiling no path is walked back from a bound object. A view whose lookups each read every quad (`DatasetView::lookup_reads_every_quad`) finds the bound starts of a zero-length step in one read, which charges each quad. Fuel and its cut points move for such queries even when the answer is unchanged; remeasure fuel ceilings for queries that join a path or take a zero-length step. |
 
 Version **15** keeps the charge schedule unchanged. Evidence-bearing
 `EXISTS`/`NOT EXISTS` evaluates the original body, retaining every alternative
@@ -786,7 +788,7 @@ ceilings and stop cut points.
 A version bump is not a drop-in upgrade, and the list is short because each item is
 a thing a pinned number can silently stop meaning:
 
-1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `27` — the version
+1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `29` — the version
    this section describes, and the one every other step below re-verifies against —
    then **re-read `GOVERNOR_PROFILE_DIGEST`** and confirm it matches the schedule you
    intend to price against. If the digest moved but the version did not, the build is
@@ -806,6 +808,10 @@ a thing a pinned number can silently stop meaning:
    short.
 4. **Re-read `GOVERNOR_CORPUS_DIGEST`** and re-run the corpus against the linked
    build. A profile version without corpus evidence is a claim, not a receipt.
+   The frozen corpus excludes bound path endpoints. For that case, run
+   `cargo test --locked -p purrdf-sparql-eval --test bound_path_endpoints repeated_starts_and_one_shared_end_keep_multiplicity_and_order -- --exact`.
+   The reverse walk from one end with 63 predecessors completes at 257 fuel
+   units and stops at 256.
 5. **Re-check any simultaneous-trip handling** if §6 moved: which governor a caller
    sees for a query that breaches two ceilings at once is part of this contract.
 6. **Re-check caller-defined stop checkpoints.** Cartesian joins poll between
@@ -825,7 +831,7 @@ them at no extra cost.
 | Field | Source |
 |---|---|
 | profile id | `purrdf_sparql_eval::GOVERNOR_PROFILE_ID` → `purrdf-sparql-governors` |
-| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `27` |
+| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `29` |
 | profile digest | `purrdf_sparql_eval::GOVERNOR_PROFILE_DIGEST` (§10) |
 | stop-poll interval | `purrdf_sparql_eval::STOP_POLL_FUEL` → `4093` |
 | corpus digest | `purrdf_sparql_eval::GOVERNOR_CORPUS_DIGEST` (§11.1) |

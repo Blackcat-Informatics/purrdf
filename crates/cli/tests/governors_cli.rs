@@ -1259,3 +1259,38 @@ fn the_governor_report_is_byte_identical_across_runs() {
     );
     assert_eq!(first.stdout, second.stdout, "the rows must be stable");
 }
+
+/// A live-byte ceiling holds a path to the pairs at the start a one-row table binds: the
+/// query completes under a ceiling that stops the same path over its whole relation.
+#[test]
+fn a_live_byte_ceiling_admits_a_path_at_its_bound_start() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let mut data = "@prefix ex: <http://example.org/> .\n".to_owned();
+    for index in 0..500 {
+        writeln!(data, "ex:n{index} ex:next ex:n{} .", index + 1).expect("string write");
+    }
+    let input = write_file(dir.path(), "chain.ttl", &data);
+    let path = "?s <http://example.org/next>+ ?x";
+    let table = "VALUES ?s { <http://example.org/n499> }";
+    let query = |body: &str| {
+        let text = format!("SELECT ?s ?x WHERE {{ {body} {table} }}");
+        run(&[
+            "query",
+            "--data",
+            &input,
+            &text,
+            "--results-format",
+            "csv",
+            "--max-live-bytes",
+            "1048576",
+        ])
+    };
+    let bound = query(path);
+    assert_eq!(code(&bound), 0, "{}", stderr(&bound));
+    assert_eq!(
+        stdout(&bound).lines().collect::<Vec<_>>(),
+        ["s,x", "http://example.org/n499,http://example.org/n500"]
+    );
+    let whole = query(&format!("{{ SELECT ?s ?x WHERE {{ {path} }} }}"));
+    assert_eq!(code(&whole), 3, "{}", stderr(&whole));
+}

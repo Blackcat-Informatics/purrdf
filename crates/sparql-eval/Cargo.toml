@@ -187,6 +187,8 @@ harness = false
 # Large exact property-path ranges over disjoint coprime cycles. This is the
 # regression watch for binary relation powering: runtime must follow graph size
 # and exponent bits, not the period of frontier sets or the numeric range value.
+# `path_endpoints` watches paths whose start or end another pattern binds: their
+# runtime must follow the answer, not the dataset.
 # Report-only; `make bench` lane only — excluded from `make check`.
 name = "path_range"
 harness = false

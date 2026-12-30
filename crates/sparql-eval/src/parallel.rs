@@ -3397,6 +3397,18 @@ fn reaches_unsafe_builtin_admitted(
     Ok(false)
 }
 
+/// [`is_parallel_safe_with`], with its work list held by `workspace`: whether `expr` is
+/// safe, or the workspace's refusal.
+pub(crate) fn is_parallel_safe_with_admitted(
+    expr: &Expression,
+    registries: SafetyRegistries<'_>,
+    verdict: ExistsVerdict<'_>,
+    workspace: &crate::WorkspaceCapability,
+) -> Result<bool, EvalError> {
+    reaches_unsafe_builtin_admitted(Reach::Expression(expr), registries, verdict, workspace)
+        .map(|unsafe_part| !unsafe_part)
+}
+
 pub(crate) fn is_parallel_safe_pattern_with_admitted(
     pattern: &GraphPattern,
     registries: SafetyRegistries<'_>,
