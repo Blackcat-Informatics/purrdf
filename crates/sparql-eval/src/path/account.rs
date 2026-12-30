@@ -87,9 +87,10 @@ impl Walk {
 }
 
 impl<D: DatasetView + Sync> PathCtx<'_, D> {
-    /// Whether the active scope holds at least `quads` quads. Reads at most `quads`
-    /// quads, stopping at the quad that makes the count, with no lookup for a count of
-    /// zero, and answers `false` when the execution stops while it counts.
+    /// Whether the active scope holds at least `quads` quads. Takes at most `quads`
+    /// quads from the lookups of its graphs, stopping at the quad that makes the count, with
+    /// no lookup for a count of zero, and answers `false` when the execution stops while it
+    /// counts. A view without an index reads its other quads too on the way to those.
     pub(super) fn scope_holds(&self, quads: u64) -> bool {
         if quads == 0 {
             return !self.halted();
