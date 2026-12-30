@@ -1856,6 +1856,34 @@ malformed values never fall back. The strict inventory retains the exact selecte
 value and originating range. Legacy name replacement/trimming is likewise a
 projection over the shared core, never a retry after strict refusal.
 
+## Bound property-path endpoints under a live-byte limit
+
+A property path whose endpoint a join, `OPTIONAL` or `MINUS` binds is evaluated from the
+bound nodes instead of the whole active graph. The rows, multiplicities and their order
+are unchanged. A caller that sets a live-byte limit can notice the change: where the
+whole-relation evaluation used less live memory than the bound evaluation, a limit between
+the two figures refuses a query that the earlier evaluation answered. A query that
+completes gives the same answer.
+
+The least live-byte limit that gives the complete answer, measured with the same probe on
+both evaluations, is:
+
+| Query shape | Earlier | Bound evaluation |
+|---|---:|---:|
+| Many bound starts, 2,000 | 1,579,101 | 1,579,117 |
+| Many bound starts and ends, 2,000 | 1,579,101 | 1,587,389 |
+| One end with converging predecessors, 2,000 | 2,472,898 | 2,473,174 |
+| `MINUS` with one bound end, 2,000 | 341,774 | 342,050 |
+| Bound end beside a cross product, 500 | 380,605 | 381,053 |
+| Nested repeated path in `OPTIONAL`, 7 quads | 20,376 | 23,524 |
+
+These six of the ten measured shapes need more at a measured size. The cross product
+needs 64 bytes less at 2,000. Raise a limit that lies between the two figures. The figures
+are measurements of one probe, not a bound.
+
+Fuel is also charged differently for such queries. The governor profile version is 29;
+the charge table is unchanged.
+
 ## Compatibility after 4.0
 
 The public surface of the stable `rust-v4.0.0` tree is the v4 compatibility
