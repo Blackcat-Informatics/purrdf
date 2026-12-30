@@ -67,7 +67,9 @@ where an entry says so. The per-package pages name the exact entry points.
   and basic-graph-pattern join orders in bounded caches, orders patterns by
   estimated cost, and streams joins. A property path starts at the nodes the
   enclosing join has already bound, and triple patterns beside a path with one fixed end
-  are looked up at the nodes it reaches.
+  are looked up at the nodes it reaches. For such a query the row sequence without `ORDER BY`
+  may differ; this is the exception to the unchanged row order, and governor profile
+  version 30 records it, as the planning entry below does for its counts.
 - **Planning without counting.** With no caller ceiling, joins over a layered
   segmented stack are ordered from header statistics less resident removals.
   A bound subject, a predicate and object pair without a tracked frequency and

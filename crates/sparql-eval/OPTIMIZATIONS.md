@@ -94,7 +94,10 @@ contract; this file covers cost.
   variable; the table beside the patterns is left out where the path side already holds its
   values or a projection hides them.
   The choice changes the sequence of rows, and with it `LIMIT` and `OFFSET` without `ORDER
-  BY`, as a different join order does; the solutions are equal as a multiset. An execution
+  BY`, as a different join order does; the solutions are equal as a multiset. An
+  order-sensitive aggregate (`SUM`, `AVG`, `SAMPLE`, `GROUP_CONCAT`) over the rows can differ,
+  because a query-level `ORDER BY` does not fix its input order; an `ORDER BY` inside `FOLD`
+  fixes it only where its keys leave no ties. An execution
   that collects evidence or has a live-byte limit keeps the patterns first
   (`benches/path_range.rs`, group `path_endpoints`).
 
