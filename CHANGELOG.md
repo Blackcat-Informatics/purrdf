@@ -15,9 +15,52 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   relation of the whole graph and then discarded all but a few rows, so its time grew with
   the dataset. The same holds for a start or end bound by `VALUES`, `BIND`, a subquery or
   `LATERAL`, and for a path in an `OPTIONAL` or `MINUS`. Rows and their order are unchanged. A
-  query charges less fuel where an endpoint is selective. Where only ends are bound and the
-  walk back from them turns out long, it is given up and has charged fuel in vain: at most an
-  eighth of the dataset's quads, or for a single end at most five times the quads.
+  query charges less fuel where an endpoint is selective. Each bound start is charged at most
+  two lookups in each graph for a path that can take a zero-length step, and at most one
+  probe in each graph for any other. Where those charges would outnumber the quads of the
+  active graph or exceed the fuel that remains, the graph is read instead, as before.
+  The comparison uses exact indexed counts where available. Otherwise it counts up
+  to the number of probes and can read the graph again to collect its nodes. Where each
+  lookup reads every quad of the view, two or more bound starts of a path that can take a
+  zero-length step are found in one read of the graph, which charges each quad, so a fuel
+  limit that admits the lookups and not the graph stops such a query. The new
+  `DatasetView::lookup_reads_every_quad` states that cost: it defaults to `true`, and a view
+  that overrides `quads_for_pattern` with an index overrides it with `false`.
+  `DatasetView::indexed_quad_count` is added too: it returns `None` unless a view counts
+  the quads of a graph from an index.
+  Where ends are bound, the path may first be walked back from them, on storage of its own that is released before the
+  forward walk begins. That walk charges the query nothing unless it is kept, and it is
+  given up once its edges exceed the fuel that remains; a kept walk is charged its edges
+  in one charge. From one bound object over one predicate step, bare or under `+`,
+  the reverse walk expands each node at most once. Under `*` and `?` it first
+  checks membership, at most two lookups in each graph. It runs only if the
+  scope holds enough quads to cover those probes. From several objects, or over
+  a longer path, the walk requires indexed counts, which `RdfDataset` and `PackView`
+  give, and is given up once its work
+  passes an eighth of the active scope's quads, up to the fuel that remains, and it is
+  begun only where that scope holds an eighth of the dataset's quads at least, by the
+  view's size hint. Each index builds once over the full dataset and retains
+  4 bytes per quad. A bound start or end under `*` or `?` can require both graph
+  and subject order and graph and object order. A reverse step can also require
+  graph, predicate and object order. Every step of a path, and the read of the active graph, now
+  ends at the quad whose charge the fuel refuses; before, it went on reading the rest of
+  the node's quads, or of the graph, without charging them. The nodes recorded for a
+  bound end are optional: without room under the live-byte limit for three times their
+  rows' ids and 4,096 bytes, the path is evaluated over the whole relation. Each record
+  taken is held while its path runs and holds about 272 bytes, on a 64-bit target, plus
+  one node id for each distinct node it records: 4 bytes for `RdfDataset` and 8 bytes for
+  a view with global ids. The peak of a query that evaluates a path
+  from bound nodes is not bounded by its records alone. A limit close to the peak of the
+  whole-relation evaluation can refuse such a query. Under a live-byte limit
+  only a one-row inline table written after a path with a bound end is evaluated before it,
+  and no path is walked back from its bound ends. Every other table
+  keeps its place, and every other path is evaluated forward. Without a
+  limit the table is evaluated first and a completed walk back is kept, and the query
+  then holds the table's rows, or the walk's pairs, while the path runs. A query whose
+  paths have no bound end needs no more live bytes than before, and a query without a
+  path needs the same. The governor profile version is 29, because a query whose path has
+  a bound end performs a different number of charged events, in either direction, from
+  version 28. Re-measure fuel ceilings for such queries.
 
 ## [5.1.5] - 2026-12-27
 
