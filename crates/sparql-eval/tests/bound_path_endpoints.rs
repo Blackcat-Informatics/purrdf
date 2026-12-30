@@ -2153,7 +2153,7 @@ fn two_small_graphs_beside_a_large_one() -> Arc<RdfDataset> {
 #[test]
 fn an_undeclared_index_keeps_a_path_to_the_quads_of_its_graph() {
     let dataset = two_small_graphs_beside_a_large_one();
-    // The node `n2` is in the graph `two` alone.
+    // Of the two merged graphs, only `two` holds the node `n2`.
     for (body, in_one, in_both) in [
         ("?s ex:next+ ?x", 1, 3),
         ("VALUES ?s { ex:n0 } ?s ex:next* ?x", 2, 3),
