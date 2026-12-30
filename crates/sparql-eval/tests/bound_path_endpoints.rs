@@ -2148,22 +2148,31 @@ fn two_small_graphs_beside_a_large_one() -> Arc<RdfDataset> {
 
 /// A view that has an index and does not say so reads the active graphs by their lookups,
 /// and not the quads of the other graphs: with no bound end, with one start, whose graph is
-/// counted first, and with several, found in one read.
+/// counted first, and with several, found in one read. The row counts are fixed: a graph
+/// skipped by every view would leave the two answers equal.
 #[test]
 fn an_undeclared_index_keeps_a_path_to_the_quads_of_its_graph() {
     let dataset = two_small_graphs_beside_a_large_one();
-    for body in [
-        "?s ex:next+ ?x",
-        "VALUES ?s { ex:n0 } ?s ex:next* ?x",
-        "VALUES ?s { ex:n0 ex:n1 } ?s ex:next* ?x",
+    // The node `n2` is in the graph `two` alone.
+    for (body, in_one, in_both) in [
+        ("?s ex:next+ ?x", 1, 3),
+        ("VALUES ?s { ex:n0 } ?s ex:next* ?x", 2, 3),
+        ("VALUES ?s { ex:n0 ex:n2 } ?s ex:next* ?x", 2, 4),
     ] {
-        for query in [
-            format!("PREFIX ex: <{EX}> SELECT * WHERE {{ GRAPH ex:one {{ {body} }} }}"),
-            format!("PREFIX ex: <{EX}> SELECT * FROM ex:one FROM ex:two WHERE {{ {body} }}"),
+        for (query, count) in [
+            (
+                format!("PREFIX ex: <{EX}> SELECT * WHERE {{ GRAPH ex:one {{ {body} }} }}"),
+                in_one,
+            ),
+            (
+                format!("PREFIX ex: <{EX}> SELECT * FROM ex:one FROM ex:two WHERE {{ {body} }}"),
+                in_both,
+            ),
         ] {
             let view = ReadCounting::undeclared(&dataset);
             let found = rows_of_view(&view, &query, &QueryGovernors::METERED);
             assert_eq!(found, Some(rows(&dataset, &query)), "{query}");
+            assert_eq!(found.map(|rows| rows.len()), Some(count), "{query}");
             let reads = view.reads.load(Ordering::Relaxed);
             assert!(reads < 100, "{query}: {reads} quads read");
         }
