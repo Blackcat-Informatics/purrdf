@@ -163,6 +163,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- The minimum supported Rust version is 1.101, up from 1.98. The resolved dependency
+  graph requires 1.101.0: `thin-rust-error` 0.1.2 and EntailKit 0.2.0, which the
+  conformance harness uses, both declare it. A consumer on an older compiler stays on
+  the 5.1 line, which keeps 1.98.
 - A least fixpoint of `purrdf-datalog` leaves out a match that makes a rule conclude one
   of its own premises. An OWL-RL closure has many: `eq-ref` equates every term with
   itself, and `eq-sym`, `eq-trans` and `eq-rep-*` then restated every triple of the graph.

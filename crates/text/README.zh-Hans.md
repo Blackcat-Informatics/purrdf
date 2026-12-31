@@ -77,7 +77,7 @@ Rust 字段因此命名为 `Scored::partition_rank`：名次的*数值*并不记
 
 此 crate 属于 [PurRDF](https://github.com/Blackcat-Informatics/purrdf) 工作区。PurRDF 是 RDF 1.2 工具包，包含原生编解码器、SPARQL、SHACL、ShEx、蕴涵以及 GTS 图传输，并提供 Python、WebAssembly 与 C 接口（GTS 容器本身可通过 Python 和 C 使用，但不在 wasm 包中）。大多数应用应依赖总入口 [`purrdf`](https://crates.io/crates/purrdf)；仅需独立使用索引及其算术实现时，才直接依赖 `purrdf-text`。
 
-整个工作区刻意不提供 Cargo feature 标志。MSRV 遵循工作区的 `rust-version`（目前为 1.98；该最低版本承诺面向稳定版 Rust 的使用者）。
+整个工作区刻意不提供 Cargo feature 标志。MSRV 遵循工作区的 `rust-version`（目前为 1.101；该最低版本承诺面向稳定版 Rust 的使用者）。
 
 ## 许可证
 

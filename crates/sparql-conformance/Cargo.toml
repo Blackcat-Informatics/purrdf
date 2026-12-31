@@ -38,6 +38,8 @@ purrdf-cdt = { workspace = true }
 purrdf-sparql-results = { workspace = true }
 # Native RDFS/OWL-RL entailment closure for `sd:entailmentRegime` tests.
 purrdf-entail = { workspace = true }
+# The second closure the entailment suites are compared under.
+entailkit = { workspace = true }
 # The W3C vocabulary IRIs the manifests and the RIF and OWL 2 harnesses read.
 purrdf-iri = { workspace = true }
 # The workspace root a manifest's sentinel-space file IRIs resolve against
