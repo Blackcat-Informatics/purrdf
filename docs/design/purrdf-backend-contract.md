@@ -137,6 +137,14 @@ no per-quad allocation and no term-string clones. Its surface:
 - `indexed_quad_count(graph)` — the exact number of ordinary quads matching the
   graph selector, from metadata or index bounds. Return `None` if counting
   would require draining a stream. A first lookup may build a reusable index.
+- `lookup_reads_every_quad()` — whether `quads_for_pattern` with only a subject or only
+  an object reads every quad of the view. The default is `true`. A backend that overrides
+  `quads_for_pattern` with an index overrides this with `false`; otherwise a property path
+  with several bound starts can read the active graph where a few lookups suffice.
+  To find its start nodes in a merged default graph, a path makes one lookup in each of its
+  graphs, so a view without an index reads all its quads once for each graph. The
+  evaluator checks for cancellation at the quads a lookup yields, and not at those the
+  view filters out.
 
 Statement-layer reads retain the same local identity and graph scope.
 `reifier_quads_for_target` selects an exact triple term;

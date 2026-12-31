@@ -210,7 +210,8 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   zero-length step are found in one read of the graph, which charges each quad, so a fuel
   limit that admits the lookups and not the graph stops such a query. The new
   `DatasetView::lookup_reads_every_quad` states that cost: it defaults to `true`, and a view
-  that overrides `quads_for_pattern` with an index overrides it with `false`.
+  that overrides `quads_for_pattern` with an index overrides it with `false`. Such a view
+  that keeps the default gives the same rows and reads only the active graph.
   Where ends are bound, the path may first be walked back from them, on storage of its own that is released before the
   forward walk begins. That walk charges the query nothing unless it is kept, and it is
   given up once its edges exceed the fuel that remains; a kept walk is charged its edges
@@ -238,7 +239,7 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   23,524 bytes, where the evaluator that read the whole relation needed 20,376. That is one
   measurement, not a bound, and a limit within a few kilobytes of the earlier peak can
   refuse such a query. Under a live-byte limit
-  only a one-row inline table written after a path with a bound end is evaluated before it,
+  only a one-row inline table written after a path of one predicate step is evaluated before it,
   and no path is walked back from its bound ends. Every other table
   keeps its place, and every other path is evaluated forward. Without a
   limit the table is evaluated first and a completed walk back is kept, and the query
@@ -464,6 +465,13 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   would have skipped it, so its pages, bytes and fuel are charged. A query
   that ran within a tight page, byte or fuel limit because that page was
   skipped can now be refused with the typed limit error.
+
+### Security
+
+- The Python `parquet` extra requires `pyarrow` 26.0.1 or later. Earlier releases carry a
+  Brotli decoder with an out-of-bounds write (CVE-2026-111497). PurRDF writes Parquet with
+  its own codec and never calls that decoder. A program that installs `purrdf[parquet]` and
+  reads a Brotli-compressed file with `pyarrow` could reach it.
 
 ## [5.1.3] - 2026-12-23
 
