@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use ::entailkit::entailment::Profile;
 use purrdf_core::{RdfDataset, RdfDatasetBuilder, SparqlResult, TermFactory, TermValue};
+use purrdf_iri::vocab::{owl, rdf};
 use purrdf_sparql_conformance::entailkit::{
     Graded, NoClosure, Row, answer_both, close, grade_beyond_closure, grade_by_extension,
     grade_by_public_operations, grade_caller, grade_owl_rl, grade_sparql, offered, scoped,
@@ -146,41 +147,47 @@ fn a_form_the_adapter_does_not_cover_is_unsupported() {
     assert!(close_text(&format!("{PREFIX}_:b :p :o .")).is_ok());
 }
 
-const TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
-const SAME: &str = "http://www.w3.org/2002/07/owl#sameAs";
-
 /// The positive cases that take a step beyond materialization which adds an assumption to
 /// the premise, with each assumption a refutation adds.
 const ASSUMED: [(&str, &[[&str; 3]]); 9] = [
     ("chain2trans1", &[]),
-    ("disjointclasses-001", &[["Stewie", TYPE, "Girl"]]),
+    ("disjointclasses-001", &[["Stewie", rdf::TYPE, "Girl"]]),
     (
         "disjointclasses-003",
-        &[["Stewie", TYPE, "Girl"], ["Stewie", TYPE, "Dog"]],
+        &[["Stewie", rdf::TYPE, "Girl"], ["Stewie", rdf::TYPE, "Dog"]],
     ),
     (
         "new-feature-disjointdataproperties-002",
         &[
-            ["Peter", SAME, "Peter_Griffin"],
-            ["Peter", SAME, "Petre"],
-            ["Peter_Griffin", SAME, "Petre"],
+            ["Peter", owl::SAME_AS, "Peter_Griffin"],
+            ["Peter", owl::SAME_AS, "Petre"],
+            ["Peter_Griffin", owl::SAME_AS, "Petre"],
         ],
     ),
     (
         "new-feature-disjointobjectproperties-001",
-        &[["Peter", SAME, "Lois"]],
+        &[["Peter", owl::SAME_AS, "Lois"]],
     ),
     (
         "new-feature-disjointobjectproperties-002",
         &[
-            ["Peter", SAME, "Lois"],
-            ["Peter", SAME, "StewieJr"],
-            ["Lois", SAME, "StewieJr"],
+            ["Peter", owl::SAME_AS, "Lois"],
+            ["Peter", owl::SAME_AS, "StewieJr"],
+            ["Lois", owl::SAME_AS, "StewieJr"],
         ],
     ),
-    ("new-feature-objectqcr-002", &[["Stewie", TYPE, "Woman"]]),
-    ("owl2-rl-rules-fp-differentfrom", &[["Y1", SAME, "Y2"]]),
-    ("owl2-rl-rules-ifp-differentfrom", &[["X1", SAME, "X2"]]),
+    (
+        "new-feature-objectqcr-002",
+        &[["Stewie", rdf::TYPE, "Woman"]],
+    ),
+    (
+        "owl2-rl-rules-fp-differentfrom",
+        &[["Y1", owl::SAME_AS, "Y2"]],
+    ),
+    (
+        "owl2-rl-rules-ifp-differentfrom",
+        &[["X1", owl::SAME_AS, "X2"]],
+    ),
 ];
 
 /// EntailKit decides each case of [`ASSUMED`] from the premise and one assumption at a time.
@@ -481,4 +488,6 @@ fn owl2_rl_suite_with_entailkit_closure() {
         println!("owl2-rl-entailkit-closure: not agreed {name}");
     }
     assert_eq!(cases.len(), 50);
+    assert_eq!(failing, Vec::<String>::new(), "every OWL 2 RL case agrees");
+    assert_eq!(by, [34, 1, 6, 9, 0], "the mechanism of each agreement");
 }

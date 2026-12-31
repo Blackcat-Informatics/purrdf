@@ -28,14 +28,30 @@ use crate::run::{self, RunFailure, RunOutcome};
 /// The harness function that holds for a term a variable may bind to.
 const IN_SCOPE: &str = "http://example.org/entailment/inScope";
 
-/// Every blank node of `data`, with its scope.
+/// Every blank node of `data`, with its scope, including those inside a triple term.
 #[must_use]
 pub fn blank_nodes(data: &RdfDataset) -> BTreeSet<TermValue> {
-    data.quads()
-        .flat_map(|quad| [quad.s, quad.o])
-        .map(|id| data.term_value(id))
-        .filter(TermValue::is_blank)
-        .collect()
+    let mut found = BTreeSet::new();
+    for quad in data.quads() {
+        collect_blank_nodes(&data.term_value(quad.s), &mut found);
+        collect_blank_nodes(&data.term_value(quad.o), &mut found);
+    }
+    found
+}
+
+/// Adds the blank nodes of `value` to `found`, descending into every triple term it holds.
+fn collect_blank_nodes(value: &TermValue, found: &mut BTreeSet<TermValue>) {
+    match value {
+        TermValue::Triple { s, p, o } => {
+            collect_blank_nodes(s, found);
+            collect_blank_nodes(p, found);
+            collect_blank_nodes(o, found);
+        }
+        blank if blank.is_blank() => {
+            found.insert(blank.clone());
+        }
+        _ => {}
+    }
 }
 
 /// Evaluate `case` over `closure`, where a variable of a basic graph pattern binds to no

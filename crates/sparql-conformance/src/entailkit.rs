@@ -950,3 +950,35 @@ pub fn grade_by_extension(case: &RlCase, imports: &ImportMap) -> Result<Supporte
         })
     })
 }
+
+#[cfg(test)]
+mod rebuild_tests {
+    use ::entailkit::entailment::{Built, Term, Triple};
+
+    use super::rebuild;
+
+    /// A triple whose object is a term of the given form, with a fixed subject and predicate.
+    fn with_object(object: Term<'_>) -> Triple<'_> {
+        Triple {
+            subject: Term::Iri("http://example.org/s"),
+            predicate: "http://example.org/p",
+            object,
+        }
+    }
+
+    #[test]
+    fn a_built_term_is_refused_and_an_ordinary_object_rebuilds() {
+        let inner = with_object(Term::Iri("http://example.org/o"));
+        let built = with_object(Term::Built(Built {
+            within: &inner,
+            depth: 0,
+            node: "b",
+        }));
+        assert_eq!(
+            rebuild(std::iter::once(built)).err().as_deref(),
+            Some("the closure has a triple term"),
+        );
+        let ordinary = with_object(Term::Iri("http://example.org/o"));
+        assert!(rebuild(std::iter::once(ordinary)).is_ok());
+    }
+}
