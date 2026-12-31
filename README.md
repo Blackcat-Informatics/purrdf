@@ -678,7 +678,7 @@ package names. The integration groups with the most targets in those packages
 run first, with consumer targets breaking ties. The library, documentation,
 C ABI smoke and host gates remain separate.
 
-Consumers need stable Rust **1.101** or newer. Contributors use the nightly
+Consumers of version 6 need stable Rust **1.101** or newer; 5.x needs **1.98**. Contributors use the nightly
 analysis toolchain declared in `rust-toolchain.toml`; the source uses no
 nightly-only features. CI separately enforces the stable MSRV and builds every
 published crate for WASM. Release artifacts use stable Rust.

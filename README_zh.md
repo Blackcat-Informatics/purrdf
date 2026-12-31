@@ -549,7 +549,7 @@ make lubm          # comparison lane; native Rust generator, pinned external ont
 make watdiv        # comparison lane; frozen network dataset
 ```
 
-使用者需要 stable Rust **1.101** 或更新版本。贡献者使用 `rust-toolchain.toml` 中声明的
+版本 6 的使用者需要 stable Rust **1.101** 或更新版本；5.x 需要 **1.98**。贡献者使用 `rust-toolchain.toml` 中声明的
 nightly 分析工具链；源码不使用任何 nightly 独有特性。CI 单独强制执行 stable MSRV，并为
 WASM 构建每一个已发布的 crate。发布工件使用 stable Rust 构建。
 
