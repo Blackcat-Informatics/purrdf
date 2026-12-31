@@ -2090,7 +2090,27 @@ pub const GOVERNOR_PROFILE_ID: &str = "purrdf-sparql-governors";
 /// # v27
 /// The charge schedule stays unchanged. A finite cell ceiling can stop a
 /// UNION of graph patterns, paths and joins before later arms start.
-pub const GOVERNOR_PROFILE_VERSION: u32 = 27;
+///
+/// # v28
+/// The charge schedule stays unchanged. A property path between two variables whose
+/// endpoint a join, `OPTIONAL` or `MINUS` binds is evaluated from the bound nodes, so it
+/// charges path frontier expansions for those nodes in place of the whole relation; fuel
+/// and its cut points move for such queries even when the answer is unchanged.
+///
+/// # v29
+/// The charge schedule stays unchanged. A property path whose endpoint a join, `OPTIONAL`
+/// or `MINUS` binds is walked from the bound nodes, and the walk is charged for its own
+/// edges and lookups; under a live-byte ceiling no path is walked back from a bound object.
+/// A view whose lookups each read every quad finds the bound starts of a zero-length step
+/// in one read, which charges each quad. Fuel and its cut points move for such queries even
+/// when the answer is unchanged.
+///
+/// # v30
+/// The charge schedule stays unchanged. Triple patterns joined to a property path with one
+/// fixed end can be looked up at the nodes the path reaches, so they charge those lookups
+/// in place of every row they match in the graph; fuel, its cut points and the sequence of
+/// rows without `ORDER BY` move for such queries.
+pub const GOVERNOR_PROFILE_VERSION: u32 = 30;
 
 /// The charge schedule, as data rather than as scattered literals.
 ///
@@ -3172,7 +3192,7 @@ mod tests {
             *GOVERNOR_PROFILE_DIGEST, pinned,
             "the published digest is derived from the shipped table"
         );
-        assert_eq!(GOVERNOR_PROFILE_VERSION, 27);
+        assert_eq!(GOVERNOR_PROFILE_VERSION, 30);
         assert_eq!(CHARGE_SCHEDULE[17], ("native-function-work", 1));
         let historical = &CHARGE_SCHEDULE[..17];
         assert_eq!(

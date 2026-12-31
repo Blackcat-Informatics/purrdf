@@ -33,6 +33,74 @@ contract; this file covers cost.
   whose subjects have every requested predicate. A zero estimate has no
   exclusion force and cannot reduce a workspace bound.
 
+- **Bound path endpoints.** A property path between two variables starts at the nodes the
+  left operand of its join, `OPTIONAL` or `MINUS` binds, and not at every node of the graph.
+  This covers a triple pattern, `VALUES`, `BIND` or a subquery before the path, `LATERAL`, and
+  an inline table directly after it. Without a live-byte limit the table is evaluated first
+  when it binds the subject, or binds the object in a single row, and the path first runs
+  backward from the objects where the object is bound and the subject is unbound or bound to
+  more nodes than the object. With a live-byte
+  limit only the one-row table over a path of one predicate step is evaluated first, and
+  no backward walk runs; every other form keeps its operand order and its forward walk. The
+  backward walk runs on a context and storage of its own, enters
+  every probe, machine step, edge and frontier entry in an account of its own, and gives
+  way to the forward walk, at no charge to the query, once its edges exceed the fuel that
+  remains. Its storage is released before the forward walk begins. When it completes, its
+  edges are charged to the query in one charge. It takes one of two forms.
+  - Certain: one bound object and a path of one predicate step, in either direction, bare
+    or under `+`, `*` or `?`. The walk expands each node it reaches once, with one lookup
+    in each graph of the scope, while the walk over the whole relation reads every quad of
+    the scope and expands every node. So for `p` and `p+` it makes no more lookups and
+    reads no more quads. For `p*` and `p?` the scope must cover two membership probes
+    per graph. The walk first looks the object up as subject and as
+    object in each graph of the scope until it finds it: at most two more lookups in each
+    graph, each reading one quad at most, whatever the size of the graph, the dataset or
+    the result. Measured from the object every node of a chain reaches, in one graph,
+    `p*` makes one lookup more than the walk over the whole relation (1,003 against 1,002
+    for a chain of 1,000, and 10,003 against 10,002 for one of 10,000) and reads half its
+    quads. The walk has no work allowance.
+  - Speculative: several objects, or any longer path. The predecessors of a few objects
+    can outnumber everything a forward walk visits, so the walk gives way in the middle of
+    a traversal once its work passes an eighth of the active scope's quads, up to the fuel
+    that remains, and a walk that completes is kept only if its edges do not outnumber
+    those quads. It is begun only where the scope holds an eighth of the dataset's quads
+    at least, by the view's size hint, because its lookups use an index built over the
+    whole dataset (below). Speculation requires a size hint and exact indexed counts
+    for each graph, which `RdfDataset` and `PackView` give. Every other view evaluates
+    such a path forward. The work counts one unit for every 64 cells that an ordered set
+    moves to take a new node, because those moves can grow with the square of the set. Quads outside the scope do not raise the allowance.
+  For ordinary closures, the visited table admits each node once. Sorting those
+  nodes once at the end keeps a large set of predecessors from moving the whole
+  array on each insertion. Evidence collection retains ordered insertion because
+  a later witness can change the evidence for an earlier node.
+  A path without repetition whose own row order
+  reaches the result, as when an inline table after it binds both ends, is walked forward
+  from its bound subjects, or from the nodes of the graph, where several objects are
+  bound, because the backward walk would reorder the derivations of one subject. The rows and their order do not change
+  (`benches/path_range.rs`, group `path_endpoints`). The whole relation is still evaluated
+  when a left solution leaves the endpoint unbound, when the path stands below a projection, a
+  `LIMIT`, a grouping or in an `EXISTS`, and when the execution collects evidence.
+
+- **Patterns beside a fixed path end.** The parser joins the paths of a block after its
+  triple patterns, wherever they were written. In `ex:part ex:partOf+ ?x . ?x ex:mass ?m`
+  the patterns on their own read every mass of the graph. Where one end of the path is an
+  IRI or a literal, or its start is an inline table of one term, and a pattern holds the
+  variable at the other end, the path is walked first. That walk takes the same work in
+  either order. The patterns are then looked up at the nodes it reached, unless the nodes
+  outnumber the estimated rows of the most selective pattern that shared variables connect
+  to the path. In that case the patterns are evaluated on their own and joined as before.
+  A variable bound before the evaluation, such as `$this` in a SHACL constraint, fixes an
+  end as well. Pre-binding joins each leaf with a table of one row that restores the
+  variable; the table beside the patterns is left out where the path side already holds its
+  values or a projection hides them.
+  The choice changes the sequence of rows, and with it `LIMIT` and `OFFSET` without `ORDER
+  BY`, as a different join order does; the solutions are equal as a multiset. An
+  order-sensitive aggregate (`SUM`, `AVG`, `SAMPLE`, `GROUP_CONCAT`) over the rows can differ,
+  because a query-level `ORDER BY` does not fix its input order; an `ORDER BY` inside `FOLD`
+  fixes it only where its keys leave no ties. An execution
+  that collects evidence or has a live-byte limit keeps the patterns first
+  (`benches/path_range.rs`, group `path_endpoints`).
+
 - **Ordered subject joins.** Each dependent arm can offer a cursor
   over the driver's subject interval. If the view declines that range,
   the evaluator opens the arm for one driver subject at a time. This
@@ -292,6 +360,86 @@ failure travels inline so reporting it needs no further allocation.
   `LOAD` redirect errors retain their header, status and resolution
   cause. Inspection borrows these fields without formatting a message.
 
+- A speculative walk back that is given up charges no fuel, but its time is spent. Its
+  work belongs to one evaluation of the path and is at most an eighth of the active
+  scope's quads, up to the fuel that remains. Where the subject is unbound, the walk over
+  the whole relation reads and charges each of those quads in the same evaluation. Where
+  more subjects than objects are bound, the forward walk charges only the lookups of the
+  subjects and the edges it follows. A function or a `LATERAL` body evaluated many times
+  can then spend up to that eighth in each evaluation with no fuel charged for it, and no
+  limit adds those evaluations up. A deadline or a cancellation still ends the query. Measured, a walk that was begun and
+  given up cost 1.3% more instructions in a tree and 2.5% more in a chain, with 2.4% more
+  lookups and reads in the chain
+  (`a_speculative_walk_back_adds_an_eighth_at_most_and_is_not_begun_beside_a_larger_dataset`).
+  A certain walk is not given up for its work
+  (`a_single_end_is_walked_backward_over_the_whole_dataset`,
+  `one_bound_object_in_a_named_graph_is_walked_back_however_large_the_dataset`).
+- `RdfDataset` sorts an ordinal array over all quads on the first use of each index,
+  even for a small named graph. Each order stays resident at 4 bytes per quad.
+  Scope sizing and subject membership use graph and subject order. For `*` and `?`,
+  a bound start or end absent as a subject also needs graph and object order.
+  A reverse predicate step can add graph, predicate and object order. A constant
+  endpoint needs no membership check. On a chain of 1,500 edges in a named
+  graph beside 400,000 other quads, `VALUES ?x { ex:n1500 } GRAPH ex:small {
+  ?s ex:next? ?x }` built all three orders. The first query retained 4,824,628
+  bytes and took 87.1 ms in a native release build. The whole-relation scan
+  needed one order and took 27.1 ms. Binding the same node as the start of
+  `ex:next*` built two orders, about 8 bytes a quad.
+- With a live-byte limit, a one-row inline table written after a path is evaluated first
+  only where the path is one predicate step. No walk
+  back is begun under the limit: its retained pairs cannot be bounded before it runs, so every
+  path is evaluated forward and a larger limit never stops a query that a smaller one
+  completes (`a_larger_live_byte_limit_never_stops_a_query_a_smaller_one_completes`). A path that is the whole body of a `LATERAL` is joined with
+  such a table for each outer row. Every other table keeps its place and is evaluated
+  after the path, and every other path is evaluated forward. Without a limit the table is
+  evaluated first, so its rows are held while the path runs, and a completed walk back is
+  kept, so its pairs are held while the forward evaluation reads them; both save work and
+  cost memory that grows with the table or the pairs.
+- A bound endpoint is recorded while its path runs: the distinct nodes, which the walk
+  reads in place of the start set it would otherwise build. The record is collected with
+  its duplicates removed whenever the array fills. If more than half the slots
+  remain occupied, the array doubles up to the row count. The final record is
+  copied to its exact size. It is taken only when the live-byte room holds three
+  times its rows' ids and 4,096 bytes; otherwise the path is evaluated over the whole
+  relation. A record taken is held from the census until the operand completes, and each
+  holds about 272 bytes on a 64-bit target plus one node id for each distinct node it
+  records, which is 4 bytes for `RdfDataset` and 8 bytes for a view with global ids:
+  its shared node array with its header, and its frame slot. The peak of a query that
+  evaluates a path from bound nodes is not bounded by its records alone. One pinned query
+  completes within 23,524 bytes, where the evaluator that read the whole relation needed
+  20,376. That is one measurement, not a bound, and a limit within a few kilobytes of the
+  earlier peak can refuse such a query
+  (`the_least_live_byte_limit_of_a_recorded_query_does_not_rise`). Where
+  a record takes the place of the start set, the peak can fall. A query whose paths have no
+  bound end holds no record and needs no more live bytes than before; a query without a
+  path needs the same.
+  Measured least live-byte limits against those without bound path ends, on x86_64 Linux
+  with the gate's test profile (`opt-level = 3`, debug assertions and overflow checks on):
+
+  | Query | n = 500 | n = 2,000 | n = 8,000 |
+  |---|---|---|---|
+  | No bound end | −64 | −64 | −64 |
+  | `n` bound starts, one record | +160 | +16 | −560 |
+  | Cross product over `2 * isqrt(n)` bound objects | +448 | −64 | −64 |
+  | One bound object, not walked back under the limit | +276 | +276 | +276 |
+  | `k` records of one bound node held at once | +276 × `k` | +276 × `k` | |
+  | Four `UNION` arms, four records of `n` nodes | +6,944 | +25,016 | |
+  | Inline table of `n` starts after the path | 0 | 0 | |
+- Each bound start is charged in every graph of the scope: at most two lookups, as subject
+  and as object, for a path that can take a zero-length step, and at most one probe for any
+  other. Where those charges would outnumber the quads of the active graph, or exceed the
+  fuel that remains, the evaluator reads the graph instead and charges each quad, as the walk
+  over the whole relation does. `RdfDataset` compares the charges with indexed graph
+  counts. On views without them, the forward start check and the single-object
+  zero-length check count at most the quads the fuel admits for the probes, polling
+  for cancellation every 1,024 quads. If the scope is smaller, the forward walk
+  scans it again to collect its nodes. Where each lookup reads every quad of the view
+  (`DatasetView::lookup_reads_every_quad`), two or more bound starts of a path that can take
+  a zero-length step are found in one read of the graph, which charges each quad and is not
+  sized first. A fuel limit that admits the lookups and not the graph stops such a query,
+  as it stops the walk over the whole relation. In every case the read keeps only the bound nodes it meets, so it holds no
+  more nodes than their record. Following the edges of a path in such a view still reads
+  every quad for each node expanded.
 - Larger caches buy repeat-query speed with retained memory; smaller caches recompute.
 - A cursor lowers peak memory but keeps the dataset view borrowed and a suspended execution
   alive until dropped or settled; lazy execution charges only the work it performs, so cost

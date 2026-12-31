@@ -608,6 +608,10 @@ trait GrowthAdmission: std::fmt::Debug + Send + Sync {
     fn live_denial(&self) -> Option<purrdf_core::TrippedGovernor> {
         None
     }
+    /// The live bytes a charge may still add without a refusal; `None` without a limit.
+    fn live_room(&self) -> Option<u64> {
+        None
+    }
     fn charge(
         &self,
         bytes: u64,
@@ -841,6 +845,11 @@ impl<T> AdmittedVec<T> {
             return Err(self);
         }
         Ok(self.values)
+    }
+
+    /// The number of values the admitted array holds without growing.
+    pub(crate) fn capacity(&self) -> usize {
+        self.values.capacity()
     }
 
     /// Retain a subset in place without growing or detaching the original array.
@@ -1986,6 +1995,24 @@ impl WorkspaceCapability {
         self.live_limit().is_some()
     }
 
+    /// The live bytes the execution may still charge before its live-byte limit refuses a
+    /// charge, which stops the execution; `None` without a limit. Reading it changes
+    /// nothing, so a caller with optional storage tests it before it allocates.
+    pub(crate) fn live_room(&self) -> Option<u64> {
+        self.owner.as_ref().and_then(|owner| owner.live_room())
+    }
+
+    /// Whether the execution may hold storage that only saves work, beyond the records of
+    /// bound nodes it needs: true without a live-byte limit. It decides the two such
+    /// holdings of a path with a bound end, evaluating a table before the path it binds and
+    /// keeping the pairs of a completed walk back for the forward evaluation. With a limit
+    /// no path is walked back, and a table is evaluated first only where it has one row and
+    /// the path is one predicate step. A different rule for these holdings is a change to
+    /// this function.
+    pub(crate) fn admits_extra_holdings(&self) -> bool {
+        self.live_room().is_none()
+    }
+
     pub(crate) fn live_peak(&self) -> u64 {
         self.live_limit().map_or(0, |live| lock(live).peak)
     }
@@ -2177,6 +2204,20 @@ impl<E: Clone + std::error::Error + Send + Sync + 'static> GrowthAdmission
             dimension: purrdf_core::ResourceDimension::LiveBytes,
             limit: live.limit,
             consumed: live.peak,
+        })
+    }
+    fn live_room(&self) -> Option<u64> {
+        let account = lock(&self.owner.account);
+        let total = account
+            .base
+            .saturating_add(account.children)
+            .saturating_add(account.control);
+        drop(account);
+        let live = lock(&self.live);
+        Some(if live.phase == LivePhase::Evaluating {
+            live.limit.saturating_sub(total)
+        } else {
+            0
         })
     }
     fn charge(
@@ -5069,6 +5110,67 @@ pub(crate) mod owned_row_regressions {
         assert_eq!(ledger.live.load(Ordering::Relaxed), 0);
     }
 
+    /// Recording the nodes that bind a path holds the scan of an expression around the path
+    /// in the query's workspace: a wide filter is refused, with the workspace's own cause,
+    /// where the same filter over few operands is admitted.
+    #[test]
+    fn the_scan_for_a_stateful_filter_around_a_bound_path_is_held_by_the_workspace() {
+        let mut builder = purrdf_core::RdfDatasetBuilder::new();
+        let [s, p] = ["s", "p"].map(|name| {
+            builder
+                .intern_iri(&format!("http://example.org/{name}"))
+                .unwrap()
+        });
+        builder.push_quad(s, p, s, None).unwrap();
+        let dataset = builder.freeze().unwrap();
+        let pattern = |operands: usize| {
+            let text = format!(
+                "SELECT * WHERE {{ VALUES ?s {{ <http://example.org/s> }} \
+                 {{ ?s <http://example.org/p>+ ?x FILTER(COALESCE({})) }} }}",
+                vec!["?x"; operands].join(", ")
+            );
+            purrdf_sparql_algebra::SparqlParser::new()
+                .parse_query(&text)
+                .unwrap()
+        };
+        let enter = |operands: usize| {
+            use purrdf_sparql_algebra::{GraphPattern, Query};
+            let query = pattern(operands);
+            let Query::Select { pattern, .. } = &query else {
+                unreachable!("a SELECT was parsed")
+            };
+            let mut pending = vec![pattern];
+            let (left, right) = loop {
+                match pending
+                    .pop()
+                    .expect("the query joins its table and the group")
+                {
+                    GraphPattern::Join { left, right } => break (left, right),
+                    GraphPattern::Project { inner, .. }
+                    | GraphPattern::ProjectStar { inner, .. } => {
+                        pending.push(inner);
+                    }
+                    other => panic!("{other:?}"),
+                }
+            };
+            let mut ctx = crate::EvalCtx::new(dataset.as_ref());
+            let rows = crate::eval(left, &mut ctx).unwrap();
+            let base = QueryWorkspace::<Refusal>::control_bytes().unwrap();
+            let (workspace, _, _) = account(base + 16_384);
+            ctx.growth = workspace.capability();
+            let entered = crate::path::enter_bound_paths(&rows, right, false, &mut ctx);
+            (
+                entered,
+                workspace.take_failure().map(|cause| cause.identity),
+            )
+        };
+        let (narrow, cause) = enter(2);
+        assert!(narrow.is_ok() && cause.is_none(), "{narrow:?}");
+        let (wide, cause) = enter(4_096);
+        assert!(matches!(wide, Err(EvalError::WorkspaceStopped)), "{wide:?}");
+        assert_eq!(cause, Some(7));
+    }
+
     #[test]
     fn native_scope_preflight_failure_leaves_flags_maps_and_placeholders_unmodified() {
         let dataset = purrdf_core::RdfDatasetBuilder::new()
@@ -5479,9 +5581,8 @@ pub(crate) mod owned_row_regressions {
         use crate::remote::{
             RemoteError, ResolvedBindings, ServiceRequest, ServiceResolutionError, ServiceResolver,
         };
-        use crate::remote_http::{
-            HttpExchange, HttpExchangeRequest, HttpFailure, HttpMethod, HttpOutcome,
-        };
+        use crate::remote_http::exchange_admitted;
+        use crate::{HttpExchange, HttpExchangeRequest, HttpFailure, HttpMethod, HttpOutcome};
         struct Opaque(AtomicUsize);
         impl ServiceResolver for Opaque {
             fn resolve(&self, _: ServiceRequest<'_>) -> Result<ResolvedBindings, RemoteError> {
@@ -5514,7 +5615,8 @@ pub(crate) mod owned_row_regressions {
             ))
         ));
         assert!(matches!(
-            source.exchange_admitted(
+            exchange_admitted(
+                &source,
                 HttpExchangeRequest {
                     method: HttpMethod::Post,
                     target: "http://example.org/service",
@@ -5524,7 +5626,7 @@ pub(crate) mod owned_row_regressions {
                     timeout: std::time::Duration::from_secs(1),
                     stop: None
                 },
-                capability
+                &capability
             ),
             Err(ServiceResolutionError::Operational(
                 EvalError::WorkspaceUnpriced("opaque HTTP exchange")
@@ -5537,10 +5639,8 @@ pub(crate) mod owned_row_regressions {
     #[test]
     fn native_in_process_service_and_http_decode_preserve_bags_under_original_grants() {
         use crate::remote::{ServiceRequest, ServiceResolver};
-        use crate::remote_http::{
-            AdmittedHttpBody, HttpExchange, HttpExchangeRequest, HttpFailure, HttpOutcome,
-            HttpRemoteQuerySource,
-        };
+        use crate::remote_http::HttpRemoteQuerySource;
+        use crate::{HttpBodyError, HttpExchange, HttpExchangeRequest, HttpFailure, HttpOutcome};
         use std::sync::atomic::AtomicBool;
         struct Native {
             decoder_ready: Option<Arc<AtomicBool>>,
@@ -5549,18 +5649,23 @@ pub(crate) mod owned_row_regressions {
             fn exchange(&self, _: HttpExchangeRequest<'_>) -> Result<HttpOutcome, HttpFailure> {
                 panic!("bounded production must use the native exchange body")
             }
-            fn exchange_admitted(
+            fn exchange_with_memory(
                 &self,
                 _: HttpExchangeRequest<'_>,
-                workspace: super::WorkspaceCapability,
-            ) -> Result<AdmittedHttpBody, crate::remote::ServiceResolutionError> {
-                let body = AdmittedHttpBody::try_build(&workspace, |memory| {
-                    memory.collect(br#"{"head":{"vars":["x"]},"results":{"bindings":[{"x":{"type":"literal","value":"same"}},{"x":{"type":"literal","value":"same"}}]}}"#.iter().copied()).map_err(Into::into)
-                })?;
-                if let Some(ready) = &self.decoder_ready {
+                memory: &mut purrdf_lex::allocation::Memory<
+                    '_,
+                    dyn purrdf_lex::allocation::Admission,
+                >,
+            ) -> Option<Result<Vec<u8>, HttpBodyError>> {
+                let body = memory
+                    .collect(br#"{"head":{"vars":["x"]},"results":{"bindings":[{"x":{"type":"literal","value":"same"}},{"x":{"type":"literal","value":"same"}}]}}"#.iter().copied())
+                    .map_err(Into::into);
+                if body.is_ok()
+                    && let Some(ready) = &self.decoder_ready
+                {
                     ready.store(true, Ordering::Relaxed);
                 }
-                Ok(body)
+                Some(body)
             }
         }
         let (workspace, ledger, base) = account(4_194_304);

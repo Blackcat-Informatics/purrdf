@@ -2119,6 +2119,15 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         self.plan.as_ref()?.node_of(pattern)
     }
 
+    /// Whether `pattern` may hold a property path. The installed tree knows its own
+    /// nodes; any other pattern may.
+    pub(crate) fn may_hold_path(&self, pattern: &GraphPattern) -> bool {
+        self.plan.as_ref().is_none_or(|plan| {
+            plan.node_of(pattern)
+                .is_none_or(|node| plan.shape().holds_path(node))
+        })
+    }
+
     /// Read positive eligibility from the source tree or this evaluation's
     /// temporary tree. No address survives the temporary subtree's scope.
     pub(crate) fn note_cursor_buffer(&self, reason: CursorBufferReason) {
@@ -2266,18 +2275,45 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         if cfg!(target_arch = "wasm32") {
             return false;
         }
-        let safe = match &self.deferred_exists {
+        if !self.expression_is_parallel_safe(expr) {
+            return false;
+        }
+        !self.governors_are_engaged() || !crate::parallel::expression_re_enters_evaluation(expr)
+    }
+
+    /// Whether `expr` draws from no state shared between rows, so that its value for one
+    /// row does not depend on which other rows it is evaluated for. A nested `EXISTS` the
+    /// substitution left as a placeholder is judged by the body it stands for.
+    pub(crate) fn expression_is_parallel_safe(
+        &self,
+        expr: &purrdf_sparql_algebra::Expression,
+    ) -> bool {
+        match &self.deferred_exists {
             None => crate::parallel::is_parallel_safe(expr, self.safety_registries()),
             Some(deferred) => {
                 crate::parallel::is_parallel_safe_with(expr, self.safety_registries(), &|body| {
                     placeholder_unsafe(deferred, body)
                 })
             }
-        };
-        if !safe {
-            return false;
         }
-        !self.governors_are_engaged() || !crate::parallel::expression_re_enters_evaluation(expr)
+    }
+
+    /// [`Self::expression_is_parallel_safe`], with the scan's work list held by this
+    /// execution's workspace.
+    pub(crate) fn expression_is_parallel_safe_admitted(
+        &self,
+        expr: &purrdf_sparql_algebra::Expression,
+    ) -> Result<bool, EvalError> {
+        crate::parallel::is_parallel_safe_with_admitted(
+            expr,
+            self.safety_registries(),
+            &|body| {
+                self.deferred_exists
+                    .as_ref()
+                    .and_then(|deferred| placeholder_unsafe(deferred, body))
+            },
+            &self.growth,
+        )
     }
 
     /// Whether `pattern` may be evaluated from a forked worker: the pattern-level twin of
@@ -8068,7 +8104,10 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                             if row.len() == variables.len()
                                                 && row.iter().all(Option::is_some))
                             );
-                        let reverse = if inserted_seed {
+                        let reverse = if inserted_seed
+                            || crate::path::binds_left_path(left, right, runner.ctx)
+                            || crate::path::fixed_end_path(left, right, runner.ctx)?.is_some()
+                        {
                             Ok(true)
                         } else {
                             crate::service_endpoints::binds_left_endpoints(left, right, runner.ctx)
@@ -8859,6 +8898,23 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                     "streamed binary parent lost its node",
                                 ));
                             };
+                            if let GraphPattern::Join { left, right } = node
+                                && let Some(path) =
+                                    crate::path::fixed_end_path(left, right, pending.ctx)?
+                                && crate::path::seeds_patterns(rows.len(), &path, pending.ctx)?
+                            {
+                                let output = syntactic_schema_admitted(left, &pending.ctx.growth)?
+                                    .union_admitted(&rows.schema, &pending.ctx.growth)?;
+                                return crate::binop::finish_seeded_join(
+                                    lift,
+                                    rows,
+                                    path.block,
+                                    0,
+                                    Some(&output),
+                                    pending.ctx,
+                                )
+                                .map(Some);
+                            }
                             let next = runner.state.reserve_child(&position, left)?;
                             state.kind = StreamKind::BinaryLeft { right: rows, minus };
                             state.lift = Some(lift.detach());
@@ -9251,23 +9307,39 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         }
                         _ => return Err(EvalError::internal("binary continuation lost its node")),
                     };
+                    // A completed path with a fixed end drives the patterns before it only
+                    // where that reads less than they do on their own.
+                    let (driven, drives) = match pattern {
+                        GraphPattern::Join { left, right } if first == 1 => {
+                            match crate::path::fixed_end_path(left, right, runner.ctx)? {
+                                Some(path) => (
+                                    path.block,
+                                    crate::path::seeds_patterns(rows.len(), &path, runner.ctx)?,
+                                ),
+                                None => (other, true),
+                            }
+                        }
+                        _ => (other, true),
+                    };
                     if matches!(kind, OrdinaryBinary::Join)
-                        && (first == 0 || matches!(other, GraphPattern::Bgp { .. }))
+                        && drives
+                        && (first == 0 || matches!(driven, GraphPattern::Bgp { .. }))
                         && crate::bgp::PositivePlan::seed_eligible_admitted(
-                            other,
+                            driven,
                             &rows.schema,
                             &runner.ctx.growth,
                         )?
                     {
                         if first == 1 {
-                            // A reversed SERVICE driver cannot have a BGP operand.
+                            // The driver is an inline table or a path with a fixed end: a
+                            // reversed SERVICE driver cannot have a BGP operand.
                             // Retain the logical left-first column order of this join.
                             let left = syntactic_schema_admitted(other, &runner.ctx.growth)?;
                             let output = left.union_admitted(&rows.schema, &runner.ctx.growth)?;
                             return crate::binop::finish_seeded_join(
                                 lift,
                                 rows,
-                                other,
+                                driven,
                                 0,
                                 Some(&output),
                                 runner.ctx,
@@ -9348,8 +9420,13 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                 crate::service_endpoints::FrameRole::Optional
                             }
                         };
+                        // A join that runs its right operand first keeps the left's order.
                         let endpoint_depth = crate::service_endpoints::enter_right_operand(
-                            &rows, other, role, runner.ctx,
+                            &rows,
+                            other,
+                            role,
+                            first != 0,
+                            runner.ctx,
                         )?;
                         runner.state.push_parent(
                             position.clone(),
@@ -9630,6 +9707,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         &rows,
                         right,
                         crate::service_endpoints::FrameRole::Optional,
+                        false,
                         runner.ctx,
                     )?;
                     runner.state.push_parent(

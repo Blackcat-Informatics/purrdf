@@ -10,6 +10,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Removed
 
+- Breaking: `AdmittedHttpBody` and `HttpExchange::exchange_admitted` are removed.
+  A host that built its body in admitted memory implements
+  `HttpExchange::exchange_with_memory`: replace
+  `AdmittedHttpBody::try_build(&workspace, |memory| body)` with
+  `Some(body)`, where `body` is built through the `memory` argument and fails
+  with `HttpBodyError`. A status other than success is
+  `HttpBodyError::Status`, an opaque redirect is
+  `HttpBodyError::OpaqueRedirect`, a storage refusal is
+  `HttpBodyError::Storage` and a host failure is `HttpBodyError::Failure`.
 - Breaking: the crate `purrdf-alloc-probe`, the unpublished crate `purrdf-args` and the
   error inspection of `purrdf-hash` leave the suite. The published crates
   [`thin-rust-alloc-probe`](https://crates.io/crates/thin-rust-alloc-probe),
@@ -89,6 +98,14 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   implementation: `ranking_estimate` and `ranking_cost`, which order joins for
   an execution with no caller ceiling, and `join_domain_size`, the term count a
   join's size is divided by.
+- `purrdf-http` holds the HTTP exchange: `HttpExchange`, `HttpMethod`,
+  `HttpExchangeRequest`, `HttpStatus`, `HttpResponse`, `HttpOutcome` and
+  `HttpFailure`, with `HttpStop` and `HttpBodyError`. A program that evaluates no
+  SPARQL depends on it alone. `purrdf-sparql-eval` re-exports these types, and
+  the umbrella crate exposes the crate as `purrdf::http`. `HttpMethod` gains
+  `Put`, `Patch`, `Delete` and `Head`; `HttpFailure` implements `Display` and
+  `std::error::Error`. The evaluator sends `GET` and `POST` only, and the
+  WebAssembly package's exchanges deny every other method.
 - `purrdf-layout` holds the fixed-width state layouts that `purrdf_model::layout`
   held, with the same layout identities, hash domains and frozen images, and the
   umbrella crate exposes it as `purrdf::layout`.
@@ -139,8 +156,29 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `BudgetReport::since_join_step` leaves out the join steps before a transaction of a
   maintained model, and `EvalError::map_report` changes the report a refusal carries.
 
+- `purrdf-gts`: `v2::forward::Stream::direct_only` reads a generation 2 segment without keeping
+  payload bodies for later stored references. It refuses a stored reference, a segment summary,
+  a string index and a source index of the statement or adjacency family with
+  `ReadFailure::DirectOnly`, which carries the byte offset and the reason.
+
 ### Changed
 
+- A least fixpoint of `purrdf-datalog` leaves out a match that makes a rule conclude one
+  of its own premises. An OWL-RL closure has many: `eq-ref` equates every term with
+  itself, and `eq-sym`, `eq-trans` and `eq-rep-*` then restated every triple of the graph.
+  The closure takes less time, with and without `owl:sameAs` in the source. Conclusions,
+  rule counts, witnesses and proofs are unchanged. The join steps that a report states are
+  lower, so the calculus identity advances to `purrdf-datalog-calculus-v5` and the planner
+  version to `purrdf-datalog-plan-v7`. Every reasoning-contract hash changes, and cached
+  closures and plans must be computed again. `AtomShape::restatements` names the term
+  positions that a plan compares for this.
+- Breaking: `HttpExchangeRequest::stop` is `Option<HttpStop>` rather than
+  `Option<&dyn StopSignal>`. A host that reads it calls `poll` as before;
+  `poll_after_work` is not offered. A caller that builds a request writes
+  `let poll = || signal.poll();` and `stop: Some(HttpStop::new(&poll))`.
+- Breaking: `HttpExchange::workspace_certificate` returns the certified peak as
+  `Option<u64>`: write `Some(peak_bytes)` where
+  `Some(ServiceWorkspaceCertificate { peak_bytes })` was written.
 - A statement of a change that version 5.1.3 made and its changelog omits. The governed
   queries over a `FallibleDatasetView` return `GovernedFallibleSparqlResult`, whose
   success is a `GovernedFallibleOutcome`. In 5.1.2 they returned `FallibleSparqlResult`,
@@ -157,6 +195,72 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `?` and reads the success as complete now calls `into_complete()`, which returns the
   `CompleteSparqlResult` or the incomplete outcome. `evidence()` reads the receipts of
   either outcome.
+- A property path between two variables is evaluated only at the nodes that the enclosing
+  join binds its start or its end to. Before, `?s ex:tag "A" . ?s ex:partOf+ ?x` computed the
+  relation of the whole graph and then discarded all but a few rows, so its time grew with
+  the dataset. The same holds for a start or end bound by `VALUES`, `BIND`, a subquery or
+  `LATERAL`, and for a path in an `OPTIONAL` or `MINUS`. Rows and their order are unchanged. A
+  query charges less fuel where an endpoint is selective. Each bound start is charged at most
+  two lookups in each graph for a path that can take a zero-length step, and at most one
+  probe in each graph for any other. Where those charges would outnumber the quads of the
+  active graph or exceed the fuel that remains, the graph is read instead, as before.
+  The comparison uses exact indexed counts where available. Otherwise it counts up
+  to the number of probes and can read the graph again to collect its nodes. Where each
+  lookup reads every quad of the view, two or more bound starts of a path that can take a
+  zero-length step are found in one read of the graph, which charges each quad, so a fuel
+  limit that admits the lookups and not the graph stops such a query. The new
+  `DatasetView::lookup_reads_every_quad` states that cost: it defaults to `true`, and a view
+  that overrides `quads_for_pattern` with an index overrides it with `false`. Such a view
+  that keeps the default gives the same rows and reads only the active graph.
+  Where ends are bound, the path may first be walked back from them, on storage of its own that is released before the
+  forward walk begins. That walk charges the query nothing unless it is kept, and it is
+  given up once its edges exceed the fuel that remains; a kept walk is charged its edges
+  in one charge. From one bound object over one predicate step, bare or under `+`,
+  the reverse walk expands each node at most once. Under `*` and `?` it first
+  checks membership, at most two lookups in each graph. It runs only if the
+  scope holds enough quads to cover those probes. From several objects, or over
+  a longer path, the walk requires indexed counts, which `RdfDataset` and `PackView`
+  give, and is given up once its work
+  passes an eighth of the active scope's quads, up to the fuel that remains, and it is
+  begun only where that scope holds an eighth of the dataset's quads at least, by the
+  view's size hint. Each index builds once over the full dataset and retains
+  4 bytes per quad. A bound start or end under `*` or `?` can require both graph
+  and subject order and graph and object order. A reverse step can also require
+  graph, predicate and object order. On 401,500 quads the first query with all
+  three retained 4,824,628 bytes and took 87.1 ms. Every step of a path, and the read of the active graph, now
+  ends at the quad whose charge the fuel refuses; before, it went on reading the rest of
+  the node's quads, or of the graph, without charging them. The nodes recorded for a
+  bound end are optional: without room under the live-byte limit for three times their
+  rows' ids and 4,096 bytes, the path is evaluated over the whole relation. Each record
+  taken is held while its path runs and holds about 272 bytes, on a 64-bit target, plus
+  one node id for each distinct node it records: 4 bytes for `RdfDataset` and 8 bytes for
+  a view with global ids. The peak of a query that evaluates a path
+  from bound nodes is not bounded by its records alone. One pinned query completes within
+  23,524 bytes, where the evaluator that read the whole relation needed 20,376. That is one
+  measurement, not a bound, and a limit within a few kilobytes of the earlier peak can
+  refuse such a query. Under a live-byte limit
+  only a one-row inline table written after a path of one predicate step is evaluated before it,
+  and no path is walked back from its bound ends. Every other table
+  keeps its place, and every other path is evaluated forward. Without a
+  limit the table is evaluated first and a completed walk back is kept, and the query
+  then holds the table's rows, or the walk's pairs, while the path runs. A query whose
+  paths have no bound end needs no more live bytes than before, and a query without a
+  path needs the same. The governor profile version is 29, because a query whose path has
+  a bound end performs a different number of charged events, in either direction, from
+  version 28. Re-measure fuel ceilings for such queries.
+- Triple patterns beside a property path with one fixed end are looked up at the nodes the
+  path reaches. Before, `ex:part ex:partOf+ ?x . ?x ex:mass ?m` read every mass of the
+  graph, because the patterns of a block are joined before its paths, so a SHACL constraint
+  with such a query took time quadratic in the number of focus nodes. The same holds for an
+  end fixed by `$this`, and for a start fixed by an inline table of one term or by
+  `LATERAL`. Where the path reaches more nodes than the most selective connected pattern is
+  estimated to match, the patterns are evaluated on their own as before. Solutions are equal
+  as a multiset. Their sequence, and `LIMIT` and `OFFSET` without `ORDER BY`, may differ, and so
+  may an order-sensitive aggregate over them (`SUM`, `AVG`, `SAMPLE`, `GROUP_CONCAT`): an
+  `ORDER BY` on the query does not stabilize such an aggregate, and an `ORDER BY` inside `FOLD`
+  does so only where its keys leave no ties. An execution that collects evidence or has a
+  live-byte limit is unchanged. The governor
+  profile version is 30, because such a query performs fewer charged events.
 - Breaking: the help text and the usage errors of the `purrdf` command have new
   wording. Command names, options, exit statuses and the stream each text goes to are
   the same. Migration: a script that compares the text of a usage error reads
@@ -276,9 +380,10 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   witnesses and the calculus contract hash are unchanged. A report no longer counts the
   pairs that are not stored, so a graph can close under a limit that refused it before. An
   inconsistent graph in which `owl:sameAs` relates two different literals is evaluated again
-  with that pair. Its report, a refusal and a prepared explanation count the join steps of
-  each evaluation, so that count can be higher than before. A join-step limit bounds the
-  evaluations of one graph together, so it can refuse such a graph where it did not before.
+  with that pair, until no further pair turns up. Its report, a refusal and a prepared
+  explanation count the join steps of each evaluation, so that count can be higher than
+  before. A join-step limit bounds the evaluations of one graph together, so it can refuse
+  such a graph where it did not before.
 - A query with `FROM <g>` sees the reifiers and annotations of `g`. Since 0.3.0, the
   first release whose named graphs hold reifiers, the default graph that `FROM` builds
   held only the ordinary triples, so a triple pattern over `rdf:reifies` or over an
@@ -360,6 +465,13 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   would have skipped it, so its pages, bytes and fuel are charged. A query
   that ran within a tight page, byte or fuel limit because that page was
   skipped can now be refused with the typed limit error.
+
+### Security
+
+- The Python `parquet` extra requires `pyarrow` 26.0.1 or later. Earlier releases carry a
+  Brotli decoder with an out-of-bounds write (CVE-2026-111497). PurRDF writes Parquet with
+  its own codec and never calls that decoder. A program that installs `purrdf[parquet]` and
+  reads a Brotli-compressed file with `pyarrow` could reach it.
 
 ## [5.1.3] - 2026-12-23
 

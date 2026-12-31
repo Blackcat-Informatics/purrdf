@@ -180,6 +180,8 @@ impl ChaseJoinRound {
             // Chase firing proofs ground the authored atoms from the exact
             // substitution. Native source row addresses are never consumed.
             capture_sources: false,
+            // A chase plan names no restatement.
+            keep_restatements: true,
             #[cfg(test)]
             row_visits: 0,
             pool: StepPoolOwner::Borrowed(&pool),

@@ -160,6 +160,31 @@ where
     builder.freeze().expect("the fixture dataset")
 }
 
+/// Trees of 1000 parts. Part `i` has the tag `"TAG-i"`, and every part but a tree's root
+/// is `partOf` a parent with ten children.
+pub fn part_trees(count: usize) -> Arc<RdfDataset> {
+    let mut builder = RdfDatasetBuilder::new();
+    let tag = builder.intern_iri(&format!("{EX}tag")).unwrap();
+    let part_of = builder.intern_iri(&format!("{EX}partOf")).unwrap();
+    let parts: Vec<_> = (0..count)
+        .map(|index| builder.intern_iri(&format!("{EX}part{index}")).unwrap())
+        .collect();
+    for index in 0..count {
+        let value = builder
+            .intern_literal(RdfLiteral::simple(format!("TAG-{index}")))
+            .unwrap();
+        builder.push_quad(parts[index], tag, value, None).unwrap();
+        let (tree, local) = (index / 1000, index % 1000);
+        if local > 0 {
+            let parent = parts[tree * 1000 + (local - 1) / 10];
+            builder
+                .push_quad(parts[index], part_of, parent, None)
+                .unwrap();
+        }
+    }
+    builder.freeze().expect("freeze part trees")
+}
+
 /// `subject(i) predicate object(i)` for `i` in `0..count`: one edge per index on a single
 /// predicate.
 pub fn fan_out(

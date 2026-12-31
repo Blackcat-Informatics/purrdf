@@ -1112,6 +1112,9 @@ graph, and the dependency checker refuses them.
 
 ## The HTTP exchange
 
+This section maps 4.x to 5.0. The exchange types of 6.0 are those of the
+`purrdf-http` crate; see the [6.0.0 release notes](releases/6.0.0.md).
+
 `purrdf_sparql_eval::HttpTransport` and its request type `HttpRequest` are
 removed. A host implements `HttpExchange` instead, and the same value serves
 `SERVICE` through `HttpRemoteQuerySource` and `LOAD` through the new

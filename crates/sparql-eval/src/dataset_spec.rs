@@ -23,6 +23,8 @@
 //! closed three-way `Copy` enum; the dataset-clause logic lives entirely here so the
 //! indexed read path and the C-ABI are untouched.
 
+use std::ops::ControlFlow;
+
 use purrdf_core::{DatasetView, GraphMatch, QuadIds, TermId, TermValue, ViewTermId};
 use purrdf_sparql_algebra::{QueryDataset, UsingClause};
 
@@ -182,7 +184,9 @@ pub(crate) struct ActiveDataset<I: ViewTermId = TermId> {
 
 /// The resolved graph filter(s) for the *current* evaluation scope — almost always a
 /// single [`GraphMatch`]; a `FROM`/`USING`-merged default graph expands to one filter
-/// per merged graph (the union of which IS the RDF-merge).
+/// per merged graph (the union of which IS the RDF-merge). A copy shares the merged
+/// graph list.
+#[derive(Clone)]
 pub(crate) enum GraphScope<I: ViewTermId = TermId> {
     /// A single filter (store default, a named graph, or `Any`). No de-dup needed.
     One(GraphMatch<I>),
@@ -320,29 +324,31 @@ impl<I: ViewTermId> ActiveDataset<I> {
 }
 
 impl<I: ViewTermId> GraphScope<I> {
+    /// The filter of each graph in this scope.
+    pub(crate) fn graphs(&self) -> impl ExactSizeIterator<Item = GraphMatch<I>> + '_ {
+        let (count, one, merged): (_, _, &[I]) = match self {
+            Self::One(graph) => (1, Some(*graph), &[]),
+            Self::Merge(graphs) => (graphs.len(), None, graphs),
+        };
+        (0..count).map(move |index| one.unwrap_or_else(|| GraphMatch::Named(merged[index])))
+    }
+
     /// Visit every quad matching `(s, p, o)` in this scope. For a merged scope the
     /// per-graph indexed reads are unioned in order; **no triple de-dup is applied
     /// here** (the BGP caller de-dupes by `(s,p,o)`; endpoint-collecting callers do
-    /// not need it).
+    /// not need it). The visit ends, with no further quad read, when `f` breaks.
     pub(crate) fn for_each_quad<D: DatasetView<Id = I>>(
         &self,
         dataset: &D,
         s: Option<I>,
         p: Option<I>,
         o: Option<I>,
-        mut f: impl FnMut(QuadIds<I>),
+        mut f: impl FnMut(QuadIds<I>) -> ControlFlow<()>,
     ) {
-        match self {
-            Self::One(gm) => {
-                for q in dataset.quads_for_pattern(s, p, o, *gm) {
-                    f(q);
-                }
-            }
-            Self::Merge(gs) => {
-                for &g in gs {
-                    for q in dataset.quads_for_pattern(s, p, o, GraphMatch::Named(g)) {
-                        f(q);
-                    }
+        for graph in self.graphs() {
+            for q in dataset.quads_for_pattern(s, p, o, graph) {
+                if f(q).is_break() {
+                    return;
                 }
             }
         }

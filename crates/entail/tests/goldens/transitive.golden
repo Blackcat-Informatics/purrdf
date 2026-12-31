@@ -516,7 +516,7 @@
   boundaries: (0)
   withheld-surrogates: 0
   budget: join-steps=0 stored-facts=0 term-arena-bytes=0
-  contract-hash: 388434d2dfa87aa58fc116f9de2e93993cb10bff9a7fff0d873ec920c07cd314
+  contract-hash: fe2485df110e3757c02a0ce0b38bb8eb403c072d89f3870e5c3fa1b3818864f2
   termination: none
   inconsistency: none
   overclaims: false
@@ -538,7 +538,7 @@
       axiomatic-triples datatype-value-space surrogate
   withheld-surrogates: 3
   budget: join-steps=22 stored-facts=8 term-arena-bytes=505
-  contract-hash: f85b093e2c2c4329ff23a3ce675927001f045da3ed61e649c88c2be7db8f621c
+  contract-hash: 282e7cd036b71480f8271a9dfa2d8ad0e6b1dca9caac10f4d0a53150ae427a25
   termination: weakly-acyclic positions=10 existential-edges=4
   inconsistency: none
   overclaims: false
@@ -682,7 +682,7 @@
       axiomatic-triples datatype-value-space surrogate
   withheld-surrogates: 11
   budget: join-steps=8663 stored-facts=186 term-arena-bytes=1964
-  contract-hash: 99dae92eb42b0e455c292a40fc973e2aab4c70b025b74edc58bd84b64f3dbf93
+  contract-hash: 87691d22ef491528975c2b9be7388b87b2204444328cfdf5e0bcba6786fe5dce
   termination: weakly-acyclic positions=27 existential-edges=8
   inconsistency: none
   overclaims: false
@@ -806,8 +806,8 @@
   boundaries: (1)
       datatype-value-space
   withheld-surrogates: 0
-  budget: join-steps=1299 stored-facts=107 term-arena-bytes=2383
-  contract-hash: 3a6d3e93baf96dd1e9b571128750863ad7c6138d98aa0467b31af720df2cdf79
+  budget: join-steps=561 stored-facts=107 term-arena-bytes=2383
+  contract-hash: 5247dbb594d6e2faf390580073a8825f18ccdbe719459ab0894a96bb59801509
   termination: none
   inconsistency: none
   overclaims: false
@@ -859,7 +859,7 @@
       datatype-value-space
   withheld-surrogates: 0
   budget: join-steps=32 stored-facts=35 term-arena-bytes=1669
-  contract-hash: b5c96ea934b04023658c01a00c75d0b47083b42860e7116b10b334b464bbd502
+  contract-hash: b288d94abf7867b43951564133c4a168d5c98fb1872ef7d41b614cf83374d026
   termination: none
   inconsistency: none
   overclaims: false

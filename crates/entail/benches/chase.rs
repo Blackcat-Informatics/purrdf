@@ -26,6 +26,9 @@
 //! The literal lane closes a growing number of distinct literals under OWL-RL, once
 //! consistent and once with a functional property that has two values. Its cost is
 //! expected to grow with the literals, not with the pairs of them.
+//! The equality lane closes instances of a class hierarchy under OWL-RL, once with no
+//! `owl:sameAs` in the source and once with an alias for every tenth instance. The first
+//! shows what the assertions `eq-ref` makes about every term cost by themselves.
 //! The refutation lane shrinks alternate supports and checks its warrant as
 //! unrelated source axioms grow.
 
@@ -41,7 +44,7 @@ use purrdf_entail::{
 
 use purrdf_iri::vocab::owl::{
     CLASS, COMPLEMENT_OF, DIFFERENT_FROM, DISJOINT_WITH, FUNCTIONAL_PROPERTY,
-    PROPERTY_DISJOINT_WITH,
+    PROPERTY_DISJOINT_WITH, SAME_AS,
 };
 use purrdf_iri::vocab::rdf::TYPE;
 use purrdf_iri::vocab::rdfs::{SUB_CLASS_OF as SUBCLASSOF, SUB_PROPERTY_OF};
@@ -197,6 +200,45 @@ fn bench_literals(c: &mut Bench) {
     group.finish();
 }
 
+/// `n` instances in a chain of `ex:next`, dealt over eight classes of one hierarchy. With
+/// `aliased`, every tenth has a second name.
+fn linked_instances(n: usize, aliased: bool) -> Arc<RdfDataset> {
+    let mut b = RdfDatasetBuilder::new();
+    let [ty, subclass, same, next] = [TYPE, SUBCLASSOF, SAME_AS, "http://example.org/next"]
+        .map(|iri| b.intern_iri(iri).unwrap());
+    let classes: Vec<_> = (0..8)
+        .map(|c| b.intern_iri(&format!("{EX}C{c}")).unwrap())
+        .collect();
+    for pair in classes.windows(2) {
+        b.push_quad(pair[0], subclass, pair[1], None).unwrap();
+    }
+    for i in 0..n {
+        let s = b.intern_iri(&format!("{EX}s{i}")).unwrap();
+        let o = b.intern_iri(&format!("{EX}s{}", i + 1)).unwrap();
+        b.push_quad(s, next, o, None).unwrap();
+        b.push_quad(s, ty, classes[i % classes.len()], None)
+            .unwrap();
+        if aliased && i % 10 == 0 {
+            let alias = b.intern_iri(&format!("{EX}alias{i}")).unwrap();
+            b.push_quad(s, same, alias, None).unwrap();
+        }
+    }
+    b.freeze().expect("freeze")
+}
+
+fn bench_equality(c: &mut Bench) {
+    let mut group = c.benchmark_group("owl_rl_equality");
+    for &n in &[1_000usize, 8_000] {
+        for (name, aliased) in [("reflexive", false), ("aliased", true)] {
+            let ds = linked_instances(n, aliased);
+            group.bench_with_input(BenchmarkId::new(name, n), &ds, |bch, ds| {
+                bch.iter(|| materialize(ds, Materialization::OwlRl).expect("materialize"));
+            });
+        }
+    }
+    group.finish();
+}
+
 fn refutation_premise(unrelated: usize) -> Arc<RdfDataset> {
     let mut builder = RdfDatasetBuilder::new();
     let [boy, girl, member, alternate] = ["Boy", "Girl", "Stewie", "AlternateBoy"]
@@ -336,6 +378,7 @@ bench_group!(
     bench_dataset,
     bench_certain_answers,
     bench_literals,
+    bench_equality,
     bench_refutation_shrink
 );
 bench_main!(benches);

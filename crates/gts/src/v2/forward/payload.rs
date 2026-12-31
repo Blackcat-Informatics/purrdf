@@ -9,10 +9,11 @@ use purrdf_lex::cbor::head;
 
 use crate::v2::fields::Fields;
 use crate::v2::payload::{STORED_CHECK_LENGTH, ZSTD, compressed_check_field, stored_hasher};
-use crate::v2::stored_reference::{Observed, ObservedPayload};
+use crate::v2::stored_reference::{DirectPayloads, NO_PAYLOADS, Observed, ObservedPayload};
+use crate::v2::summary::reads_earlier_payloads;
 
 use crate::v2::{
-    FrameEnvelope, FrameField, LinkState, PayloadCheck, PayloadDamage, PayloadRefusal,
+    FrameEnvelope, FrameField, FrameType, LinkState, PayloadCheck, PayloadDamage, PayloadRefusal,
     PayloadResourceError, PayloadState, REGISTRY_VERSION, ReadFailure, SegmentCheckError,
     StoredState, WireError,
 };
@@ -20,13 +21,87 @@ use crate::v2::{
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PayloadMode<'a> {
     Report,
+    DirectOnly,
     Archive(&'a dyn crate::v2::stored_reference::PayloadSpool),
 }
 
+/// The frame property that a direct-only forward reader refuses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum DirectOnlyRefusal {
+    /// A stored reference names this earlier ordinary frame position.
+    Reference(u64),
+    /// The check of this index frame type compares it with earlier payloads.
+    FrameType(u64),
+}
+
+impl core::fmt::Display for DirectOnlyRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Reference(target) => write!(f, "payload reference to ordinary frame {target}"),
+            Self::FrameType(code) => write!(f, "frame type {code}"),
+        }
+    }
+}
+
+impl thin_rust_error::StructuredError for DirectOnlyRefusal {
+    thin_rust_error::error_visit! {
+        Reference(target) => "gts-v2-forward-direct-reference" {
+            "target" => Unsigned(u128::from(*target)),
+        },
+        FrameType(code) => "gts-v2-forward-direct-frame-type" {
+            "code" => Unsigned(u128::from(*code)),
+        },
+    }
+}
+
 impl<'a> PayloadMode<'a> {
+    pub(super) fn targets(self, registry: NonZeroU64) -> DirectPayloads<'static> {
+        match self {
+            Self::DirectOnly => NO_PAYLOADS.continuation(),
+            Self::Report | Self::Archive(_) => DirectPayloads::new(registry, 0),
+        }
+    }
+
+    pub(super) fn admit_frame(
+        self,
+        frame: &FrameEnvelope<'_>,
+        registry: NonZeroU64,
+        offset: u64,
+    ) -> Result<(), ReadFailure> {
+        if !matches!(self, Self::DirectOnly) {
+            return Ok(());
+        }
+        // A summary and a string index compare against the payloads of earlier
+        // frames, and so does a source index of the statement or adjacency
+        // family. Every other frame is judged by its own bytes and the
+        // reader's metadata.
+        if let Ok(code) = frame.read_field(FrameField::FrameType).uint()
+            && match FrameType::from_registry(code, registry) {
+                Some(FrameType::Summary | FrameType::StringIndex) => true,
+                Some(FrameType::SourceIndex) => {
+                    reads_earlier_payloads(frame.read_field(FrameField::Content))
+                }
+                _ => false,
+            }
+        {
+            return Err(ReadFailure::DirectOnly {
+                offset,
+                reason: DirectOnlyRefusal::FrameType(code),
+            });
+        }
+        if let Some(target) = frame.payload_wire(registry).reference_position() {
+            return Err(ReadFailure::DirectOnly {
+                offset,
+                reason: DirectOnlyRefusal::Reference(target),
+            });
+        }
+        Ok(())
+    }
+
     pub(super) const fn spool(self) -> Option<&'a dyn crate::v2::stored_reference::PayloadSpool> {
         match self {
-            Self::Report => None,
+            Self::Report | Self::DirectOnly => None,
             Self::Archive(spool) => Some(spool),
         }
     }

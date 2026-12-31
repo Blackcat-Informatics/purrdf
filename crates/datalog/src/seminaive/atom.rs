@@ -404,6 +404,11 @@ where
                         .equalities()
                         .iter()
                         .all(|&(left, right)| matched[left] == matched[right])
+                        || (!governor.keep_restatements
+                            && shape
+                                .restatements()
+                                .iter()
+                                .any(|&(left, right)| matched[left] == matched[right]))
                     {
                         continue;
                     }

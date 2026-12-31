@@ -198,6 +198,7 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 - `purrdf-ed25519`
 - `purrdf-aes`
 - `purrdf-core`
+- `purrdf-http`
 - `purrdf-gts`
 - `purrdf-geo-kernel`
 - `purrdf-columnar`
@@ -298,15 +299,15 @@ first tagged run can publish the complete workspace in dependency order.
    records; deleting a crate would undo the setup. Yank can be reversed with
    `cargo yank --undo --version 0.0.0 "$new_crate"`.
 
-### Outstanding bootstrap: `purrdf-layout`
+### Outstanding bootstrap: `purrdf-layout` and `purrdf-http`
 
-One crate is in the release set above and has no crates.io record yet:
-`purrdf-layout` is the **eighth** crate in publish order. Create its record with
-the procedure above, configure its Trusted Publisher entry and enable **Require
-trusted publishing** before tagging. A tagged run without that record publishes
-the seven crates before it and then stops. Every other release crate has a
-record; the strict preflight verifies `trustpub_only=true` on each one. Confirm
-the publisher entry in the crate settings because crates.io does not expose it
+Two crates are in the release set above and have no crates.io record yet:
+`purrdf-layout` is the **eighth** crate in publish order and `purrdf-http` is
+the **eighteenth**. Create their records with the procedure above, configure
+their Trusted Publisher entries and enable **Require trusted publishing** before
+tagging. The strict preflight requires a record and `trustpub_only=true`
+for every crate before publishing the first one. Confirm the
+publisher entry in the crate settings because crates.io does not expose it
 through the public API.
 
 ### Yanking bootstrap placeholders
@@ -476,7 +477,7 @@ git push origin rust-v0.1.5
 
 The workflow refuses before publication if any release crate lacks its record
 or publishing lock, or the bootstrap ledger has not been reconciled with the
-registry. See [bootstrap status](#outstanding-bootstrap-purrdf-layout).
+registry. See [bootstrap status](#outstanding-bootstrap-purrdf-layout-and-purrdf-http).
 The workflow publishes functional crates in the declared dependency order and
 skips a version already present. Retry failed jobs with
 `gh run rerun <run-id> --failed`. The publish job

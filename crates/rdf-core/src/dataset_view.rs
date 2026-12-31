@@ -1243,6 +1243,24 @@ pub trait DatasetView {
         None
     }
 
+    /// Return the exact number of ordinary quads selected by `graph` from
+    /// metadata or index bounds. A view that would have to count a stream
+    /// returns `None`. The first lookup may build a reusable index.
+    fn indexed_quad_count(&self, _graph: GraphMatch<Self::Id>) -> Option<u64> {
+        None
+    }
+
+    /// Whether [`Self::quads_for_pattern`] with only a subject or only an object reads
+    /// every quad of the view, as its default does.
+    ///
+    /// A view that overrides that method with an index, or that skips the storage units
+    /// that cannot match, answers `false`. A consumer with several nodes to look up reads
+    /// the quads once instead where the answer is `true`. This is a statement of cost: the
+    /// quads a lookup yields are the same either way.
+    fn lookup_reads_every_quad(&self) -> bool {
+        true
+    }
+
     /// How deeply the triple terms this view holds can nest, if the view knows a bound:
     /// no term it resolves holds a chain of more triple terms than this, the outermost
     /// included (`<<( s p <<( s p o )>> )>>` holds two).
@@ -2479,6 +2497,11 @@ impl DatasetView for RdfDataset {
         Ok(Self::resolve(self, id))
     }
 
+    /// A lookup is answered by an index or prunes storage units.
+    fn lookup_reads_every_quad(&self) -> bool {
+        false
+    }
+
     #[inline]
     fn quads_for_pattern(
         &self,
@@ -2528,6 +2551,11 @@ impl DatasetView for RdfDataset {
     fn len_hint(&self) -> Option<u64> {
         ({ Some(Self::quad_count(self)) })
             .map(|count| u64::try_from(count).expect("bounded local size fits u64"))
+    }
+
+    fn indexed_quad_count(&self, graph: GraphMatch<TermId>) -> Option<u64> {
+        // The graph alone is a complete index prefix. Any selects the whole table.
+        Some(self.cardinality_estimate(None, None, None, graph) as u64)
     }
 
     #[inline]
@@ -2813,6 +2841,11 @@ impl<T: DatasetView> DatasetView for Arc<T> {
     }
 
     #[inline]
+    fn lookup_reads_every_quad(&self) -> bool {
+        (**self).lookup_reads_every_quad()
+    }
+
+    #[inline]
     fn quads_for_pattern(
         &self,
         s: Option<Self::Id>,
@@ -2875,6 +2908,10 @@ impl<T: DatasetView> DatasetView for Arc<T> {
     #[inline]
     fn len_hint(&self) -> Option<u64> {
         (**self).len_hint()
+    }
+
+    fn indexed_quad_count(&self, graph: GraphMatch<Self::Id>) -> Option<u64> {
+        (**self).indexed_quad_count(graph)
     }
 
     #[inline]

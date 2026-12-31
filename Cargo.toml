@@ -99,6 +99,7 @@ purrdf-geo-kernel = { path = "crates/geo-kernel", version = "6.0.0" }
 purrdf-gts = { path = "crates/gts", version = "6.0.0" }
 purrdf-hash = { path = "crates/hash", version = "6.0.0" }
 purrdf-hnsw = { path = "crates/hnsw", version = "6.0.0" }
+purrdf-http = { path = "crates/http", version = "6.0.0" }
 purrdf-iri = { path = "crates/iri", version = "6.0.0" }
 purrdf-jsonschema = { path = "crates/jsonschema", version = "6.0.0" }
 purrdf-layout = { path = "crates/layout", version = "6.0.0" }
