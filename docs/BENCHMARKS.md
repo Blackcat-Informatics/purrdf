@@ -1629,13 +1629,12 @@ and a digest of each answer in the reporting process.
 
 Measure 100 million lines and one billion lines separately. The native
 builder caps each local dictionary's text at `u32::MAX` bytes (4,294,967,295).
-The issue's calculated text for one billion lines is 11,491,611,239 bytes, for
-seed 42 with one entity index per claim; the seed and entity space determine
-the actual total. Each run records the text bytes of its largest local
-dictionary. A run that reaches the cap is recorded as refused at that cap.
-Check the
-reifier count against one eighth of the input and the annotation count
-against seven eighths. Compare answer counts and deterministic digests
+For seed 42 with one entity index per claim, the calculated text for one
+billion lines is 11,491,611,239 bytes; the seed and entity space determine the
+actual total. Record the text bytes of each run's largest local dictionary. A
+run whose largest local dictionary exceeds the cap is recorded as refused at
+that cap. Check the reifier count against one eighth of the input and the
+annotation count against seven eighths. Compare answer counts and deterministic digests
 across resident, packed and segmented views. Exercise subject lookup,
 the `from` field in a triple term, a standpoint and validity range at a
 fixed tick, a join across two linked classes and rule materialization of
