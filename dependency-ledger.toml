@@ -478,7 +478,7 @@ metrics = { direct = true, exclusive_closure = 0, release = true, wasm = true, b
 
 [packages.thin-rust-sha2]
 category = "transitive:entailkit"
-reason = "SHA-2 digests of EntailKit's evidence records, from the thin-rust foundation"
+reason = "SHA-2 content digests used across EntailKit's crates, from the thin-rust foundation"
 duplicates_native = "purrdf_hash::sha2"
 holder = "entailkit"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }

@@ -65,26 +65,6 @@ fn collect_blank_nodes(value: &TermValue, found: &mut BTreeSet<TermValue>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::blank_nodes;
-
-    /// A blank node inside a triple term and one that is only an annotation's object are both
-    /// in scope; a dataset that holds neither has no blank node of its own.
-    #[test]
-    fn blank_nodes_include_triple_term_members_and_annotation_objects() {
-        let turtle = b"<http://example.org/s> <http://example.org/p> \
-            <<( _:inside <http://example.org/q> <http://example.org/o> )>> .\n\
-            <http://example.org/s> <http://example.org/p2> <http://example.org/o2> \
-            {| <http://example.org/a> _:annotated |} .\n";
-        let data = purrdf::parse_dataset(turtle, "text/turtle", None).unwrap();
-        let scope = blank_nodes(&data);
-        // The two labelled blank nodes, plus the reifier that the annotation creates.
-        assert_eq!(scope.len(), 3);
-        assert!(scope.iter().all(purrdf_core::TermValue::is_blank));
-    }
-}
-
 /// Evaluate `case` over `closure`, where a variable of a basic graph pattern binds to no
 /// blank node outside `scope`.
 ///
@@ -228,4 +208,39 @@ fn restrict(root: &mut GraphPattern) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blank_nodes;
+
+    /// Counts the blank nodes in scope for a Turtle document.
+    fn scope_size(turtle: &[u8]) -> usize {
+        let data = purrdf::parse_dataset(turtle, "text/turtle", None).unwrap();
+        let scope = blank_nodes(&data);
+        assert!(scope.iter().all(purrdf_core::TermValue::is_blank));
+        scope.len()
+    }
+
+    /// A blank node inside a triple term, one that is only an annotation's object, and the
+    /// reifier an annotation creates are all in scope.
+    #[test]
+    fn blank_nodes_include_triple_term_members_and_annotation_terms() {
+        let turtle = b"<http://example.org/s> <http://example.org/p> \
+            <<( _:inside <http://example.org/q> <http://example.org/o> )>> .\n\
+            <http://example.org/s> <http://example.org/p2> <http://example.org/o2> \
+            {| <http://example.org/a> _:annotated |} .\n";
+        // The two labelled blank nodes, plus the reifier that the annotation creates.
+        assert_eq!(scope_size(turtle), 3);
+    }
+
+    /// A reifier that occurs in no quad is in scope too, next to the blank node in its triple
+    /// term. A document with no blank node has an empty scope.
+    #[test]
+    fn a_bare_reifier_is_in_scope_and_a_ground_document_is_empty() {
+        let bare = b"<< _:x <http://example.org/q> <http://example.org/o> ~ _:r >> .\n";
+        assert_eq!(scope_size(bare), 2);
+        let ground = b"<http://example.org/s> <http://example.org/p> <http://example.org/o> .\n";
+        assert_eq!(scope_size(ground), 0);
+    }
 }

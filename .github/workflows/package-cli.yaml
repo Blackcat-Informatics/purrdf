@@ -134,3 +134,22 @@ jobs:
           # The packager creates a fresh output directory and moves exactly four
           # admitted packages to its root. Verification files stay under audit.
           path: target/cli-dist/purrdf*
+
+  # Exercises the publisher runtime that the release jobs install, on pull requests only.
+  # It downloads and verifies the pinned Rust 1.101.0 components and runs no publication.
+  publisher-runtime:
+    name: Verify the publisher Rust runtime
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Install the verified publisher Rust runtime
+        uses: ./.github/actions/verified-rust-publisher
+      - name: Check the installed compiler, cargo and wasm standard library
+        run: |
+          set -euo pipefail
+          rustc --version | grep -F 'rustc 1.101.0 '
+          cargo --version | grep -F 'cargo 1.101.0 '
+          sysroot="$(rustc --print sysroot)"
+          test -d "$sysroot/lib/rustlib/wasm32-unknown-unknown/lib"
+          test -d "$sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib"

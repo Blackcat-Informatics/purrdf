@@ -208,13 +208,8 @@ jobs:
               echo "::endgroup::"
               continue
             fi
-            # The sources the policy allows: crates.io, path packages, and the one git
-            # repository listed in deny.toml's allow-git. A git package is audited by
-            # name and version like any other; only registry packages get index records.
-            if ! jq -e --arg registry 'registry+https://github.com/rust-lang/crates.io-index' \
-                --arg git 'git+https://github.com/Blackcat-Informatics/entailkit?' '
-                if .resolve != null and all(.packages[];
-                    .source == null or .source == $registry or (.source | startswith($git)))
+            if ! jq -e --arg registry 'registry+https://github.com/rust-lang/crates.io-index' '
+                if .resolve != null and all(.packages[]; .source == null or .source == $registry)
                 then {
                   version, workspace_members, workspace_default_members, resolve,
                   packages: [.packages[] | {id, name, version, source}]

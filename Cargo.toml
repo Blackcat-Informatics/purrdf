@@ -126,7 +126,7 @@ purrdf-zstd = { path = "crates/zstd", version = "6.0.0" }
 
 # --- external crates ---
 # The reasoning engine the unpublished conformance harness compares closures with.
-entailkit = { git = "https://github.com/Blackcat-Informatics/entailkit", rev = "465e5f823fcc17d8217af9707d35802839c97664" }
+entailkit = "0.2.0"
 # The thin-rust foundation crates. `thin-rust-error` has no dependency, and
 # `thin-rust-args` depends on `thin-rust-error` alone.
 # `thin-rust-error` is the borrowed error inspection every structured error
