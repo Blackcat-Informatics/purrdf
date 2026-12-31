@@ -6,7 +6,12 @@ uses major bumps for breaking changes, minor bumps for additive changes, and
 patch bumps for bug fixes. Each release section documents any migration its
 changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
-## [Unreleased]
+## [5.1.6] - 2026-12-31
+
+### Added
+
+- `DatasetView::indexed_quad_count` returns the number of quads a view counts from an index for one graph, or `None` when it does not count from an index. It has a default body, so existing implementations compile unchanged.
+- `DatasetView::lookup_reads_every_quad` states whether one lookup reads every quad of the view. It defaults to `true`; a view that answers `quads_for_pattern` from an index overrides it with `false`. Existing implementations compile unchanged.
 
 ### Changed
 

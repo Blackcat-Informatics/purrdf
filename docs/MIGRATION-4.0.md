@@ -1885,11 +1885,14 @@ These six of the ten measured shapes need more at a measured size. The cross pro
 of the probe size 2,000 needs 64 bytes less. Raise a limit that lies between the two
 figures. The figures are measurements of one probe, not a bound.
 
-Fuel is also charged differently for such queries. A query whose path has a bound end
-performs a different number of charged events, in either direction, than under governor
-profile version 27, which 5.1.5 implements. The governor profile version is 29. No 5.1
-release implements version 28. A fuel ceiling that admits such a query under 5.1.5 can
-refuse it in the 5.1 release that follows, so re-measure fuel ceilings for such queries.
+Fuel is also charged differently for such queries. The governor profile version is 29,
+and 5.1.5 implements version 27. In a probe of 894 query shapes over line, dense and
+converging graphs and over multi-graph `FROM` and `GRAPH` queries, the least fuel limit
+that gives the complete answer was never higher under the bound evaluation than under
+5.1.5, and it was lower in 627 shapes. The rows matched in every shape. The probe does not
+cover every query shape, dataset or dimension of the governor, so a deployment that sets
+a fuel ceiling near its 5.1.5 figure should re-measure that ceiling for queries whose
+paths have a bound end.
 
 ## Compatibility after 4.0
 
