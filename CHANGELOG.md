@@ -466,6 +466,13 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   that ran within a tight page, byte or fuel limit because that page was
   skipped can now be refused with the typed limit error.
 
+### Security
+
+- The Python `parquet` extra requires `pyarrow` 26.0.1 or later. Earlier releases carry a
+  Brotli decoder with an out-of-bounds write (CVE-2026-111497). PurRDF writes Parquet with
+  its own codec and never calls that decoder. A program that installs `purrdf[parquet]` and
+  reads a Brotli-compressed file with `pyarrow` could reach it.
+
 ## [5.1.3] - 2026-12-23
 
 ### Added
