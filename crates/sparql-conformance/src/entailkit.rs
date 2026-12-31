@@ -220,7 +220,9 @@ fn rebuild<'a>(triples: impl Iterator<Item = Triple<'a>>) -> Result<Arc<RdfDatas
                     Direction::RightToLeft => RdfTextDirection::Rtl,
                 }),
             },
-            Term::Triple(_) => return Err("the closure has a triple term".to_owned()),
+            Term::Triple(_) | Term::Built(_) => {
+                return Err("the closure has a triple term".to_owned());
+            }
         };
         b.intern_value(&value).map_err(|error| error.to_string())
     };

@@ -31,8 +31,8 @@ checksum = "9eb1aa714776b75c7e67e1da744b81a129b3ff919c8712b5e1b32252c1f07cc7"
 
 [[package]]
 name = "entailkit"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-chase",
  "entailkit-contract",
@@ -50,8 +50,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-chase"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "entailkit-datalog",
@@ -63,8 +63,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-contract"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "thin-rust-error",
@@ -72,8 +72,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-core"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "thin-rust-error",
  "thin-rust-sha2",
@@ -81,8 +81,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-datalog"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "entailkit-evidence",
@@ -94,8 +94,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-entailment"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "entailkit-datalog",
@@ -109,8 +109,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-evidence"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "entailkit-ir",
@@ -120,8 +120,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-ir"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-contract",
  "entailkit-core",
@@ -131,8 +131,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-kernel"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "entailkit-evidence",
@@ -143,8 +143,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-rdf"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "entailkit-ir",
@@ -153,8 +153,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-relations"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "entailkit-terms",
@@ -163,8 +163,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-session"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "entailkit-evidence",
@@ -172,8 +172,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-terms"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "thin-rust-error",
@@ -181,8 +181,8 @@ dependencies = [
 
 [[package]]
 name = "entailkit-theories"
-version = "0.1.2"
-source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=56faf2a11bf81e7d5657db7c125c35f9e20a241e#56faf2a11bf81e7d5657db7c125c35f9e20a241e"
+version = "0.2.0"
+source = "git+https://github.com/Blackcat-Informatics/entailkit?rev=465e5f823fcc17d8217af9707d35802839c97664#465e5f823fcc17d8217af9707d35802839c97664"
 dependencies = [
  "entailkit-core",
  "entailkit-evidence",
