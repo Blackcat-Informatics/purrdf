@@ -991,6 +991,8 @@ struct ReadCounting {
     indexed_counts: bool,
     /// Each lookup reads every quad and filters them, as the trait's default does.
     scanning: bool,
+    /// `lookup_reads_every_quad` keeps its default although lookups use an index.
+    undeclared: bool,
     /// Cancelled at the read of this number.
     cancel: Option<(usize, CancellationFlag)>,
     reads: AtomicUsize,
@@ -1003,6 +1005,7 @@ impl ReadCounting {
             inner: Arc::clone(inner),
             indexed_counts: true,
             scanning: false,
+            undeclared: false,
             cancel: None,
             reads: AtomicUsize::new(0),
             lookups: AtomicUsize::new(0),
@@ -1014,6 +1017,15 @@ impl ReadCounting {
         Self {
             indexed_counts: false,
             scanning: true,
+            ..Self::new(inner)
+        }
+    }
+
+    /// A view with indexes that overrides neither method that describes them.
+    fn undeclared(inner: &Arc<RdfDataset>) -> Self {
+        Self {
+            indexed_counts: false,
+            undeclared: true,
             ..Self::new(inner)
         }
     }
@@ -1086,7 +1098,7 @@ impl DatasetView for ReadCounting {
     }
 
     fn lookup_reads_every_quad(&self) -> bool {
-        self.scanning
+        self.scanning || self.undeclared
     }
 
     fn term_id_by_value(&self, value: &TermValue) -> Result<Option<Self::Id>, Self::ReadError> {
@@ -2114,38 +2126,56 @@ fn a_cancellation_ends_the_read_for_the_bound_starts() {
     assert!((100..=101).contains(&reads), "{reads} quads read");
 }
 
-/// A quad outside the active graph polls the stop signal too, in the count of the scope and
-/// in the read of its nodes: over a view without an index, both read it.
-#[test]
-fn a_cancellation_among_the_quads_of_another_graph_ends_the_read() {
+/// A chain of two edges, the first in the graph `one` and the second in `two`, beside 8,000
+/// edges in the graph `other`.
+fn two_small_graphs_beside_a_large_one() -> Arc<RdfDataset> {
     let mut builder = RdfDatasetBuilder::new();
     let mut node = |name: &str| builder.intern_iri(&format!("{EX}{name}")).unwrap();
-    let [next, other] = ["next", "other"].map(&mut node);
+    let [next, one, two, other] = ["next", "one", "two", "other"].map(&mut node);
     let nodes: Vec<_> = (0..8_001).map(|index| node(&format!("n{index}"))).collect();
-    builder.push_quad(nodes[0], next, nodes[1], None).unwrap();
+    for (edge, graph) in nodes.windows(2).zip([one, two]) {
+        builder
+            .push_quad(edge[0], next, edge[1], Some(graph))
+            .unwrap();
+    }
     for pair in nodes.windows(2) {
         builder
             .push_quad(pair[0], next, pair[1], Some(other))
             .unwrap();
     }
-    let dataset = builder.freeze().unwrap();
-    // One start is counted against the scope first; several are found in one read.
-    for starts in ["ex:n0", "ex:n0 ex:n1"] {
-        let query = select(&format!("VALUES ?s {{ {starts} }} ?s ex:unknown* ?x"));
-        let complete = rows_of_view(
-            &ReadCounting::scanning(&dataset),
-            &query,
-            &QueryGovernors::METERED,
-        );
-        assert_eq!(complete, Some(rows(&dataset, &query)), "{starts}");
+    builder.freeze().unwrap()
+}
 
-        let flag = CancellationFlag::new();
-        let mut view = ReadCounting::scanning(&dataset);
-        view.cancel = Some((100, flag.clone()));
-        let governors = QueryGovernors::METERED.with_stop_signal(Arc::new(flag));
-        assert_eq!(rows_of_view(&view, &query, &governors), None, "{starts}");
-        let reads = view.reads.load(Ordering::Relaxed);
-        assert!((100..=101).contains(&reads), "{starts}: {reads} quads read");
+/// A view that has an index and does not say so reads the active graphs by their lookups,
+/// and not the quads of the other graphs: with no bound end, with one start, whose graph is
+/// counted first, and with several, found in one read. The row counts are fixed: a graph
+/// skipped by every view would leave the two answers equal.
+#[test]
+fn an_undeclared_index_keeps_a_path_to_the_quads_of_its_graph() {
+    let dataset = two_small_graphs_beside_a_large_one();
+    // Of the two merged graphs, only `two` holds the node `n2`.
+    for (body, in_one, in_both) in [
+        ("?s ex:next+ ?x", 1, 3),
+        ("VALUES ?s { ex:n0 } ?s ex:next* ?x", 2, 3),
+        ("VALUES ?s { ex:n0 ex:n2 } ?s ex:next* ?x", 2, 4),
+    ] {
+        for (query, count) in [
+            (
+                format!("PREFIX ex: <{EX}> SELECT * WHERE {{ GRAPH ex:one {{ {body} }} }}"),
+                in_one,
+            ),
+            (
+                format!("PREFIX ex: <{EX}> SELECT * FROM ex:one FROM ex:two WHERE {{ {body} }}"),
+                in_both,
+            ),
+        ] {
+            let view = ReadCounting::undeclared(&dataset);
+            let found = rows_of_view(&view, &query, &QueryGovernors::METERED);
+            assert_eq!(found, Some(rows(&dataset, &query)), "{query}");
+            assert_eq!(found.map(|rows| rows.len()), Some(count), "{query}");
+            let reads = view.reads.load(Ordering::Relaxed);
+            assert!(reads < 100, "{query}: {reads} quads read");
+        }
     }
 }
 
