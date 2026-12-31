@@ -1860,26 +1860,29 @@ projection over the shared core, never a retry after strict refusal.
 
 A property path whose endpoint a join, `OPTIONAL` or `MINUS` binds is evaluated from the
 bound nodes instead of the whole active graph. The rows, multiplicities and their order
-are unchanged. A caller that sets a live-byte limit can notice the change: where the
-whole-relation evaluation used less live memory than the bound evaluation, a limit between
-the two figures refuses a query that the earlier evaluation answered. A query that
-completes gives the same answer.
+are unchanged. Under a live-byte limit no path is walked back from its bound ends, and
+the bound evaluation is charged and bounded as described in the 5.1 changelog.
+
+This is the one change in 5.1 that can refuse a query 5.1.5 answered. Where the
+whole-relation evaluation of 5.1.5 used less live memory than the bound evaluation, a
+limit between the two figures refuses such a query in the 5.1 release that follows 5.1.5.
+A query that completes gives the same answer.
 
 The least live-byte limit that gives the complete answer, measured with the same probe on
 both evaluations, is:
 
-| Query shape | Earlier | Bound evaluation |
+| Query shape | 5.1.5 | Bound evaluation |
 |---|---:|---:|
-| Many bound starts, 2,000 | 1,579,101 | 1,579,117 |
-| Many bound starts and ends, 2,000 | 1,579,101 | 1,587,389 |
-| One end with converging predecessors, 2,000 | 2,472,898 | 2,473,174 |
-| `MINUS` with one bound end, 2,000 | 341,774 | 342,050 |
-| Bound end beside a cross product, 500 | 380,605 | 381,053 |
+| Many bound starts, probe size 2,000 | 1,579,101 | 1,579,117 |
+| Many bound starts and ends, probe size 2,000 | 1,579,101 | 1,587,389 |
+| One end with converging predecessors, probe size 2,000 | 2,472,898 | 2,473,174 |
+| `MINUS` with one bound end, probe size 2,000 | 341,774 | 342,050 |
+| Bound end beside a cross product, probe size 500 | 380,605 | 381,053 |
 | Nested repeated path in `OPTIONAL`, 7 quads | 20,376 | 23,524 |
 
 These six of the ten measured shapes need more at a measured size. The cross product
-needs 64 bytes less at 2,000. Raise a limit that lies between the two figures. The figures
-are measurements of one probe, not a bound.
+of the probe size 2,000 needs 64 bytes less. Raise a limit that lies between the two
+figures. The figures are measurements of one probe, not a bound.
 
 Fuel is also charged differently for such queries. The governor profile version is 29;
 the charge table is unchanged.
@@ -1913,7 +1916,7 @@ The following boundaries have specific compatibility obligations:
 | Terms and proofs | Existing `NodeData` payloads, `TermRead` requirements, structural answer keys, source/program/sort/contract proof binding and version 1 identity laws. | Additional node or contract variants and versioned proof laws; no fabricated clause indices or replacement of native RDF identity with display text. |
 | Borrowed answer access | Existing lifetimes and the infallible exact-size borrowed binding snapshot. | Additional owned, residual or fallible views; retain the original snapshot contract. |
 | Dataset providers | Existing `DatasetView::ReadError` bounds and cell-access signatures. | Provided inspection hooks and native accessors sharing one typed read; retain the original owned error and preserve source-read propagation. |
-| Planning and governors | Existing estimates, actual observations and callback/provider behavior; for admitted resource accounts the frozen contract is the upper bound: a change may charge less or refuse less, never more. | Private algorithm changes, additional capability methods and explicit caller-selected controls; no invented guaranteed bound. |
+| Planning and governors | Existing estimates, actual observations and callback/provider behavior; for admitted resource accounts the frozen contract is the upper bound: a change may charge less or refuse less, never more, except the bound-endpoint refusal under a live-byte limit described above. | Private algorithm changes, additional capability methods and explicit caller-selected controls; no invented guaranteed bound. |
 | C ABI | ABI 0.20.0 layouts, symbols and discriminants, including the fixed eight-dimension governor projection. | New retained handles and functions for additional evidence; existing structs and arrays keep their size and meaning. |
 | Python and JavaScript | Existing call/return shapes, exception classes and retained ownership. | Additional methods, keyword controls and owner types with existing defaults and behavior preserved. |
 | Prepared and persisted data | Existing valid v4 formats, profile meanings and source/plan/proof identities. | Explicitly version new laws and encodings, and keep readers for valid v4 artifacts. Source-bound memo misses remain distinct from unreadable durable data. |
