@@ -1863,7 +1863,8 @@ bound nodes instead of the whole active graph. The rows, multiplicities and thei
 are unchanged. Under a live-byte limit no path is walked back from its bound ends, and
 the bound evaluation is charged and bounded as described in the 5.1 changelog.
 
-This is the one change in 5.1 that can refuse a query 5.1.5 answered. Where the
+This is the one change in 5.1 that can refuse a query 5.1.5 answered, through a live-byte
+limit or a fuel ceiling. Where the
 whole-relation evaluation of 5.1.5 used less live memory than the bound evaluation, a
 limit between the two figures refuses such a query in the 5.1 release that follows 5.1.5.
 A query that completes gives the same answer.
@@ -1884,8 +1885,11 @@ These six of the ten measured shapes need more at a measured size. The cross pro
 of the probe size 2,000 needs 64 bytes less. Raise a limit that lies between the two
 figures. The figures are measurements of one probe, not a bound.
 
-Fuel is also charged differently for such queries. The governor profile version is 29;
-the charge table is unchanged.
+Fuel is also charged differently for such queries. A query whose path has a bound end
+performs a different number of charged events, in either direction, than under governor
+profile version 27, which 5.1.5 implements. The governor profile version is 29. No 5.1
+release implements version 28. A fuel ceiling that admits such a query under 5.1.5 can
+refuse it in the 5.1 release that follows, so re-measure fuel ceilings for such queries.
 
 ## Compatibility after 4.0
 
@@ -1916,7 +1920,7 @@ The following boundaries have specific compatibility obligations:
 | Terms and proofs | Existing `NodeData` payloads, `TermRead` requirements, structural answer keys, source/program/sort/contract proof binding and version 1 identity laws. | Additional node or contract variants and versioned proof laws; no fabricated clause indices or replacement of native RDF identity with display text. |
 | Borrowed answer access | Existing lifetimes and the infallible exact-size borrowed binding snapshot. | Additional owned, residual or fallible views; retain the original snapshot contract. |
 | Dataset providers | Existing `DatasetView::ReadError` bounds and cell-access signatures. | Provided inspection hooks and native accessors sharing one typed read; retain the original owned error and preserve source-read propagation. |
-| Planning and governors | Existing estimates, actual observations and callback/provider behavior; for admitted resource accounts the frozen contract is the upper bound: a change may charge less or refuse less, never more, except the bound-endpoint refusal under a live-byte limit described above. | Private algorithm changes, additional capability methods and explicit caller-selected controls; no invented guaranteed bound. |
+| Planning and governors | Existing estimates, actual observations and callback/provider behavior; for admitted resource accounts the frozen contract is the upper bound: a change may charge less or refuse less, never more, except the bound-endpoint refusals under a live-byte limit or a fuel ceiling described above. | Private algorithm changes, additional capability methods and explicit caller-selected controls; no invented guaranteed bound. |
 | C ABI | ABI 0.20.0 layouts, symbols and discriminants, including the fixed eight-dimension governor projection. | New retained handles and functions for additional evidence; existing structs and arrays keep their size and meaning. |
 | Python and JavaScript | Existing call/return shapes, exception classes and retained ownership. | Additional methods, keyword controls and owner types with existing defaults and behavior preserved. |
 | Prepared and persisted data | Existing valid v4 formats, profile meanings and source/plan/proof identities. | Explicitly version new laws and encodings, and keep readers for valid v4 artifacts. Source-bound memo misses remain distinct from unreadable durable data. |
