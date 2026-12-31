@@ -96,7 +96,7 @@ as `purrdf::xsd`; depend on `purrdf-xsd` directly when you just want a small
 XSD value library with no third-party dependency.
 
 There are deliberately no Cargo feature flags anywhere in the workspace. MSRV
-follows the workspace `rust-version` (currently 1.98, stable toolchain only).
+follows the workspace `rust-version` (currently 1.101, stable toolchain only).
 
 ## License
 

@@ -163,12 +163,12 @@ Source: registry+https://github.com/rust-lang/crates.io-index
 Notice: dependencies/syn-3.0.9/LICENSE-APACHE
 Notice: dependencies/syn-3.0.9/LICENSE-MIT
 
-thin-rust-error-0.1.0: MIT OR Apache-2.0 OR MulanPSL-2.0
+thin-rust-error-0.1.2: MIT OR Apache-2.0 OR MulanPSL-2.0
 Scope: resolved normal/build input, including target-specific alternatives
 Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: dependencies/thin-rust-error-0.1.0/LICENSE-APACHE
-Notice: dependencies/thin-rust-error-0.1.0/LICENSE-MIT
-Notice: dependencies/thin-rust-error-0.1.0/LICENSE-MULAN
+Notice: dependencies/thin-rust-error-0.1.2/LICENSE-APACHE
+Notice: dependencies/thin-rust-error-0.1.2/LICENSE-MIT
+Notice: dependencies/thin-rust-error-0.1.2/LICENSE-MULAN
 
 unicode: Unicode-3.0
 Scope: generated and vendored Unicode data; terms apply in addition to the first-party grant

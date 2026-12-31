@@ -259,6 +259,9 @@ pub struct SparqlTestCase {
     /// for a plain (Simple-entailment) test or one whose only regimes the native
     /// reasoner cannot materialize (OWL-Direct / D / RIF).
     pub regime: Option<purrdf_entail::Regime>,
+    /// Every regime the case declares, in manifest order. Its expected result holds
+    /// under each one.
+    pub declared_regimes: Vec<purrdf_entail::Regime>,
     /// `purrdf:aggregateNamespace` on the test's `mf:action` (`MF_EXT_NS`,
     /// harness-loader vocabulary — see its doc comment): the IRI namespace this
     /// case's `AGG(<{NAMESPACE}NAME>, args…)` calls resolve against. `None` (the
@@ -541,6 +544,7 @@ fn load_one(manifest_path: &Path) -> Result<Loaded, String> {
                 service_data: Vec::new(),
                 construct_data: None,
                 regime: None,
+                declared_regimes: Vec::new(),
                 aggregate_namespace: None,
                 expected: ExpectedResult::None,
                 lax_cardinality: false,
@@ -894,8 +898,9 @@ fn load_entailment_regimes(
         }
     }
     for case in cases.iter_mut() {
-        if let Some(regimes) = by_test.get(&case.iri) {
-            case.regime = pick_regime(regimes);
+        if let Some(regimes) = by_test.remove(&case.iri) {
+            case.regime = pick_regime(&regimes);
+            case.declared_regimes = regimes;
         }
     }
     Ok(())

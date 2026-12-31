@@ -920,7 +920,7 @@ Python qualification uses the exact archives published by
 `actions/python-versions`; uv and Syft use their exact upstream release
 archives. The workflows verify repository-recorded SHA-256 values before
 extracting or executing any archive.
-[Rust 1.100.1 release manifest](https://static.rust-lang.org/dist/2026-11-27/channel-rust-1.100.1.toml) ·
+[Rust 1.101.0 release manifest](https://static.rust-lang.org/dist/2026-12-24/channel-rust-1.101.0.toml) ·
 [Python versions manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json) ·
 [uv 0.13.10 release](https://github.com/astral-sh/uv/releases/tag/0.13.10) ·
 [Syft 1.42.3 release](https://github.com/anchore/syft/releases/tag/v1.42.3)

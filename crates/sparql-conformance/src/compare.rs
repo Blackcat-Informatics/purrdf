@@ -1086,6 +1086,7 @@ mod tests {
             service_data: Vec::new(),
             construct_data: None,
             regime: None,
+            declared_regimes: Vec::new(),
             aggregate_namespace: None,
             expected,
             lax_cardinality: false,

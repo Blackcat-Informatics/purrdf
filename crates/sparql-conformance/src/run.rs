@@ -638,29 +638,7 @@ pub fn run(
         }
         TestKind::QueryEval => {
             let dataset = query_eval_dataset(case, &query_text)?;
-            let engine = query_eval_engine();
-            let request = SparqlRequest {
-                query: &query_text,
-                base_iri: Some(&case.base),
-                substitutions: &[],
-            };
-            // A federated case resolves `SERVICE` through the injected source; every case
-            // (federated or not) carries the harness relation table for its OUTER
-            // pattern — a call node inside a `SERVICE` body is refused at forwarding
-            // regardless, so handing `query_with_source` the registry only extends what
-            // the query's own top-level patterns can reach. The vendored federated
-            // fixtures happen to spell no `REL_NS` predicate today, but the registry
-            // costs nothing to carry and keeps the two branches from silently
-            // disagreeing about which predicates are calls.
-            let env = query_eval_env(case).map_err(RunFailure::evaluation)?;
-            let options = query_eval_options(case, &env);
-            let result = match remote {
-                Some(source) => engine.query_with_source(&dataset, request, source, &options),
-                None => engine.query_with_options_view(&*dataset, request, &options),
-            }
-            .map_err(|e| RunFailure::evaluation(format!("evaluate {}: {e}", case.iri)))?;
-            let ordered = query_eval_is_ordered(&query_text);
-            Ok(RunOutcome::Eval { result, ordered })
+            evaluate_query(case, &query_text, &dataset, remote)
         }
         TestKind::UpdateEval => {
             // Apply the `ut:request` update to the pre-state dataset; the mutated
@@ -684,6 +662,43 @@ pub fn run(
             case.iri
         ))),
     }
+}
+
+/// Evaluate a `QueryEvaluationTest` over `dataset`, which is already closed under
+/// whatever regime applies.
+///
+/// # Errors
+///
+/// A [`RunStage::Evaluation`] failure when the engine refuses the query.
+pub fn evaluate_query(
+    case: &SparqlTestCase,
+    query_text: &str,
+    dataset: &Arc<RdfDataset>,
+    remote: Option<&(dyn ServiceResolver + Sync)>,
+) -> Result<RunOutcome, RunFailure> {
+    let engine = query_eval_engine();
+    let request = SparqlRequest {
+        query: query_text,
+        base_iri: Some(&case.base),
+        substitutions: &[],
+    };
+    // A federated case resolves `SERVICE` through the injected source; every case
+    // (federated or not) carries the harness relation table for its OUTER
+    // pattern — a call node inside a `SERVICE` body is refused at forwarding
+    // regardless, so handing `query_with_source` the registry only extends what
+    // the query's own top-level patterns can reach. The vendored federated
+    // fixtures happen to spell no `REL_NS` predicate today, but the registry
+    // costs nothing to carry and keeps the two branches from silently
+    // disagreeing about which predicates are calls.
+    let env = query_eval_env(case).map_err(RunFailure::evaluation)?;
+    let options = query_eval_options(case, &env);
+    let result = match remote {
+        Some(source) => engine.query_with_source(dataset, request, source, &options),
+        None => engine.query_with_options_view(&**dataset, request, &options),
+    }
+    .map_err(|e| RunFailure::evaluation(format!("evaluate {}: {e}", case.iri)))?;
+    let ordered = query_eval_is_ordered(query_text);
+    Ok(RunOutcome::Eval { result, ordered })
 }
 
 /// The dataset a `QueryEvaluationTest` is evaluated over: the case's

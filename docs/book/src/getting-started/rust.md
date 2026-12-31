@@ -22,9 +22,10 @@ This example uses the published [PurRDF 5.0.1](https://crates.io/crates/purrdf/5
 The install command may select a newer release. Cargo records the selected
 version in `Cargo.lock`.
 
-The MSRV is Rust **1.98** on the stable channel: by policy the code uses zero
-nightly (unstable) features, so stable 1.98 builds it. The repository's own
-toolchain floats on nightly for its sharper lints; see
+PurRDF 5.x builds with stable Rust **1.98** or newer. Version 6 and the current
+source need stable **1.101** or newer. By policy the code uses zero nightly
+(unstable) features. The repository's own toolchain floats on nightly for its
+sharper lints; see
 [Versioning & Releases](../project/releases.md).
 
 ## Build, freeze, serialize, parse

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 # Keep clippy suggestions compatible with the declared MSRV.
-msrv = "1.98"
+msrv = "1.101"
 
 # Byte determinism: std's `RandomState` seeds every map with per-process random
 # keys, so any iteration over such a map comes out in a different order on each

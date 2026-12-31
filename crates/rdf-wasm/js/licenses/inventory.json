@@ -330,17 +330,17 @@
       "source_checksum": "d78c8dee4c7bf0e14673097256fed6142ce9d3b85a408189d07482442145823b"
     },
     {
-      "id": "thin-rust-error-0.1.0",
+      "id": "thin-rust-error-0.1.2",
       "license": "MIT OR Apache-2.0 OR MulanPSL-2.0",
       "notices": [
-        "dependencies/thin-rust-error-0.1.0/LICENSE-APACHE",
-        "dependencies/thin-rust-error-0.1.0/LICENSE-MIT",
-        "dependencies/thin-rust-error-0.1.0/LICENSE-MULAN"
+        "dependencies/thin-rust-error-0.1.2/LICENSE-APACHE",
+        "dependencies/thin-rust-error-0.1.2/LICENSE-MIT",
+        "dependencies/thin-rust-error-0.1.2/LICENSE-MULAN"
       ],
       "repository": "https://github.com/Blackcat-Informatics/thin-rust",
       "scope": "resolved normal/build input, including target-specific alternatives",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "7799c10efcbe003c7270d5bafcec00140090c136519ce1c25c8d79551200ff11"
+      "source_checksum": "95150ff6ccb431f48904717b4c12e031aa370882f40e3995a3e9411289df9a7e"
     },
     {
       "id": "unicode",
@@ -513,7 +513,7 @@
     "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
     "LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
-    "NOTICE.txt": "322f2d336e0195515ded21c26d9d921eda12730ab8e5c4307869d4c5d9413b0f",
+    "NOTICE.txt": "44d10bfb8f5d0e6406306649f7d6997a62a5d43e2c59826b2556e4df841fd401",
     "dependencies/bumpalo-3.20.3/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
     "dependencies/bumpalo-3.20.3/LICENSE-MIT": "65f94e99ddaf4f5d1782a6dae23f35d4293a9a01444a13135a6887017d353cee",
     "dependencies/cfg-if-1.0.5/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -531,9 +531,9 @@
     "dependencies/rustversion-1.0.23/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
     "dependencies/syn-3.0.9/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
     "dependencies/syn-3.0.9/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
-    "dependencies/thin-rust-error-0.1.0/LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "dependencies/thin-rust-error-0.1.0/LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
-    "dependencies/thin-rust-error-0.1.0/LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
+    "dependencies/thin-rust-error-0.1.2/LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "dependencies/thin-rust-error-0.1.2/LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
+    "dependencies/thin-rust-error-0.1.2/LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
     "dependencies/unicode-ident-1.0.27/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
     "dependencies/unicode-ident-1.0.27/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
     "dependencies/unicode-ident-1.0.27/LICENSE-UNICODE": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1",

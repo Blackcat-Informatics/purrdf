@@ -220,6 +220,103 @@ distinct = "embedded I/O support in the external Cap’n Proto runtime; the RDF 
 holder = "capnp"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
+[packages.entailkit]
+category = "oracle"
+reason = "the independent reasoning engine the entailment conformance harness grades closures against"
+distinct = "an independent implementation to compare purrdf-entail with; a first-party closure cannot be its own comparison"
+metrics = { direct = true, exclusive_closure = 15, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-chase]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-contract]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-core]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-datalog]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-entailment]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-evidence]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-ir]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-kernel]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-rdf]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-relations]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-session]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-terms]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.entailkit-theories]
+category = "transitive:entailkit"
+reason = "internal crate of the EntailKit reasoning engine, pinned to its registry version in the root manifest"
+distinct = "part of the independent implementation that purrdf-entail is compared with"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
 [packages.find-msvc-tools]
 category = "transitive:libfuzzer-sys"
 reason = "locates the Windows toolchain for the isolated fuzz build"
@@ -378,6 +475,13 @@ category = "runtime"
 reason = "borrowed inspection of structured errors, with the producer, source and conversion macros every crate declares its errors with"
 distinct = "first-party code of the thin-rust foundation, taken from the registry; the workspace has no error inspection of its own"
 metrics = { direct = true, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
+
+[packages.thin-rust-sha2]
+category = "transitive:entailkit"
+reason = "SHA-2 content digests used across EntailKit's crates, from the thin-rust foundation"
+duplicates_native = "purrdf_hash::sha2"
+holder = "entailkit"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
 [packages.unicode-ident]
 category = "transitive:proc-macro2"

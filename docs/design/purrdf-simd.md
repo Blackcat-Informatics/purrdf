@@ -1210,31 +1210,28 @@ when a member has no row.
 
 ## 5. MSRV decision
 
-**The rule.** The MSRV moves from 1.96 to 1.98 if and only if two things hold: the
-reassociated arithmetic (regime 2) takes a real win the exact law cannot, and §3 can
-express that arithmetic as a separate contract without weakening the exact one.
+**The rule.** The reassociated arithmetic (regime 2) takes a real win the exact law
+cannot, and §3 expresses that arithmetic as a separate contract without weakening the
+exact one. The kernels that use it need a compiler with the `algebraic_*` family.
 
-**Both hold.** Regime 3 already vectorizes the exact fold, but it cannot reassociate
-across its fixed tree and it can never fuse a multiply into an add: FMA and free
-reassociation are exactly what the exact contract forbids (§2.4). The only stable way
-to grant them for one operation is the `algebraic_*` family, stable from Rust 1.98.
-That win is taken by the reassociated distance kernels, and nowhere else: the
-reassociated `dot` and `squared_euclidean` behind `Kernel::distance_reassociated`,
-the reassociated kNN relation, and the reassociated HNSW build and search. §3 expresses
-them as the `Reassociated` implementation of `Arithmetic`, with their own names,
-their own evidence and their own recorded identifiers, and the static scan keeps
-them off every identity path. The MSRV therefore moves to 1.98.
+**Why those kernels need Rust 1.98.** Regime 3 already vectorizes the exact fold, but
+it cannot reassociate across its fixed tree and it can never fuse a multiply into an
+add: FMA and free reassociation are exactly what the exact contract forbids (§2.4).
+The only stable way to grant them for one operation is the `algebraic_*` family,
+stable from Rust 1.98. That win is taken by the reassociated distance kernels, and
+nowhere else: the reassociated `dot` and `squared_euclidean` behind
+`Kernel::distance_reassociated`, the reassociated kNN relation, and the reassociated
+HNSW build and search. §3 expresses them as the `Reassociated` implementation of
+`Arithmetic`, with their own names, their own evidence and their own recorded
+identifiers, and the static scan keeps them off every identity path. The kernels
+therefore need at least Rust 1.98. A 1.98 compiler checks them, and a 1.97 compiler,
+with cargo's `rust-version` guard set aside, rejects the crate on `float_algebraic`
+itself (E0658), so the requirement comes from the code, not the manifest.
 
-**What moved with it.** `rust-version` in the workspace manifest, the CI `msrv` job
-(its toolchain, both `RUSTUP_TOOLCHAIN` values and the assertion that the resolved
-compiler really is 1.98), `clippy.toml`, the README badge and MSRV policy, the
-contributor and agent guides, and every crate README that states the floor. The
-floor is proven in both directions: a 1.98 compiler checks the workspace, and a 1.97
-compiler, with cargo's `rust-version` guard set aside, rejects the crate on
-`float_algebraic` itself (E0658), so the floor comes from the code, not the manifest.
+**The workspace floor.** The workspace `rust-version` is 1.101. Its reason is recorded
+in `CHANGELOG.md`, not here. The floor is checked by the CI `msrv` job, which pins
+1.101 and asserts the resolved compiler version, and by `clippy.toml`.
 
-**The consequence, accepted deliberately.** 1.98 was the current stable release when
-the floor moved, so a consumer has no headroom: the oldest compiler PurRDF supports is
-the newest one available. Every other capability this document relies on (the x86,
-aarch64 and wasm intrinsics, safe `#[target_feature]` functions, `as_chunks`) was
-already inside the previous floor; `algebraic_*` alone required the move.
+**The other capabilities.** The x86, aarch64 and wasm intrinsics, safe
+`#[target_feature]` functions and `as_chunks` were already available before 1.98;
+`algebraic_*` alone required 1.98.

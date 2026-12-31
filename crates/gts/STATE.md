@@ -1,6 +1,6 @@
 # Working state
 
-Use [P12](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P12.md)
+Use [P12](https://github.com/Blackcat-Informatics/gmeow-gts/blob/29c675e609974d388795432fccfe5a1f46032e79/docs/v2/P12.md)
 to interpret a working file. The public Rust operations live in
 `purrdf_gts::v2::state`. An ordinary GTS read inspects the carrier.
 Selecting a generation, reading a field and publishing a change are
@@ -255,6 +255,8 @@ settlement. Call `EffectKey::reconcile` to check independent destination
 evidence after discarding the execution result. A pending key never
 permits another send. Neither a signed receipt nor a committed state
 proves that a destination accepted an effect.
+
+The host ledger keys committed intents as the [GTS v2 invocation ABI](https://github.com/Blackcat-Informatics/gmeow-gts/blob/29c675e609974d388795432fccfe5a1f46032e79/docs/v2/P12.md#6-invocation-abi) defines, and reserves each key before any send.
 
 ## Reuse verification under an exclusive fence
 

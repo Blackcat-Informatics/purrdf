@@ -5,18 +5,18 @@ description: Install repository-pinned Cargo, rustc, and standard library compon
 runs:
   using: composite
   steps:
-    - name: Download and verify Rust 1.100.1 publisher components
+    - name: Download and verify Rust 1.101.0 publisher components
       shell: bash
       run: |
         set -euo pipefail
-        runtime="$RUNNER_TEMP/rust-1.100.1"
+        runtime="$RUNNER_TEMP/rust-1.101.0"
         mkdir -p "$runtime"
         components=(
-          'cargo-1.100.1-x86_64-unknown-linux-gnu.tar.xz f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638'
-          'rustc-1.100.1-x86_64-unknown-linux-gnu.tar.xz e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e'
-          'rust-std-1.100.1-x86_64-unknown-linux-gnu.tar.xz 27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1'
-          'rust-std-1.100.1-wasm32-unknown-unknown.tar.xz 8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1'
-          'rustfmt-1.100.1-x86_64-unknown-linux-gnu.tar.xz 26c96dbf9253c9be9c340233d91ca9e385095335fd8a97a2698373e188620461'
+          'cargo-1.101.0-x86_64-unknown-linux-gnu.tar.xz 3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e'
+          'rustc-1.101.0-x86_64-unknown-linux-gnu.tar.xz e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed'
+          'rust-std-1.101.0-x86_64-unknown-linux-gnu.tar.xz 6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4'
+          'rust-std-1.101.0-wasm32-unknown-unknown.tar.xz 1ab16d107993f17138ce172dcb414fa9d382b05e937e6467847008dff3bf801a'
+          'rustfmt-1.101.0-x86_64-unknown-linux-gnu.tar.xz e7e9e6336f64abfb6931ebf86fe53f0f5a335d9f839b7e0f8e0a50ad2ea98e05'
         )
         for component in "${components[@]}"; do
           read -r file digest <<< "$component"
@@ -24,11 +24,11 @@ runs:
           extracted="$RUNNER_TEMP/${file%.tar.xz}"
           # release-download: rust-runtime
           timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
-            --output "$archive" "https://static.rust-lang.org/dist/2026-11-27/$file"
+            --output "$archive" "https://static.rust-lang.org/dist/2026-12-24/$file"
           printf '%s  %s\n' "$digest" "$archive" | sha256sum --strict --check -
           tar -xJf "$archive" -C "$RUNNER_TEMP"
           "$extracted/install.sh" --prefix="$runtime" --disable-ldconfig
         done
-        "$runtime/bin/rustc" --version | grep -F 'rustc 1.100.1 '
-        "$runtime/bin/cargo" --version | grep -F 'cargo 1.100.1 '
+        "$runtime/bin/rustc" --version | grep -F 'rustc 1.101.0 '
+        "$runtime/bin/cargo" --version | grep -F 'cargo 1.101.0 '
         printf '%s\n' "$runtime/bin" >> "$GITHUB_PATH"

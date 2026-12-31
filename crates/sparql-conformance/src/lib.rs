@@ -41,6 +41,7 @@
 pub mod community;
 pub mod compare;
 pub mod engines;
+pub mod entailkit;
 pub mod ledger;
 pub mod manifest;
 pub mod mode_restricted;
@@ -49,6 +50,7 @@ pub mod owl2_rl;
 pub mod paths;
 pub mod rs_resultset;
 pub mod run;
+pub mod scoping;
 pub mod service;
 pub mod xfail;
 

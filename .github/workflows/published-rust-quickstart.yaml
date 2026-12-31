@@ -53,11 +53,11 @@ jobs:
           case "$CALLER_WORKFLOW" in
             "$GITHUB_REPOSITORY/.github/workflows/release-cargo.yaml@"*)
               if [[ ! "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ||
-                    "$EXPECTED_TOOLCHAIN" != 1.100.1 ]]; then
+                    "$EXPECTED_TOOLCHAIN" != 1.101.0 ]]; then
                 echo "::error::The release check requires the verified commit and exact stable compiler."
                 exit 1
               fi
-              toolchain=1.100.1
+              toolchain=1.101.0
               ;;
             "$GITHUB_REPOSITORY/.github/workflows/published-rust-quickstart.yaml@refs/heads/main")
               if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || -n "$EXPECTED_SHA" ||
@@ -65,7 +65,7 @@ jobs:
                 echo "::error::A historical quickstart check must be dispatched from main."
                 exit 1
               fi
-              toolchain=1.100.1
+              toolchain=1.101.0
               ;;
             *)
               echo "::error::The published quickstart check requires a Cargo release or a manual dispatch from main."
@@ -175,7 +175,7 @@ jobs:
       - name: Run both README examples on stable
         env:
           RELEASE_TAG: ${{ steps.source.outputs.tag }}
-          RUSTUP_TOOLCHAIN: 1.100.1
+          RUSTUP_TOOLCHAIN: 1.101.0
           CHECKSUM: ${{ steps.registry.outputs.checksum }}
         run: |
           set -euo pipefail

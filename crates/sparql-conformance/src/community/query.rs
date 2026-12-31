@@ -75,6 +75,7 @@ impl Corpus {
             service_data,
             construct_data: None,
             regime: None,
+            declared_regimes: Vec::new(),
             aggregate_namespace: None,
             expected: ExpectedResult::Srj(self.path(case, expected)?),
             lax_cardinality: false,
