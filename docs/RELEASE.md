@@ -489,15 +489,9 @@ publication, resume from its retained artifact. Use the original run ID, tag
 and stable Rust version reported by its install step:
 
 ```sh
-gh workflow run release-cargo.yaml --ref "$workflow_branch" \
+gh workflow run release-cargo.yaml --ref main \
   -f tag="$tag" -f source_run="$run_id" -f toolchain="$rust_version"
 ```
-
-Dispatch from the branch whose workflow produced the run. Tags of the 6.x line use
-`main`, whose workflow accepts Rust 1.101.0. The 5.1 line uses `release/5.1`, whose
-workflow keeps the Rust 1.100.1 compiler that its runs used and accepts only that
-version. Each branch's own workflow checks the reviewed compiler, so recovery never
-selects a compiler the original run did not use.
 
 The workflow checks the original run against the current remote tag. It
 verifies the retained distribution and its provenance, then matches packages

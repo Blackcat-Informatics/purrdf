@@ -17,6 +17,7 @@ on:
       - '.github/workflows/release-cargo.yaml'
       - '.github/release-downloads.tsv'
       - '.github/actions/verified-rust-standalone/**'
+      - '.github/actions/verified-rust-publisher/**'
       - 'LICENSING.md'
       - 'license-inventory.toml'
       - 'scripts/release-cli-platforms.tsv'
@@ -143,6 +144,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
       - name: Install the verified publisher Rust runtime
         uses: ./.github/actions/verified-rust-publisher
       - name: Check the installed compiler, cargo and wasm standard library

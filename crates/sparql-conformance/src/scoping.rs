@@ -28,7 +28,8 @@ use crate::run::{self, RunFailure, RunOutcome};
 /// The harness function that holds for a term a variable may bind to.
 const IN_SCOPE: &str = "http://example.org/entailment/inScope";
 
-/// Every blank node of `data`, with its scope, including those inside a triple term.
+/// Every blank node that `data` holds in a quad, a triple term, a reifier or an annotation.
+/// A graph name is not collected: the answer restriction concerns the terms a pattern binds.
 ///
 /// A reifier and an annotation are held apart from the quads, so their terms are read from
 /// their own tables: a blank node that occurs only there is in scope too.
