@@ -25,7 +25,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
   <a href="https://www.npmjs.com/package/@blackcatinformatics/purrdf"><img src="https://img.shields.io/npm/v/%40blackcatinformatics%2Fpurrdf.svg?label=npm" alt="npm"></a>
   <a href="https://doi.org/10.67342/pkg8gpp4no/v1"><img src="https://img.shields.io/badge/DOI-10.67342%2Fpkg8gpp4no%2Fv1-blue" alt="DOI: 10.67342/pkg8gpp4no/v1"></a>
   <a href="./LICENSING.md"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0%20OR%20MulanPSL--2.0-blue.svg" alt="License: MIT OR Apache-2.0 OR MulanPSL-2.0"></a>
-  <img src="https://img.shields.io/badge/MSRV-1.98-orange.svg" alt="MSRV 1.98">
+  <img src="https://img.shields.io/badge/MSRV-1.101-orange.svg" alt="MSRV 1.101">
   <a href="https://coderabbit.com"><img src="https://img.shields.io/coderabbit/prs/github/Blackcat-Informatics/purrdf?utm_source=oss&utm_medium=github&utm_campaign=Blackcat-Informatics%2Fpurrdf&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews"></a>
 </p>
 
@@ -549,7 +549,7 @@ make lubm          # comparison lane; native Rust generator, pinned external ont
 make watdiv        # comparison lane; frozen network dataset
 ```
 
-使用者需要 stable Rust **1.98** 或更新版本。贡献者使用 `rust-toolchain.toml` 中声明的
+使用者需要 stable Rust **1.101** 或更新版本。贡献者使用 `rust-toolchain.toml` 中声明的
 nightly 分析工具链；源码不使用任何 nightly 独有特性。CI 单独强制执行 stable MSRV，并为
 WASM 构建每一个已发布的 crate。发布工件使用 stable Rust 构建。
 

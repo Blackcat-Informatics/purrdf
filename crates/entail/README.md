@@ -346,7 +346,7 @@ as `purrdf::entail`; depend on `purrdf-entail` directly only when you want the
 entailment engines alone.
 
 There are deliberately no Cargo feature flags anywhere in the workspace. MSRV
-follows the workspace `rust-version` (currently 1.98, stable toolchain only).
+follows the workspace `rust-version` (currently 1.101, stable toolchain only).
 
 ## License
 

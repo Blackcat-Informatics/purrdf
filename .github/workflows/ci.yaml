@@ -619,41 +619,41 @@ jobs:
       - name: Install MSRV Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
         with:
-          toolchain: "1.98"
+          toolchain: "1.101"
 
       # RUSTUP_TOOLCHAIN is mandatory here, not belt-and-braces. The action
       # selects a toolchain with `rustup default`, which sits at the BOTTOM of
       # rustup's precedence order — below `rust-toolchain.toml`. So the install
-      # step above alone does not make cargo use 1.98 inside this repo; the
+      # step above alone does not make cargo use 1.101 inside this repo; the
       # repo pin wins and the job silently measures the dev toolchain instead.
       # `RUSTUP_TOOLCHAIN` outranks the file, so this is what actually holds the
-      # floor at 1.98 and proves no nightly-only feature has crept in.
+      # floor at 1.101 and proves no nightly-only feature has crept in.
       - name: Check workspace on MSRV
         run: cargo check --workspace --lib --locked
         env:
-          RUSTUP_TOOLCHAIN: "1.98"
+          RUSTUP_TOOLCHAIN: "1.101"
 
       # The release lane builds the W3C SHACL EARL reports on a stable compiler,
       # so the two harnesses that write them must build and pass at the floor.
       - name: Run the W3C SHACL report harnesses on MSRV
         run: cargo test --locked -p purrdf-shapes --test w3c12_conformance --test w3c_conformance
         env:
-          RUSTUP_TOOLCHAIN: "1.98"
+          RUSTUP_TOOLCHAIN: "1.101"
 
       # Prove the guard is live: if the toolchain selection above ever regresses
       # to the repo pin, this fails loudly instead of the job quietly passing on
       # a compiler that is not the MSRV.
-      - name: Assert the MSRV job really ran on 1.98
+      - name: Assert the MSRV job really ran on 1.101
         run: |
           set -euo pipefail
           version=$(rustc --version)
           echo "$version"
           case "$version" in
-            "rustc 1.98."*) ;;
-            *) echo "::error::MSRV job resolved '$version', expected rustc 1.98.x" >&2; exit 1 ;;
+            "rustc 1.101."*) ;;
+            *) echo "::error::MSRV job resolved '$version', expected rustc 1.101.x" >&2; exit 1 ;;
           esac
         env:
-          RUSTUP_TOOLCHAIN: "1.98"
+          RUSTUP_TOOLCHAIN: "1.101"
 
   # Release builds, package host interfaces, focused WASM execution and native
   # schema oracles run separately. Complete semantic corpora remain native.
