@@ -1628,11 +1628,12 @@ loads cannot multiply the allowance. Stream input and retain only counts
 and a digest of each answer in the reporting process.
 
 Measure 100 million lines and one billion lines separately. The native
-builder caps each local dictionary at `u32::MAX` bytes of text (4,294,967,295).
-The billion-line input has calculated text of 11,491,611,239 bytes, so a load
-that keeps that text in one local dictionary is refused at the cap. The
-segmented path must keep each dictionary below the cap; the report states the
-largest dictionary text it reached. Check the
+builder caps each local dictionary's text at `u32::MAX` bytes (4,294,967,295).
+The issue's calculated text for one billion lines is 11,491,611,239 bytes, for
+seed 42 with one entity index per claim; the seed and entity space determine
+the actual total. Each run records the text bytes of its largest local
+dictionary. A run that reaches the cap is recorded as refused at that cap.
+Check the
 reifier count against one eighth of the input and the annotation count
 against seven eighths. Compare answer counts and deterministic digests
 across resident, packed and segmented views. Exercise subject lookup,
