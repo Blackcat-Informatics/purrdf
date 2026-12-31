@@ -37,7 +37,7 @@ rdflib = ["purrdf-rdflib==5.1.5"]
 # the first-party native codec. The parquet extra supplies PyArrow for consumers
 # who want to read or interoperate with the emitted native v1 files.
 duckdb = ["duckdb>=1.1"]
-parquet = ["pyarrow>=17"]
+parquet = ["pyarrow>=26.0.1"]
 
 [project.urls]
 Homepage = "https://blackcatinformatics.ca/purrdf/"
@@ -65,7 +65,7 @@ dev = [
   # all three writers actually RUN in the dev environment rather than skipping.
   # A writer whose test skips by default is a writer nobody is checking.
   "duckdb>=1.1",
-  "pyarrow>=17",
+  "pyarrow>=26.0.1",
 ]
 
 # uv-only: resolve the opt-in `rdflib` extra's `purrdf-rdflib` from the in-repo
