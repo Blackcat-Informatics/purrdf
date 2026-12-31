@@ -561,8 +561,8 @@ fn freeze(asserted: &[[TermValue; 3]], instance: &FrozenInstance) -> Result<Assu
     })
 }
 
-/// The regime a SPARQL case is compared under: the first of its declared regimes that
-/// EntailKit offers, the weakest that entails first.
+/// The regime a SPARQL case is compared under: the first regime in the order RDFS, OWL 2 RL,
+/// RDF, D, Simple that the case declares and EntailKit offers.
 ///
 /// The conformance caller prefers OWL-Direct where a case declares it, which is no
 /// materialization and so has no closure to compare. Such a case is compared under another

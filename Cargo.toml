@@ -125,6 +125,8 @@ purrdf-yaml = { path = "crates/yaml", version = "6.0.0" }
 purrdf-zstd = { path = "crates/zstd", version = "6.0.0" }
 
 # --- external crates ---
+# The reasoning engine the unpublished conformance harness compares closures with.
+entailkit = { git = "https://github.com/Blackcat-Informatics/entailkit", rev = "465e5f823fcc17d8217af9707d35802839c97664" }
 # The thin-rust foundation crates. `thin-rust-error` has no dependency, and
 # `thin-rust-args` depends on `thin-rust-error` alone.
 # `thin-rust-error` is the borrowed error inspection every structured error
@@ -132,8 +134,6 @@ purrdf-zstd = { path = "crates/zstd", version = "6.0.0" }
 # default feature `std` adds the implementations for `String`, `std::io::Error`
 # and the other standard-library types, and `io_error`. A crate that is `no_std`
 # itself takes it without that feature unless it uses that part.
-# The reasoning engine the unpublished conformance harness compares closures with.
-entailkit = { git = "https://github.com/Blackcat-Informatics/entailkit", rev = "465e5f823fcc17d8217af9707d35802839c97664" }
 thin-rust-args = "0.1.0"
 thin-rust-error = { version = "0.1.0", default-features = false }
 # The counting allocator and measurement windows of tests, benches and examples.

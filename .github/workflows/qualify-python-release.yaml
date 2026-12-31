@@ -18,7 +18,7 @@ permissions: {}
 
 env:
   PYTHON_BACKFILL_SHA: 6e63988e44a1f7a45c9803199e2a37415f85d41f
-  RUSTUP_TOOLCHAIN: 1.100.1
+  RUSTUP_TOOLCHAIN: 1.101.0
 
 jobs:
   targets:
@@ -98,7 +98,7 @@ jobs:
       contents: read
       actions: write
     env:
-      EXPECTED_RUST: 1.100.1
+      EXPECTED_RUST: 1.101.0
       RELEASE_VERSION: ${{ needs.targets.outputs.version }}
       RELEASE_SHA: ${{ needs.targets.outputs.release_sha }}
     steps:
@@ -278,7 +278,7 @@ jobs:
       contents: read
       actions: read
     env:
-      EXPECTED_RUST: 1.100.1
+      EXPECTED_RUST: 1.101.0
       RUST_TARGET: ${{ matrix.target }}
       WHEEL_PLATFORM: ${{ matrix.platform }}
       RELEASE_VERSION: ${{ needs.targets.outputs.version }}
@@ -382,17 +382,17 @@ jobs:
               export PURRDF_BUILD_PYTHON="$build_tools/bin/python"
               case "$RUST_TARGET" in
                 x86_64-unknown-linux-gnu)
-                  rust_artifact=rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz; \
-                  rust_sha256=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea ;;
+                  rust_artifact=rust-1.101.0-x86_64-unknown-linux-gnu.tar.xz; \
+                  rust_sha256=1ca5a637c974ee38f38baf6d2bc697d87dc9c221579982d00b44a179f67a8858 ;;
                 aarch64-unknown-linux-gnu)
-                  rust_artifact=rust-1.100.1-aarch64-unknown-linux-gnu.tar.xz; \
-                  rust_sha256=480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153 ;;
+                  rust_artifact=rust-1.101.0-aarch64-unknown-linux-gnu.tar.xz; \
+                  rust_sha256=e220bb96590b2916669dc431dda267366907fdedfc5a9e6877cf47cb70e93d17 ;;
                 x86_64-unknown-linux-musl)
-                  rust_artifact=rust-1.100.1-x86_64-unknown-linux-musl.tar.xz; \
-                  rust_sha256=cbc3c78ee08680fd0132d1cee0554e89a8f0160ca10a264c5286317538087029 ;;
+                  rust_artifact=rust-1.101.0-x86_64-unknown-linux-musl.tar.xz; \
+                  rust_sha256=81ba8b424373112cecf6ed0b0001f6038aafa29d9cb5bf7a3eb30a3f46d1ed04 ;;
                 aarch64-unknown-linux-musl)
-                  rust_artifact=rust-1.100.1-aarch64-unknown-linux-musl.tar.xz; \
-                  rust_sha256=10afd714464f6d80c5bafb3e2fb18baffb5bfbf49735956d4d6e1114436a9659 ;;
+                  rust_artifact=rust-1.101.0-aarch64-unknown-linux-musl.tar.xz; \
+                  rust_sha256=1881a12780f7cd88b8df30b367876121ca3e46f0b6e7aef3cb41f02023b7b59c ;;
                 *) echo "unsupported Rust policy runtime: $RUST_TARGET" >&2; exit 1 ;;
               esac
               rust_archive="$wheel_tools/$rust_artifact"
@@ -400,7 +400,7 @@ jobs:
               rust_runtime="$wheel_tools/rust-runtime"
               # release-download: rust-policy-runtime
               curl --proto "=https" --tlsv1.2 -fsSL \
-                "https://static.rust-lang.org/dist/2026-11-27/$rust_artifact" \
+                "https://static.rust-lang.org/dist/2026-12-24/$rust_artifact" \
                 -o "$rust_archive"
               echo "$rust_sha256  $rust_archive" | sha256sum --strict --check -
               tar -xJf "$rust_archive" -C "$wheel_tools"

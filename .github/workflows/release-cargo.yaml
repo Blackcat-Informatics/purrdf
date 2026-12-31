@@ -42,7 +42,7 @@ permissions:
 # development and CI gates. The environment selector makes every Cargo process
 # reject an ambient default with a different version.
 env:
-  RUSTUP_TOOLCHAIN: 1.100.1
+  RUSTUP_TOOLCHAIN: 1.101.0
   # The publication wait checks this exact registry transport before dependents.
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
 
@@ -66,7 +66,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           ARTIFACT_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run || github.run_id }}
-          TOOLCHAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.toolchain || '1.100.1' }}
+          TOOLCHAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.toolchain || '1.101.0' }}
         run: |
           set -euo pipefail
           if [[ ! "$TAG" =~ ^rust-v[0-9]+\.[0-9]+\.[0-9]+$ || ! "$ARTIFACT_RUN" =~ ^[1-9][0-9]*$ ]]; then
@@ -75,7 +75,7 @@ jobs:
           fi
           release_sha=$GITHUB_SHA
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            if [[ "$TOOLCHAIN" != 1.100.1 ]]; then
+            if [[ "$TOOLCHAIN" != 1.101.0 ]]; then
               echo "::error::Supply the reviewed stable Rust version from the tagged run."
               exit 1
             fi
@@ -98,14 +98,14 @@ jobs:
                   any(.steps[]; .name == "Authenticate to crates.io (trusted publishing / OIDC)"
                     and .conclusion == "success"))'
           else
-            TOOLCHAIN=1.100.1
+            TOOLCHAIN=1.101.0
           fi
           ref="refs/tags/$TAG"
           refs=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "$ref" "$ref^{}")
           remote_sha=$(awk -v ref="$ref" '$2 == ref {direct=$1} $2 == ref "^{}" {peeled=$1}
             END {print peeled ? peeled : direct}' <<< "$refs")
           if [[ ! "$release_sha" =~ ^[a-f0-9]{40}$ || "$remote_sha" != "$release_sha" ||
-            "$TOOLCHAIN" != 1.100.1 ]]; then
+            "$TOOLCHAIN" != 1.101.0 ]]; then
             echo "::error::The release tag differs from the tagged workflow source."
             exit 1
           fi
@@ -119,7 +119,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      RUSTUP_TOOLCHAIN: 1.100.1
+      RUSTUP_TOOLCHAIN: 1.101.0
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -199,7 +199,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      RUSTUP_TOOLCHAIN: 1.100.1
+      RUSTUP_TOOLCHAIN: 1.101.0
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -257,7 +257,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      RUSTUP_TOOLCHAIN: 1.100.1
+      RUSTUP_TOOLCHAIN: 1.101.0
     permissions:
       contents: read
     steps:
@@ -443,7 +443,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.source.outputs.tag }}
       RELEASE_SHA: ${{ needs.source.outputs.sha }}
-      RUSTUP_TOOLCHAIN: 1.100.1
+      RUSTUP_TOOLCHAIN: 1.101.0
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -645,4 +645,4 @@ jobs:
     with:
       release_tag: ${{ needs.source.outputs.tag }}
       release_sha: ${{ needs.source.outputs.sha }}
-      toolchain: 1.100.1
+      toolchain: 1.101.0

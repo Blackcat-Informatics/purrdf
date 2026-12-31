@@ -29,6 +29,9 @@ use crate::run::{self, RunFailure, RunOutcome};
 const IN_SCOPE: &str = "http://example.org/entailment/inScope";
 
 /// Every blank node of `data`, with its scope, including those inside a triple term.
+///
+/// A reifier and an annotation are held apart from the quads, so their terms are read from
+/// their own tables: a blank node that occurs only there is in scope too.
 #[must_use]
 pub fn blank_nodes(data: &RdfDataset) -> BTreeSet<TermValue> {
     let mut found = BTreeSet::new();
@@ -36,21 +39,49 @@ pub fn blank_nodes(data: &RdfDataset) -> BTreeSet<TermValue> {
         collect_blank_nodes(&data.term_value(quad.s), &mut found);
         collect_blank_nodes(&data.term_value(quad.o), &mut found);
     }
+    for (reifier, triple) in data.reifiers() {
+        collect_blank_nodes(&data.term_value(reifier), &mut found);
+        collect_blank_nodes(&data.term_value(triple), &mut found);
+    }
+    for (reifier, predicate, object) in data.annotations() {
+        collect_blank_nodes(&data.term_value(reifier), &mut found);
+        collect_blank_nodes(&data.term_value(predicate), &mut found);
+        collect_blank_nodes(&data.term_value(object), &mut found);
+    }
     found
 }
 
 /// Adds the blank nodes of `value` to `found`, descending into every triple term it holds.
 fn collect_blank_nodes(value: &TermValue, found: &mut BTreeSet<TermValue>) {
-    match value {
-        TermValue::Triple { s, p, o } => {
-            collect_blank_nodes(s, found);
-            collect_blank_nodes(p, found);
-            collect_blank_nodes(o, found);
+    let mut pending = vec![value];
+    while let Some(term) = pending.pop() {
+        match term {
+            TermValue::Triple { s, p, o } => pending.extend([&**s, &**p, &**o]),
+            blank if blank.is_blank() => {
+                found.insert(blank.clone());
+            }
+            _ => {}
         }
-        blank if blank.is_blank() => {
-            found.insert(blank.clone());
-        }
-        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blank_nodes;
+
+    /// A blank node inside a triple term and one that is only an annotation's object are both
+    /// in scope; a dataset that holds neither has no blank node of its own.
+    #[test]
+    fn blank_nodes_include_triple_term_members_and_annotation_objects() {
+        let turtle = b"<http://example.org/s> <http://example.org/p> \
+            <<( _:inside <http://example.org/q> <http://example.org/o> )>> .\n\
+            <http://example.org/s> <http://example.org/p2> <http://example.org/o2> \
+            {| <http://example.org/a> _:annotated |} .\n";
+        let data = purrdf::parse_dataset(turtle, "text/turtle", None).unwrap();
+        let scope = blank_nodes(&data);
+        // The two labelled blank nodes, plus the reifier that the annotation creates.
+        assert_eq!(scope.len(), 3);
+        assert!(scope.iter().all(purrdf_core::TermValue::is_blank));
     }
 }
 
