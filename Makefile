@@ -52,7 +52,7 @@ $(error unable to resolve CARGO_TARGET_DIR; set it explicitly or ensure cargo me
 endif
 endif
 CAPI_HEADER := crates/rdf-capi/include/purrdf.h
-override CARGO_DENY_VERSION := 0.20.2
+override CARGO_DENY_VERSION := 0.22.3
 override CARGO_POLICY_CONSUMER := crates/jsonschema/tests/preserve_order_consumer
 override CARGO_POLICY_FUZZ := crates/gts/fuzz
 # The integration branch the non-Rust ratchet compares against: its BASE is the
