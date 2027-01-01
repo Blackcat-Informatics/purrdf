@@ -199,14 +199,121 @@ enum Base {
 }
 
 impl Base {
-    /// The floor every check measures against once `reserved` bytes are kept above this
-    /// one: [`UNKNOWN`] while there is no floor, and at most [`SATURATED_FLOOR`] otherwise.
-    fn raised_by(self, reserved: usize) -> usize {
+    /// This base moved to `floor`, keeping whether it is read again. A floor set over an
+    /// unknown native base is a cached one.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(clippy::unused_self, reason = "every wasm32 floor is an installed one")
+    )]
+    const fn at(self, floor: usize) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self, Self::Unknown | Self::Cached(_)) {
+            return Self::Cached(floor);
+        }
+        Self::Installed(floor)
+    }
+
+    /// The floor itself, or `None` while there is none.
+    const fn floor(self) -> Option<usize> {
         match self {
-            Self::Unknown => UNKNOWN,
+            Self::Unknown => None,
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Cached(floor) => floor.saturating_add(reserved).min(SATURATED_FLOOR),
-            Self::Installed(floor) => floor.saturating_add(reserved).min(SATURATED_FLOOR),
+            Self::Cached(floor) => Some(floor),
+            Self::Installed(floor) => Some(floor),
+        }
+    }
+}
+
+/// `floor` with `bytes` kept above it, at most [`SATURATED_FLOOR`].
+fn raised(floor: usize, bytes: u128) -> usize {
+    floor
+        .saturating_add(usize::try_from(bytes).unwrap_or(usize::MAX))
+        .min(SATURATED_FLOOR)
+}
+
+/// What the effective floor is computed from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ground {
+    /// The real floor.
+    base: Base,
+    /// The floor a host put over `base` while a [`reserve`] was open.
+    host: Option<HostFloor>,
+}
+
+/// A floor a host installed while a [`reserve`] was open. It is in force instead of the
+/// base, which stays as it was until the last reserve closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HostFloor {
+    floor: usize,
+    /// The reserved bytes `floor` already stands above. Only what is reserved beyond them
+    /// raises it.
+    covers: u128,
+}
+
+impl Ground {
+    const UNKNOWN: Self = Self {
+        base: Base::Unknown,
+        host: None,
+    };
+
+    /// The floor every check measures against while `reserved` bytes are kept: [`UNKNOWN`]
+    /// while there is no floor.
+    fn effective(self, reserved: u128) -> usize {
+        match (self.host, self.base.floor()) {
+            (Some(host), _) => raised(host.floor, reserved.saturating_sub(host.covers)),
+            (None, Some(base)) => raised(base, reserved),
+            (None, None) => UNKNOWN,
+        }
+    }
+
+    /// This ground once a host installs `floor` while `reserved` bytes are kept.
+    fn replaced(self, floor: usize, reserved: u128) -> Self {
+        let base_only = Self { host: None, ..self };
+        match floor {
+            EXHAUSTED => self,
+            UNKNOWN if reserved == 0 => Self::UNKNOWN,
+            UNKNOWN => base_only,
+            _ if reserved == 0 => Self {
+                base: self.base.at(floor),
+                host: None,
+            },
+            // The floor in force already, which a saturated reserve can share with the base.
+            _ if floor == self.effective(reserved) => self,
+            // A floor between the base and what the open reserves raise it to is one this
+            // computation had before, put back: the base and the reserves give it again.
+            _ if self
+                .base
+                .floor()
+                .is_some_and(|base| (base..=raised(base, reserved)).contains(&floor)) =>
+            {
+                base_only
+            }
+            _ => Self {
+                host: Some(HostFloor {
+                    floor,
+                    covers: reserved,
+                }),
+                ..self
+            },
+        }
+    }
+
+    /// This ground once closing reserves leave `reserved` bytes kept. A host floor still in
+    /// force when the last one closes is the floor of the running stack.
+    fn closed_to(self, reserved: u128) -> Self {
+        match self.host {
+            Some(host) if reserved == 0 => Self {
+                base: self.base.at(host.floor),
+                host: None,
+            },
+            Some(host) => Self {
+                host: Some(HostFloor {
+                    covers: host.covers.min(reserved),
+                    ..host
+                }),
+                ..self
+            },
+            None => self,
         }
     }
 }
@@ -226,11 +333,9 @@ enum WalkState {
         refusal: WalkRefusal,
         /// The floor the refusal replaced: [`EXHAUSTED`] when an outer one was latched.
         floor: usize,
-        /// The floor derived from the base and the open reserves when the refusal latched.
-        derived: usize,
-        /// The unreserved floor to put back when the scope closes with the refusal still
+        /// What to compute the floor from again when the scope closes with the refusal still
         /// installed, whatever a host installed and put back in the meantime.
-        base: Base,
+        ground: Ground,
     },
 }
 
@@ -248,12 +353,12 @@ thread_local! {
     /// The floor of the stack this thread is running on; [`UNKNOWN`] until the first
     /// measurement reads it (or a host installs one with [`replace_floor`]).
     static FLOOR: Cell<usize> = const { Cell::new(UNKNOWN) };
-    /// The unreserved floor `FLOOR` is computed from.
-    static BASE: Cell<Base> = const { Cell::new(Base::Unknown) };
+    /// What `FLOOR` is computed from.
+    static BASE: Cell<Ground> = const { Cell::new(Ground::UNKNOWN) };
     /// The running context's [`WalkState`].
     static WALK: Cell<WalkState> = const { Cell::new(WalkState::Unscoped) };
-    /// The bytes the open [`reserve`] scopes keep above the stack's real floor: `FLOOR`
-    /// is [`BASE`] raised by this much. The total is exact, so closing one scope never
+    /// The bytes the open [`reserve`] scopes keep above the stack's real floor: [`BASE`]
+    /// gives `FLOOR` once raised for them ([`Ground::effective`]). The total is exact, so closing one scope never
     /// gives back what another keeps.
     /// [`WIDENED`] is part of it.
     static RESERVED: Cell<u128> = const { Cell::new(0) };
@@ -267,21 +372,10 @@ thread_local! {
     static READ_FAILS: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The effective floor of the running context: its base raised by what is reserved now,
-/// whatever clamp or latched refusal the cached floor holds.
+/// The effective floor of the running context: its ground raised by what is reserved now,
+/// whatever marker or latched refusal the cached floor holds.
 fn effective_floor() -> usize {
-    BASE.with(Cell::get).raised_by(reserved())
-}
-
-/// The floor after the open reserves change from `before` to `after`. A floor still at the
-/// derived value moves with them. A floor a host installed stays at least as high as the
-/// derived one, so a reserve opened or closed under it never lowers it.
-fn moved_floor(current: usize, before: usize, after: usize) -> usize {
-    if current == before {
-        after
-    } else {
-        current.max(after)
-    }
+    BASE.with(Cell::get).effective(RESERVED.with(Cell::get))
 }
 
 /// The current stack pointer, as the address of a local of the calling frame.
@@ -436,43 +530,35 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 /// Only a host that switches the stack pointer onto a stack of its own needs this, or a
 /// guard latching a refusal with [`EXHAUSTED`]; see the [crate documentation](crate).
 /// The value returned may be the "not yet read" marker, which is a valid value to put
-/// back: the next measurement reads the floor again. While a [`reserve`] is open, the
-/// marker keeps the base floor instead of resetting it, because the floor it replaces
-/// may be saturated and cannot rebuild that base when put back. To make a native floor
+/// back: the next measurement reads the floor again. To make a native floor
 /// authoritative even when the frame is below it, install a context created
-/// by [`Context::on_floor`] with [`replace_context`]. A host that runs a computation on
-/// another stack while a [`reserve`] or a [`walk`] scope is open switches with
-/// [`replace_context`] too: a floor alone carries neither. A value returned before a reserve
-/// closed may be higher than the open reserves now justify once put back; it refuses earlier
-/// and never passes wrongly. While the floor is saturated
-/// by a [`reserve`], the base is kept for the same reason as the marker: the saturated value
-/// returned here cannot rebuild it, so a host that switches under such a reserve uses
-/// [`replace_context`].
+/// by [`Context::on_floor`] with [`replace_context`].
+///
+/// While a [`reserve`] is open, the floor installed here is in force as given, and only a
+/// reserve opened after it raises it. The floor below the open reserves is kept, and is in
+/// force again once the value returned here is put back. Close a reserve opened under the
+/// installed floor before putting that value back. A floor from just above the real one up
+/// to what the open reserves raise it to is read as such a returned value, so it installs
+/// what the reserves require now. A floor still installed when the last reserve closes
+/// becomes the floor of the running stack.
+///
+/// A host that runs a computation on another stack while a [`reserve`] or a [`walk`] scope
+/// is open switches with [`replace_context`]: a floor alone carries neither. A host that
+/// stops every check installs [`EXHAUSTED`], which no reserve raises or lowers.
 pub fn replace_floor(floor: usize) -> usize {
-    BASE.with(|base| {
-        // Saturation is read from the retained base and the open reserve total, not from the
-        // floor in place: a temporary floor installed over a saturated one hides it.
-        let saturated = reserved() != 0 && base.get().raised_by(reserved()) == SATURATED_FLOOR;
-        if floor == UNKNOWN {
-            if reserved() == 0 {
-                base.set(Base::Unknown);
-            }
-        } else if (floor < SATURATED_FLOOR || (floor == SATURATED_FLOOR && reserved() == 0))
-            && !saturated
-            // A floor below what is reserved is not this computation's raised floor: the
-            // base stays, and is in force again once the replaced floor is put back.
-            && let Some(real) = floor.checked_sub(reserved())
-        {
-            #[cfg(not(target_arch = "wasm32"))]
-            base.set(match base.get() {
-                Base::Installed(_) => Base::Installed(real),
-                Base::Unknown | Base::Cached(_) => Base::Cached(real),
-            });
-            #[cfg(target_arch = "wasm32")]
-            base.set(Base::Installed(real));
-        }
+    let reserved = RESERVED.with(Cell::get);
+    let ground = BASE.with(|cell| {
+        let ground = cell.get().replaced(floor, reserved);
+        cell.set(ground);
+        ground
     });
-    FLOOR.with(|cell| cell.replace(floor))
+    FLOOR.with(|cell| {
+        cell.replace(if floor == EXHAUSTED || floor == UNKNOWN {
+            floor
+        } else {
+            ground.effective(reserved)
+        })
+    })
 }
 
 /// Everything this crate keeps for the computation running on the thread: the floor of
@@ -486,8 +572,8 @@ pub fn replace_floor(floor: usize) -> usize {
 pub struct Context {
     /// The floor [`replace_floor`] would install.
     floor: usize,
-    /// The unreserved floor `floor` is computed from.
-    base: Base,
+    /// What `floor` is computed from.
+    ground: Ground,
     /// The walk-scope state.
     walk: WalkState,
     /// The bytes the context's open [`reserve`] scopes keep above its real floor.
@@ -506,10 +592,13 @@ impl Context {
     pub const fn on_floor(floor: usize) -> Self {
         Self {
             floor,
-            base: if floor == UNKNOWN {
-                Base::Unknown
-            } else {
-                Base::Installed(floor)
+            ground: Ground {
+                base: if floor == UNKNOWN {
+                    Base::Unknown
+                } else {
+                    Base::Installed(floor)
+                },
+                host: None,
             },
             walk: WalkState::Unscoped,
             reserved: 0,
@@ -530,7 +619,7 @@ impl Context {
 pub fn replace_context(context: Context) -> Context {
     Context {
         floor: FLOOR.with(|cell| cell.replace(context.floor)),
-        base: BASE.with(|cell| cell.replace(context.base)),
+        ground: BASE.with(|cell| cell.replace(context.ground)),
         walk: WALK.with(|state| state.replace(context.walk)),
         reserved: RESERVED.with(|reserved| reserved.replace(context.reserved)),
         scopes: SCOPES.with(|scopes| scopes.replace(context.scopes)),
@@ -572,10 +661,8 @@ pub fn reserve(bytes: usize) -> Reserve {
             thread_bound: PhantomData,
         };
     }
-    let before = effective_floor();
     RESERVED.with(|reserved| reserved.set(reserved.get() + bytes as u128));
-    let after = effective_floor();
-    FLOOR.with(|cell| cell.set(moved_floor(cell.get(), before, after)));
+    FLOOR.with(|cell| cell.set(effective_floor()));
     SCOPES.with(|scopes| scopes.set(scopes.get() + 1));
     Reserve {
         bytes,
@@ -691,15 +778,18 @@ impl Drop for Reserve {
         if bytes == 0 {
             return;
         }
-        let before = effective_floor();
-        RESERVED.with(|reserved| reserved.set(reserved.get().saturating_sub(bytes)));
-        let after = effective_floor();
+        let left = RESERVED.with(|reserved| {
+            let left = reserved.get().saturating_sub(bytes);
+            reserved.set(left);
+            left
+        });
+        BASE.with(|cell| cell.set(cell.get().closed_to(left)));
         // A latched refusal stays: the walk that owns it restores the floor from the reserve
         // total that stands when it closes. The unknown marker stays too: the next
         // measurement reads the floor again, from the base the reserve kept.
         FLOOR.with(|cell| {
             if cell.get() != EXHAUSTED && cell.get() != UNKNOWN {
-                cell.set(moved_floor(cell.get(), before, after));
+                cell.set(effective_floor());
             }
         });
     }
@@ -750,18 +840,16 @@ pub fn walk_with_cause<T>(body: impl FnOnce() -> T) -> Result<T, WalkRefusal> {
         fn drop(&mut self) {
             let inner = WALK.with(|state| state.replace(self.0));
             // A floor installed over the refusal since then is the one in force.
-            if let WalkState::Refused {
-                floor,
-                derived,
-                base,
-                ..
-            } = inner
+            if let WalkState::Refused { floor, ground, .. } = inner
                 && FLOOR.with(Cell::get) == EXHAUSTED
             {
-                BASE.with(|cell| cell.set(base));
+                // Reserves may have closed since the refusal.
+                BASE.with(|cell| cell.set(ground.closed_to(RESERVED.with(Cell::get))));
                 // An outer refusal was latched before this scope's own, and stays so.
-                if floor != EXHAUSTED {
-                    FLOOR.with(|cell| cell.set(moved_floor(floor, derived, effective_floor())));
+                if floor == UNKNOWN {
+                    FLOOR.with(|cell| cell.set(UNKNOWN));
+                } else if floor != EXHAUSTED {
+                    FLOOR.with(|cell| cell.set(effective_floor()));
                 }
             }
         }
@@ -803,12 +891,10 @@ fn walk_refuse(refusal: WalkRefusal) -> bool {
         WalkState::Unscoped => false,
         WalkState::Scoped(_) => {
             let floor = replace_floor(EXHAUSTED);
-            let base = BASE.with(Cell::get);
             state.set(WalkState::Refused {
                 refusal,
                 floor,
-                derived: effective_floor(),
-                base,
+                ground: BASE.with(Cell::get),
             });
             true
         }
@@ -862,7 +948,7 @@ fn check_margin_cold(sp: usize) -> Result<(), MarginRefusal> {
 fn refresh(sp: usize) -> Result<usize, FloorError> {
     // An installed base is the host's floor, raised by the open reserves. It is
     // authoritative: a physical read could only widen it, so none is made.
-    if matches!(BASE.with(Cell::get), Base::Installed(_)) {
+    if matches!(BASE.with(Cell::get).base, Base::Installed(_)) {
         // Only the unknown marker is resolved here; an installed floor is authoritative.
         if FLOOR.with(Cell::get) != UNKNOWN {
             return Ok(0);
@@ -883,7 +969,12 @@ fn refresh(sp: usize) -> Result<usize, FloorError> {
         });
     }
     let real = platform::stack_floor()?;
-    BASE.with(|base| base.set(Base::Cached(real)));
+    BASE.with(|ground| {
+        ground.set(Ground {
+            base: Base::Cached(real),
+            host: None,
+        });
+    });
     // What the open reserves keep is above the real floor.
     let floor = effective_floor();
     FLOOR.with(|cell| cell.set(floor));
@@ -914,9 +1005,13 @@ const DEFAULT_FLOOR: usize = 0;
 #[cfg(target_arch = "wasm32")]
 fn refresh(sp: usize) -> Result<usize, FloorError> {
     if FLOOR.with(Cell::get) == UNKNOWN {
-        BASE.with(|base| {
-            if matches!(base.get(), Base::Unknown) {
-                base.set(Base::Installed(DEFAULT_FLOOR));
+        BASE.with(|cell| {
+            let ground = cell.get();
+            if matches!(ground.base, Base::Unknown) {
+                cell.set(Ground {
+                    base: Base::Installed(DEFAULT_FLOOR),
+                    ..ground
+                });
             }
         });
         let floor = effective_floor();
@@ -1255,77 +1350,7 @@ mod tests {
             replace_floor(outer);
             drop(kept);
             assert_eq!(FLOOR.with(Cell::get), floor);
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
-        })
-        .expect("spawn");
-    }
-
-    /// Installing the saturation point under an open reserve and restoring the floor it
-    /// returned leaves the installed base as it was, so the drop restores that base.
-    #[test]
-    fn a_saturation_point_under_a_reserve_restores_the_base_it_found() {
-        on_stack(2 * 1024 * 1024, || {
-            let floor = FLOOR.with(Cell::get);
-            let kept = reserve(4096);
-            let returned = replace_floor(SATURATED_FLOOR);
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
-            assert_eq!(
-                remaining(),
-                0,
-                "the installed saturation point leaves nothing above it"
-            );
-            replace_floor(returned);
-            drop(kept);
-            assert_eq!(FLOOR.with(Cell::get), floor);
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
-        })
-        .expect("spawn");
-    }
-
-    /// A reserve opened under an installed saturation point, and one closed under it, never
-    /// lower the floor the host installed.
-    #[test]
-    fn a_reserve_opened_or_closed_under_an_installed_saturation_point_keeps_it() {
-        on_stack(2 * 1024 * 1024, || {
-            let floor = FLOOR.with(Cell::get);
-            let outer = reserve(4096);
-            let old = replace_floor(usize::MAX - 2);
-            let inner = reserve(1);
-            assert_eq!(
-                remaining(),
-                0,
-                "a reserve opened under the point leaves nothing"
-            );
-            drop(inner);
-            assert_eq!(
-                remaining(),
-                0,
-                "a reserve closed under the point leaves nothing"
-            );
-            replace_floor(old);
-            drop(outer);
-            assert_eq!(FLOOR.with(Cell::get), floor);
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
-        })
-        .expect("spawn");
-    }
-
-    /// A walk that refuses under an installed saturation point puts the point back when it
-    /// closes, not the lower floor the open reserve derives.
-    #[test]
-    fn a_walk_refused_under_an_installed_saturation_point_keeps_it() {
-        on_stack(2 * 1024 * 1024, || {
-            let floor = FLOOR.with(Cell::get);
-            let kept = reserve(4096);
-            let old = replace_floor(usize::MAX - 2);
-            assert_eq!(walk(|| walk_is_low("a level")), Err("a level"));
-            assert_eq!(FLOOR.with(Cell::get), usize::MAX - 2);
-            assert!(is_low(), "the installed point survives the walk's close");
-            replace_floor(old);
-            assert!(!is_low(), "the floor put back leaves room");
-            drop(kept);
-            assert_eq!(FLOOR.with(Cell::get), floor);
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
+            assert!(matches!(BASE.with(Cell::get).base, Base::Installed(base) if base == floor));
         })
         .expect("spawn");
     }
@@ -1353,46 +1378,103 @@ mod tests {
                 "a reserve closing never lowers the floor"
             );
             assert!(
-                matches!(BASE.with(Cell::get), Base::Installed(base) if base >= floor),
+                matches!(BASE.with(Cell::get).base, Base::Installed(base) if base >= floor),
                 "the base never falls below the real floor"
             );
         })
         .expect("spawn");
     }
 
-    /// A saturation-point round trip over a one-byte reserve restores the installed base, so
-    /// the reserve's drop installs the floor the host installed.
+    /// Every nested sequence of up to five steps over an installed floor, a step being a
+    /// reserve, a temporary floor or a refused walk around the steps after it, or one that
+    /// closes before them: the floor never falls below what the open reserves keep above the
+    /// real floor, nor below a higher floor in force, and the last step back restores the
+    /// floor and base exactly.
     #[test]
-    fn a_saturation_point_round_trip_over_one_byte_restores_the_base() {
-        on_stack(2 * 1024 * 1024, || {
+    fn nested_reserves_floors_and_refusals_never_lower_the_floor() {
+        fn check(least: usize, steps: &[usize]) {
             let floor = FLOOR.with(Cell::get);
-            let kept = reserve(1);
-            let old = replace_floor(usize::MAX - 2);
-            replace_floor(old);
-            drop(kept);
-            assert_eq!(FLOOR.with(Cell::get), floor);
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
+            assert!(floor >= least, "{floor} is below {least} before {steps:?}");
+        }
+        fn run(real: usize, kept: usize, host: usize, steps: &[usize]) {
+            let least = host.max(real.saturating_add(kept).min(SATURATED_FLOOR));
+            check(least, steps);
+            let Some((&step, rest)) = steps.split_first() else {
+                return;
+            };
+            let sizes = [1, 4096, usize::MAX];
+            let floors = [real + 8192, usize::MAX - real, SATURATED_FLOOR, EXHAUSTED];
+            match step {
+                0..3 => {
+                    let open = reserve(sizes[step]);
+                    run(real, kept.saturating_add(open.bytes()), host, rest);
+                    drop(open);
+                }
+                3..6 => {
+                    drop(reserve(sizes[step - 3]));
+                    run(real, kept, host, rest);
+                }
+                6..10 => {
+                    let floor = floors[step - 6];
+                    // A temporary floor below the one in force is not a refusal to keep.
+                    if floor >= FLOOR.with(Cell::get) {
+                        let old = replace_floor(floor);
+                        run(real, kept, floor, rest);
+                        replace_floor(old);
+                    }
+                }
+                _ => {
+                    let refusal = WalkRefusal {
+                        construct: "a level",
+                        cause: MarginRefusal::Exhausted,
+                    };
+                    let refused = walk(|| {
+                        // The reserve closes after the refusal and before the walk.
+                        let _inner = (step == 11).then(|| reserve(usize::MAX));
+                        walk_refuse(refusal)
+                    });
+                    assert_eq!(refused, Err("a level"));
+                    run(real, kept, host, rest);
+                }
+            }
+            check(least, steps);
+        }
+        on_stack(2 * 1024 * 1024, || {
+            let real = FLOOR.with(Cell::get);
+            let before = BASE.with(Cell::get);
+            for length in 1..=5_u32 {
+                for mut code in 0..12_usize.pow(length) {
+                    let steps: Vec<usize> = (0..length)
+                        .map(|_| {
+                            let step = code % 12;
+                            code /= 12;
+                            step
+                        })
+                        .collect();
+                    run(real, 0, 0, &steps);
+                    assert_eq!(FLOOR.with(Cell::get), real, "after {steps:?}");
+                    assert_eq!(BASE.with(Cell::get), before, "after {steps:?}");
+                }
+            }
         })
         .expect("spawn");
     }
 
-    /// The saturation point installed over an open small reserve keeps the installed base,
-    /// so the reserve's drop restores the floor the host installed.
+    /// A floor put back while a reserve opened under the temporary one is still open keeps
+    /// what both reserves ask for, and the real floor is back when they close.
     #[test]
-    fn a_saturation_point_over_a_small_reserve_keeps_the_installed_base() {
+    fn a_floor_put_back_under_a_newer_reserve_keeps_the_base() {
         on_stack(2 * 1024 * 1024, || {
             let floor = FLOOR.with(Cell::get);
-            let kept = reserve(4096);
-            let previous = replace_floor(SATURATED_FLOOR);
-            assert_eq!(
-                remaining(),
-                0,
-                "the saturation point leaves nothing above it"
-            );
-            replace_floor(previous);
-            drop(kept);
+            let outer = reserve(4096);
+            let old = replace_floor(floor + 8192);
+            let inner = reserve(1);
+            replace_floor(old);
+            assert_eq!(FLOOR.with(Cell::get), floor + 4097);
+            drop(inner);
+            assert_eq!(FLOOR.with(Cell::get), floor + 4096);
+            drop(outer);
             assert_eq!(FLOOR.with(Cell::get), floor);
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
         })
         .expect("spawn");
     }
@@ -1410,7 +1492,9 @@ mod tests {
                 "the saturation point leaves nothing above it"
             );
             let raised = replace_floor(floor + 4096);
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor + 4096));
+            assert!(
+                matches!(BASE.with(Cell::get).base, Base::Installed(base) if base == floor + 4096)
+            );
             replace_floor(raised);
             replace_floor(previous);
             assert_eq!(FLOOR.with(Cell::get), floor);
@@ -1426,10 +1510,11 @@ mod tests {
             let floor = FLOOR.with(Cell::get);
             let kept = reserve(usize::MAX - floor);
             let old = replace_floor(usize::MAX - floor);
-            assert_eq!(replace_floor(old), usize::MAX - floor);
+            // The reserve keeps more than that floor does, so what the reserve keeps is in force.
+            assert_eq!(replace_floor(old), SATURATED_FLOOR);
             drop(kept);
             assert_eq!(FLOOR.with(Cell::get), floor);
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
+            assert!(matches!(BASE.with(Cell::get).base, Base::Installed(base) if base == floor));
         })
         .expect("spawn");
     }
@@ -1445,7 +1530,7 @@ mod tests {
             assert_eq!(replace_floor(previous), UNKNOWN);
             drop(kept);
             assert_eq!(FLOOR.with(Cell::get), floor);
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(_)));
+            assert!(matches!(BASE.with(Cell::get).base, Base::Installed(_)));
         })
         .expect("spawn");
     }
@@ -1730,7 +1815,7 @@ mod tests {
             .stack_size(2 * 1024 * 1024)
             .spawn(|| {
                 reserves_at_the_maximum_restore_the_floor();
-                assert!(matches!(BASE.with(Cell::get), Base::Cached(_)));
+                assert!(matches!(BASE.with(Cell::get).base, Base::Cached(_)));
             })
             .expect("spawn")
             .join()
@@ -1742,7 +1827,7 @@ mod tests {
     fn an_installed_floor_survives_reserves_at_the_maximum() {
         on_stack(2 * 1024 * 1024, || {
             reserves_at_the_maximum_restore_the_floor();
-            assert!(matches!(BASE.with(Cell::get), Base::Installed(_)));
+            assert!(matches!(BASE.with(Cell::get).base, Base::Installed(_)));
         })
         .expect("spawn");
     }
