@@ -238,6 +238,9 @@ struct Ground {
     base: Base,
     /// The floor a host put over `base` while a [`reserve`] was open.
     host: Option<HostFloor>,
+    /// How many host floors have been put over the base. A reserve that opened at the
+    /// current count opened above the host floor in force.
+    installs: u64,
 }
 
 /// A floor a host installed while a [`reserve`] was open. It is in force instead of the
@@ -245,22 +248,23 @@ struct Ground {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HostFloor {
     floor: usize,
-    /// The reserved bytes `floor` already stands above. Only what is reserved beyond them
-    /// raises it.
-    covers: u128,
+    /// The bytes reserved since it was installed, which raise it. It already stands above
+    /// what was reserved before.
+    above: u128,
 }
 
 impl Ground {
     const UNKNOWN: Self = Self {
         base: Base::Unknown,
         host: None,
+        installs: 0,
     };
 
     /// The floor every check measures against while `reserved` bytes are kept: [`UNKNOWN`]
     /// while there is no floor.
     fn effective(self, reserved: u128) -> usize {
         match (self.host, self.base.floor()) {
-            (Some(host), _) => raised(host.floor, reserved.saturating_sub(host.covers)),
+            (Some(host), _) => raised(host.floor, host.above),
             (None, Some(base)) => raised(base, reserved),
             (None, None) => UNKNOWN,
         }
@@ -272,11 +276,14 @@ impl Ground {
         let base_only = Self { host: None, ..self };
         match floor {
             EXHAUSTED => self,
-            UNKNOWN if !open => Self::UNKNOWN,
+            UNKNOWN if !open => Self {
+                base: Base::Unknown,
+                ..base_only
+            },
             UNKNOWN => base_only,
             _ if !open => Self {
                 base: self.base.at(floor),
-                host: None,
+                ..base_only
             },
             // The floor in force already, which a saturated reserve can share with the base.
             _ if floor == self.effective(reserved) => self,
@@ -290,33 +297,34 @@ impl Ground {
                 base_only
             }
             _ => Self {
-                host: Some(HostFloor {
-                    floor,
-                    covers: reserved,
-                }),
+                host: Some(HostFloor { floor, above: 0 }),
+                installs: self.installs.wrapping_add(1),
                 ..self
             },
         }
     }
 
-    /// This ground once closing reserves leave `reserved` bytes kept, with a scope still
-    /// `open` or none. A host floor still in
-    /// force when the last one closes is the floor of the running stack.
-    fn closed_to(self, reserved: u128, open: bool) -> Self {
-        match self.host {
-            Some(host) if !open => Self {
-                base: self.base.at(host.floor),
-                host: None,
-            },
-            Some(host) => Self {
-                host: Some(HostFloor {
-                    covers: host.covers.min(reserved),
-                    ..host
-                }),
-                ..self
-            },
-            None => self,
+    /// This ground once `bytes` more are reserved.
+    fn opened(mut self, bytes: u128) -> Self {
+        if let Some(host) = &mut self.host {
+            host.above += bytes;
         }
+        self
+    }
+
+    /// This ground once a reserve of `bytes` that opened at `installs` closes, with a scope
+    /// still `open` or none. A host floor still in force when the last one closes is the
+    /// floor of the running stack.
+    fn closed(mut self, bytes: u128, installs: u64, open: bool) -> Self {
+        if let Some(host) = &mut self.host {
+            if !open {
+                self.base = self.base.at(host.floor);
+                self.host = None;
+            } else if installs == self.installs {
+                host.above = host.above.saturating_sub(bytes);
+            }
+        }
+        self
     }
 }
 
@@ -608,6 +616,7 @@ impl Context {
                     Base::Installed(floor)
                 },
                 host: None,
+                installs: 0,
             },
             walk: WalkState::Unscoped,
             reserved: 0,
@@ -667,15 +676,22 @@ pub fn reserve(bytes: usize) -> Reserve {
         return Reserve {
             bytes: 0,
             scoped: false,
+            installs: 0,
             thread_bound: PhantomData,
         };
     }
     RESERVED.with(|reserved| reserved.set(reserved.get() + bytes as u128));
+    let ground = BASE.with(|cell| {
+        let ground = cell.get().opened(bytes as u128);
+        cell.set(ground);
+        ground
+    });
     FLOOR.with(|cell| cell.set(effective_floor()));
     SCOPES.with(|scopes| scopes.set(scopes.get() + 1));
     Reserve {
         bytes,
         scoped: true,
+        installs: ground.installs,
         thread_bound: PhantomData,
     }
 }
@@ -717,6 +733,7 @@ pub fn widen(bytes: usize) -> bool {
     FLOOR.with(|cell| cell.set(raised));
     RESERVED.with(|reserved| reserved.set(reserved.get() + bytes as u128));
     WIDENED.with(|widened| widened.set(widened.get() + bytes as u128));
+    BASE.with(|cell| cell.set(cell.get().opened(bytes as u128)));
     true
 }
 
@@ -755,6 +772,8 @@ pub struct Reserve {
     bytes: usize,
     /// Whether it opened a scope (see [`reserve`]).
     scoped: bool,
+    /// [`Ground::installs`] when it opened.
+    installs: u64,
     /// Dropping a reservation updates the creating thread's state.
     thread_bound: PhantomData<Rc<()>>,
 }
@@ -787,12 +806,24 @@ impl Drop for Reserve {
         if bytes == 0 && !outermost {
             return;
         }
-        let left = RESERVED.with(|reserved| {
-            let left = reserved.get().saturating_sub(bytes);
-            reserved.set(left);
-            left
+        RESERVED.with(|reserved| reserved.set(reserved.get().saturating_sub(bytes)));
+        let close = |ground: Ground| ground.closed(bytes, self.installs, !outermost);
+        BASE.with(|cell| cell.set(close(cell.get())));
+        // The state a latched refusal puts back loses the reserve too.
+        WALK.with(|state| {
+            if let WalkState::Refused {
+                refusal,
+                floor,
+                ground,
+            } = state.get()
+            {
+                state.set(WalkState::Refused {
+                    refusal,
+                    floor,
+                    ground: close(ground),
+                });
+            }
         });
-        BASE.with(|cell| cell.set(cell.get().closed_to(left, !outermost)));
         // A latched refusal stays: the walk that owns it restores the floor from the reserve
         // total that stands when it closes. The unknown marker stays too: the next
         // measurement reads the floor again, from the base the reserve kept.
@@ -852,10 +883,7 @@ pub fn walk_with_cause<T>(body: impl FnOnce() -> T) -> Result<T, WalkRefusal> {
             if let WalkState::Refused { floor, ground, .. } = inner
                 && FLOOR.with(Cell::get) == EXHAUSTED
             {
-                // Reserves may have closed since the refusal.
-                BASE.with(|cell| {
-                    cell.set(ground.closed_to(RESERVED.with(Cell::get), scope_open()));
-                });
+                BASE.with(|cell| cell.set(ground));
                 // An outer refusal was latched before this scope's own, and stays so.
                 if floor == UNKNOWN {
                     FLOOR.with(|cell| cell.set(UNKNOWN));
@@ -980,10 +1008,11 @@ fn refresh(sp: usize) -> Result<usize, FloorError> {
         });
     }
     let real = platform::stack_floor()?;
-    BASE.with(|ground| {
-        ground.set(Ground {
+    BASE.with(|cell| {
+        cell.set(Ground {
             base: Base::Cached(real),
             host: None,
+            ..cell.get()
         });
     });
     // What the open reserves keep is above the real floor.
@@ -1465,6 +1494,7 @@ mod tests {
         on_stack(2 * 1024 * 1024, || {
             let real = FLOOR.with(Cell::get);
             let before = BASE.with(Cell::get);
+            let before = (before.base, before.host);
             for length in 1..=5_u32 {
                 for mut code in 0..STEPS.pow(length) {
                     let mut steps = [0; 5];
@@ -1475,7 +1505,8 @@ mod tests {
                     }
                     run(real, 0, steps);
                     assert_eq!(FLOOR.with(Cell::get), real, "after {steps:?}");
-                    assert_eq!(BASE.with(Cell::get), before, "after {steps:?}");
+                    let after = BASE.with(Cell::get);
+                    assert_eq!((after.base, after.host), before, "after {steps:?}");
                 }
             }
         })
@@ -1519,6 +1550,31 @@ mod tests {
             );
             replace_floor(raised);
             replace_floor(previous);
+            assert_eq!(FLOOR.with(Cell::get), floor);
+        })
+        .expect("spawn");
+    }
+
+    /// Closing a reserve that a host floor already stands above leaves that floor raised by
+    /// one opened after it, whichever closes first.
+    #[test]
+    fn a_host_floor_keeps_a_newer_reserve_when_an_older_one_closes() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let host = floor + 65536;
+            let older = reserve(4096);
+            let old = replace_floor(host);
+            let newer = reserve(4096);
+            assert_eq!(FLOOR.with(Cell::get), host + 4096);
+            drop(older);
+            assert_eq!(
+                FLOOR.with(Cell::get),
+                host + 4096,
+                "the newer reserve is open"
+            );
+            replace_floor(old);
+            assert_eq!(FLOOR.with(Cell::get), floor + 4096);
+            drop(newer);
             assert_eq!(FLOOR.with(Cell::get), floor);
         })
         .expect("spawn");
