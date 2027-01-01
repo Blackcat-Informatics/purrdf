@@ -442,7 +442,7 @@ pub fn replace_floor(floor: usize) -> usize {
             if reserved() == 0 {
                 base.set(Base::Unknown);
             }
-        } else if floor <= SATURATED_FLOOR
+        } else if (floor < SATURATED_FLOOR || (floor == SATURATED_FLOOR && reserved() == 0))
             && !saturated
             // A floor below what is reserved is not this computation's raised floor: the
             // base stays, and is in force again once the replaced floor is put back.
@@ -839,6 +839,10 @@ fn refresh(sp: usize) -> Result<usize, FloorError> {
     // An installed base is the host's floor, raised by the open reserves. It is
     // authoritative: a physical read could only widen it, so none is made.
     if matches!(BASE.with(Cell::get), Base::Installed(_)) {
+        // Only the unknown marker is resolved here; an installed floor is authoritative.
+        if FLOOR.with(Cell::get) != UNKNOWN {
+            return Ok(0);
+        }
         let floor = effective_floor();
         FLOOR.with(|cell| cell.set(floor));
         return Ok(sp.saturating_sub(floor));
@@ -1225,6 +1229,27 @@ mod tests {
             let inner = replace_floor(reserved_bytes + 1);
             replace_floor(inner);
             replace_floor(outer);
+            drop(kept);
+            assert_eq!(FLOOR.with(Cell::get), floor);
+            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
+        })
+        .expect("spawn");
+    }
+
+    /// The saturation point installed over an open small reserve keeps the installed base,
+    /// so the reserve's drop restores the floor the host installed.
+    #[test]
+    fn a_saturation_point_over_a_small_reserve_keeps_the_installed_base() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let kept = reserve(4096);
+            let previous = replace_floor(SATURATED_FLOOR);
+            assert_eq!(
+                remaining(),
+                0,
+                "the saturation point leaves nothing above it"
+            );
+            replace_floor(previous);
             drop(kept);
             assert_eq!(FLOOR.with(Cell::get), floor);
             assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
