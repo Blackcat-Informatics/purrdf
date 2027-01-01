@@ -435,7 +435,7 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 /// [`replace_context`].
 pub fn replace_floor(floor: usize) -> usize {
     BASE.with(|base| {
-        let saturated = FLOOR.with(Cell::get) == SATURATED_FLOOR;
+        let saturated = reserved() != 0 && FLOOR.with(Cell::get) == SATURATED_FLOOR;
         if floor == UNKNOWN {
             if reserved() == 0 {
                 base.set(Base::Unknown);
@@ -1207,6 +1207,22 @@ mod tests {
             assert!(is_low(), "8 KiB is inside the margin");
             assert_eq!(replace_floor(original), sp - 8192);
             assert!(!is_low(), "the thread's own floor is back");
+        })
+        .expect("spawn");
+    }
+
+    /// A host that installs the saturation point with no reserve open still sets the base, so
+    /// a floor it installs next is the one a later reserve raises.
+    #[test]
+    fn a_saturation_point_with_no_reserve_open_sets_the_base() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let previous = replace_floor(SATURATED_FLOOR);
+            let raised = replace_floor(floor + 4096);
+            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor + 4096));
+            replace_floor(raised);
+            replace_floor(previous);
+            assert_eq!(FLOOR.with(Cell::get), floor);
         })
         .expect("spawn");
     }
