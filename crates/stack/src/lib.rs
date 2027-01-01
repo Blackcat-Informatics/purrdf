@@ -226,8 +226,8 @@ enum WalkState {
         refusal: WalkRefusal,
         /// The floor the refusal replaced: [`EXHAUSTED`] when an outer one was latched.
         floor: usize,
-        /// The unreserved floor to put back when the scope closes, whatever a host
-        /// installed and put back in the meantime.
+        /// The unreserved floor to put back when the scope closes with the refusal still
+        /// installed, whatever a host installed and put back in the meantime.
         base: Base,
     },
 }
@@ -425,7 +425,9 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 /// The value returned may be the "not yet read" marker, which is a valid value to put
 /// back: the next measurement reads the floor again. To make a native floor
 /// authoritative even when the frame is below it, install a context created
-/// by [`Context::on_floor`] with [`replace_context`].
+/// by [`Context::on_floor`] with [`replace_context`]. A host that runs a computation on
+/// another stack while a [`reserve`] or a [`walk`] scope is open switches with
+/// [`replace_context`] too: a floor alone carries neither.
 pub fn replace_floor(floor: usize) -> usize {
     BASE.with(|base| {
         if floor == UNKNOWN {
@@ -715,15 +717,15 @@ pub fn walk_with_cause<T>(body: impl FnOnce() -> T) -> Result<T, WalkRefusal> {
     impl Drop for Close {
         fn drop(&mut self) {
             let inner = WALK.with(|state| state.replace(self.0));
-            if let WalkState::Refused { floor, base, .. } = inner {
+            // A floor installed over the refusal since then is the one in force.
+            if let WalkState::Refused { floor, base, .. } = inner
+                && FLOOR.with(Cell::get) == EXHAUSTED
+            {
                 BASE.with(|cell| cell.set(base));
                 // An outer refusal was latched before this scope's own, and stays so.
-                let floor = if floor == EXHAUSTED {
-                    EXHAUSTED
-                } else {
-                    effective_floor()
-                };
-                FLOOR.with(|cell| cell.set(floor));
+                if floor != EXHAUSTED {
+                    FLOOR.with(|cell| cell.set(effective_floor()));
+                }
             }
         }
     }
@@ -1411,6 +1413,15 @@ mod tests {
         });
         assert_eq!(refused, Err("interrupted walk"));
         assert_eq!(replace_floor(floor), low);
+        restored();
+
+        // A refusal latched on another floor does not replace the one put back after it.
+        let refused = walk(|| {
+            let own = replace_floor(low);
+            assert!(walk_is_low("walk on another floor"));
+            assert_eq!(replace_floor(own), EXHAUSTED);
+        });
+        assert_eq!(refused, Err("walk on another floor"));
         restored();
 
         // A sum that lands on a marker is a floor like any other.
