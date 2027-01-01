@@ -670,8 +670,10 @@ impl Drop for Reserve {
         RESERVED.with(|reserved| reserved.set(reserved.get().saturating_sub(bytes)));
         // Keep a latched refusal. The walk that owns it restores the floor from the
         // reserve total that stands when it closes.
+        // A latched refusal and the unknown marker stay as they are: the next measurement
+        // reads the floor again, from the base the walk or the reserve kept.
         FLOOR.with(|cell| {
-            if cell.get() != EXHAUSTED {
+            if cell.get() != EXHAUSTED && cell.get() != UNKNOWN {
                 cell.set(effective_floor());
             }
         });
@@ -827,10 +829,12 @@ fn check_margin_cold(sp: usize) -> Result<(), MarginRefusal> {
 /// the [`FloorError`] when it cannot be read, caching nothing.
 #[cfg(not(target_arch = "wasm32"))]
 fn refresh(sp: usize) -> Result<usize, FloorError> {
-    // The frame is below the context's effective floor, including its reserves.
-    // A physical read could find a larger mapping and widen that floor.
+    // An installed base is the host's floor, raised by the open reserves. It is
+    // authoritative: a physical read could only widen it, so none is made.
     if matches!(BASE.with(Cell::get), Base::Installed(_)) {
-        return Ok(0);
+        let floor = effective_floor();
+        FLOOR.with(|cell| cell.set(floor));
+        return Ok(sp.saturating_sub(floor));
     }
     // `platform::stack_floor` reads the thread's bounds directly from the operating
     // system rather than from any particular frame, so — unlike a floor derived from a
@@ -1202,8 +1206,6 @@ mod tests {
         .expect("spawn");
     }
 
-    /// While [`EXHAUSTED`] is installed nothing is left, whatever the stack pointer, and
-    /// putting the previous floor back restores the measurement.
     /// Putting back the unknown marker over a saturated reserve keeps the installed base, so
     /// the reserve's drop restores the floor the host installed.
     #[test]
@@ -1220,6 +1222,29 @@ mod tests {
         .expect("spawn");
     }
 
+    /// While a small reserve is open over the unknown marker, measurement still runs from the
+    /// installed base, raised by the reserve, and does not report the stack as spent.
+    #[test]
+    fn a_marker_over_a_small_reserve_measures_from_the_installed_base() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let kept = reserve(4096);
+            let previous = replace_floor(UNKNOWN);
+            assert!(
+                remaining() > 1024 * 1024,
+                "{} bytes left over an installed base",
+                remaining()
+            );
+            // The measurement cached the refreshed floor, so the marker is not what comes back.
+            replace_floor(previous);
+            drop(kept);
+            assert_eq!(FLOOR.with(Cell::get), floor);
+        })
+        .expect("spawn");
+    }
+
+    /// While [`EXHAUSTED`] is installed nothing is left, whatever the stack pointer, and
+    /// putting the previous floor back restores the measurement.
     #[test]
     fn the_exhausted_floor_leaves_nothing() {
         on_stack(1024 * 1024, || {
