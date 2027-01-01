@@ -195,9 +195,9 @@ pub const LEDGER: &[ThreadLocal] = &[
     },
     ThreadLocal {
         file: "crates/stack/src/lib.rs",
-        name: "INSTALLED_FLOOR",
-        safety: Safety::NotCompiledIn,
-        reason: "Tracks a native context's floor separately from operating-system bounds. The declaration is excluded on wasm32, so asynchronous jobs cannot see it.",
+        name: "BASE",
+        safety: Safety::Swapped,
+        reason: STACK_CONTEXT,
     },
     ThreadLocal {
         file: "crates/stack/src/lib.rs",
@@ -689,7 +689,7 @@ mod tests {
     }
 
     /// The swapped entries are exactly the statics of the two contexts `JobAmbient` moves:
-    /// the five of `purrdf_stack::Context` and the eleven of the SHACL `AmbientContext`.
+    /// the six of `purrdf_stack::Context` and the eleven of the SHACL `AmbientContext`.
     #[test]
     fn the_swapped_entries_are_the_two_contexts() {
         let swapped: Vec<_> = LEDGER
@@ -703,7 +703,7 @@ mod tests {
                 .iter()
                 .filter(|file| **file == "crates/stack/src/lib.rs")
                 .count(),
-            5
+            6
         );
         assert_eq!(
             swapped
