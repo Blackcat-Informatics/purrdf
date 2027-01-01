@@ -442,7 +442,7 @@ pub fn replace_floor(floor: usize) -> usize {
             if reserved() == 0 {
                 base.set(Base::Unknown);
             }
-        } else if floor < SATURATED_FLOOR
+        } else if floor <= SATURATED_FLOOR
             && !saturated
             // A floor below what is reserved is not this computation's raised floor: the
             // base stays, and is in force again once the replaced floor is put back.
@@ -1239,6 +1239,11 @@ mod tests {
         on_stack(2 * 1024 * 1024, || {
             let floor = FLOOR.with(Cell::get);
             let previous = replace_floor(SATURATED_FLOOR);
+            assert_eq!(
+                remaining(),
+                0,
+                "the saturation point leaves nothing above it"
+            );
             let raised = replace_floor(floor + 4096);
             assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor + 4096));
             replace_floor(raised);
