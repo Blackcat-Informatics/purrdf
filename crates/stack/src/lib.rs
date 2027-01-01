@@ -226,6 +226,8 @@ enum WalkState {
         refusal: WalkRefusal,
         /// The floor the refusal replaced: [`EXHAUSTED`] when an outer one was latched.
         floor: usize,
+        /// The floor derived from the base and the open reserves when the refusal latched.
+        derived: usize,
         /// The unreserved floor to put back when the scope closes with the refusal still
         /// installed, whatever a host installed and put back in the meantime.
         base: Base,
@@ -692,10 +694,9 @@ impl Drop for Reserve {
         let before = effective_floor();
         RESERVED.with(|reserved| reserved.set(reserved.get().saturating_sub(bytes)));
         let after = effective_floor();
-        // Keep a latched refusal. The walk that owns it restores the floor from the
-        // reserve total that stands when it closes.
-        // A latched refusal and the unknown marker stay as they are: the next measurement
-        // reads the floor again, from the base the walk or the reserve kept.
+        // A latched refusal stays: the walk that owns it restores the floor from the reserve
+        // total that stands when it closes. The unknown marker stays too: the next
+        // measurement reads the floor again, from the base the reserve kept.
         FLOOR.with(|cell| {
             if cell.get() != EXHAUSTED && cell.get() != UNKNOWN {
                 cell.set(moved_floor(cell.get(), before, after));
@@ -749,13 +750,18 @@ pub fn walk_with_cause<T>(body: impl FnOnce() -> T) -> Result<T, WalkRefusal> {
         fn drop(&mut self) {
             let inner = WALK.with(|state| state.replace(self.0));
             // A floor installed over the refusal since then is the one in force.
-            if let WalkState::Refused { floor, base, .. } = inner
+            if let WalkState::Refused {
+                floor,
+                derived,
+                base,
+                ..
+            } = inner
                 && FLOOR.with(Cell::get) == EXHAUSTED
             {
                 BASE.with(|cell| cell.set(base));
                 // An outer refusal was latched before this scope's own, and stays so.
                 if floor != EXHAUSTED {
-                    FLOOR.with(|cell| cell.set(effective_floor()));
+                    FLOOR.with(|cell| cell.set(moved_floor(floor, derived, effective_floor())));
                 }
             }
         }
@@ -801,6 +807,7 @@ fn walk_refuse(refusal: WalkRefusal) -> bool {
             state.set(WalkState::Refused {
                 refusal,
                 floor,
+                derived: effective_floor(),
                 base,
             });
             true
@@ -1297,6 +1304,26 @@ mod tests {
             );
             replace_floor(old);
             drop(outer);
+            assert_eq!(FLOOR.with(Cell::get), floor);
+            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
+        })
+        .expect("spawn");
+    }
+
+    /// A walk that refuses under an installed saturation point puts the point back when it
+    /// closes, not the lower floor the open reserve derives.
+    #[test]
+    fn a_walk_refused_under_an_installed_saturation_point_keeps_it() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let kept = reserve(4096);
+            let old = replace_floor(usize::MAX - 2);
+            assert_eq!(walk(|| walk_is_low("a level")), Err("a level"));
+            assert_eq!(FLOOR.with(Cell::get), usize::MAX - 2);
+            assert!(is_low(), "the installed point survives the walk's close");
+            replace_floor(old);
+            assert!(!is_low(), "the floor put back leaves room");
+            drop(kept);
             assert_eq!(FLOOR.with(Cell::get), floor);
             assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
         })
