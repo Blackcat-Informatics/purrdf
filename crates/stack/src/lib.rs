@@ -429,14 +429,19 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 /// authoritative even when the frame is below it, install a context created
 /// by [`Context::on_floor`] with [`replace_context`]. A host that runs a computation on
 /// another stack while a [`reserve`] or a [`walk`] scope is open switches with
-/// [`replace_context`] too: a floor alone carries neither.
+/// [`replace_context`] too: a floor alone carries neither. While the floor is saturated
+/// by a [`reserve`], the base is kept for the same reason as the marker: the saturated value
+/// returned here cannot rebuild it, so a host that switches under such a reserve uses
+/// [`replace_context`].
 pub fn replace_floor(floor: usize) -> usize {
     BASE.with(|base| {
+        let saturated = FLOOR.with(Cell::get) == SATURATED_FLOOR;
         if floor == UNKNOWN {
             if reserved() == 0 {
                 base.set(Base::Unknown);
             }
         } else if floor < SATURATED_FLOOR
+            && !saturated
             // A floor below what is reserved is not this computation's raised floor: the
             // base stays, and is in force again once the replaced floor is put back.
             && let Some(real) = floor.checked_sub(reserved())
@@ -1202,6 +1207,22 @@ mod tests {
             assert!(is_low(), "8 KiB is inside the margin");
             assert_eq!(replace_floor(original), sp - 8192);
             assert!(!is_low(), "the thread's own floor is back");
+        })
+        .expect("spawn");
+    }
+
+    /// A saturated floor put back by a host keeps the installed base, so the reserve's drop
+    /// restores the floor the host installed rather than a zero base.
+    #[test]
+    fn a_saturated_floor_round_trip_keeps_the_installed_base() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let kept = reserve(usize::MAX - floor);
+            let old = replace_floor(usize::MAX - floor);
+            assert_eq!(replace_floor(old), usize::MAX - floor);
+            drop(kept);
+            assert_eq!(FLOOR.with(Cell::get), floor);
+            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
         })
         .expect("spawn");
     }
