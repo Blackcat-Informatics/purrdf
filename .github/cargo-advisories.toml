@@ -5,3 +5,5 @@
 db-urls = ["https://github.com/RustSec/advisory-db"]
 disable-yank-checking = false
 yanked = "deny"
+# The scanner's own default covers direct dependencies only.
+unmaintained = "all"

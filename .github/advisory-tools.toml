@@ -21,7 +21,7 @@
 key = "cargo-deny-runtime"
 ecosystem = "crates.io"
 package = "cargo-deny"
-version = "0.20.2"
+version = "0.22.3"
 
 [[tool]]
 key = "mdbook"

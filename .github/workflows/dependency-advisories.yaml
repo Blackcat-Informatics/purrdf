@@ -20,9 +20,9 @@ permissions:
   contents: read
 
 env:
-  RUSTSEC_REVISION: bc59f0e1a3b483937cc168f612e1fee83e0216ec
+  RUSTSEC_REVISION: 2c08579b19db877c22036ec4984dbabc8351daa2
   RUSTSEC_CHECKOUT: .advisory-input/advisory-dbs/advisory-db-3157b0e258782691
-  GHSA_REVISION: a4c87c3e34bc25f63fa1401aaafc7826e2e08c5d
+  GHSA_REVISION: 1ef2f082fb15efd85e18710b4162f681bd4a122f
   GHSA_CHECKOUT: .advisory-input/github-advisory-database
 
 jobs:
@@ -230,13 +230,29 @@ jobs:
             cargo-deny --locked --offline --all-features --workspace --format json \
                 --manifest-path "$manifest" --metadata-path "$metadata" --config "$PWD/.github/cargo-advisories.toml" \
                 check --audit-compatible-output -D index-failure advisories \
-                > "$report/rustsec.json" 2> "$report/cargo-deny.jsonl" || true
+                > "$report/rustsec.raw.json" 2> "$report/cargo-deny.jsonl" || true
+            # cargo-deny 0.22 writes one audit-compatible document per matched advisory and
+            # none when nothing matches, so the summary record is what shows the check ran.
+            # Each document repeats the entries of the ones before it. The gate reads one
+            # document, so the distinct entries are merged into it. Every advisory, package
+            # and version that the log names, one per graph of each vulnerability diagnostic,
+            # must be among them; a diagnostic without a graph names none and is refused.
             if ! jq -es 'all(.[]; .fields.level != "ERROR" and
-                  (.fields.severity != "error" or .fields.code == "vulnerability" or .fields.code == "yanked"))' \
+                  (.fields.severity != "error" or .fields.code == "vulnerability" or .fields.code == "yanked"))
+                and any(.[]; .type == "summary" and (.fields.advisories | type == "object"))' \
                     "$report/cargo-deny.jsonl" > /dev/null ||
-                ! jq -es 'length == 1 and (.[0] |
-                  .lockfile["dependency-count"] > 0 and .settings.ignore == [] and
-                  (.vulnerabilities | type == "array"))' "$report/rustsec.json" > /dev/null ||
+                ! jq -es 'all(.[]; .settings.ignore == [] and (.vulnerabilities | type == "array"))' \
+                    "$report/rustsec.raw.json" > /dev/null ||
+                ! jq -es '{vulnerabilities: ([.[] | .vulnerabilities[]]
+                    | unique_by([.advisory.id, .package.name, .package.version]))}' \
+                    "$report/rustsec.raw.json" > "$report/rustsec.json" ||
+                ! jq -es --slurpfile merged "$report/rustsec.json" '
+                    [.[] | select(.fields.code == "vulnerability") as $d
+                      | ($d.fields.graphs | if length == 0 then [null] else . end)[]
+                      | [$d.fields.advisory.id, .Krate.name, .Krate.version]]
+                    - [$merged[0].vulnerabilities[]
+                      | [.advisory.id, .package.name, .package.version]] == []' \
+                    "$report/cargo-deny.jsonl" > /dev/null ||
                 ! test -s "$report/registry-versions.jsonl"; then
               echo "::error::The Cargo advisory scan of $lock did not complete. See the retained Cargo diagnostics."
               failed=1

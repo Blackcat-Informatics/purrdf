@@ -3,6 +3,9 @@
 
 //! The deterministic scale-corpus generator.
 //!
+//! [`write_claim_row`] emits reified claims and annotations. The mixed
+//! profile described below uses [`write_row`].
+//!
 //! Capacity claims need a corpus a single trick cannot flatter: a generator
 //! that mints only `…/e/{n}` hands the dictionary a front-coder's dream and
 //! proves nothing. Every IRI here is minted **purely from its index** under a
@@ -631,6 +634,64 @@ use purrdf_iri::vocab::rdf::REIFIES as RDF_REIFIES;
 /// The XML Schema datatype namespace — again W3C standard vocabulary, used as
 /// the specs require.
 use purrdf_xsd::datatype::XSD_NS as XSD_NAMESPACE;
+
+/// Number of N-Quads lines in a complete reified claim.
+pub const CLAIM_ROWS: u64 = 8;
+
+/// Append one default-graph line of the claims profile by global row index.
+/// Each group of eight starts with a triple term and carries seven annotations.
+/// A shard may start inside a group. Concatenate shards before loading them.
+pub fn write_claim_row(out: &mut String, spec: &CorpusSpec, slot: u64) {
+    const BASE: &str = "https://example.org/";
+    let claim = slot / CLAIM_ROWS;
+    let seed = spec.seed;
+    let _ = write!(out, "<{BASE}claim/{claim}> ");
+    let row = slot % CLAIM_ROWS;
+    match row {
+        0 => {
+            let _ = write!(out, "<{RDF_REIFIES}> <<( <");
+            write_entity_iri(
+                out,
+                seed,
+                skewed_entity(seed, tags::SUBJECT, claim, spec.iris),
+            );
+            let predicate = match draw(seed, tags::PREDICATE, claim) % 10 {
+                0..=6 => "from",
+                7 | 8 => "to",
+                _ => "mentions",
+            };
+            let _ = write!(out, "> <{BASE}{predicate}> <");
+            write_entity_iri(
+                out,
+                seed,
+                skewed_entity(seed, tags::OBJECT, claim, spec.iris),
+            );
+            out.push_str("> )>>");
+        }
+        1 | 2 => {
+            let (field, tag, count) = if row == 1 {
+                ("standpoint", tags::GRAPH_MEMBER, 16)
+            } else {
+                ("producer", tags::GRAPH_ID, 256)
+            };
+            let id = skewed_entity(seed, tag, claim, count);
+            let _ = write!(out, "<{BASE}{field}> <{BASE}{field}/{id}>");
+        }
+        _ => {
+            // Integer ticks keep range filters exact. Intervals are half open.
+            let start = draw(seed, tags::LITERAL, claim) % 1_000_000;
+            let (field, value) = match row {
+                3 => ("validFrom", start),
+                4 => ("validUntil", start + 10_000),
+                5 => ("observed", start + 1),
+                6 => ("recorded", start + 2),
+                _ => ("confidence", draw(seed, tags::REIFIER, claim) % 1001),
+            };
+            let _ = write!(out, "<{BASE}{field}> \"{value}\"^^<{XSD_NAMESPACE}integer>");
+        }
+    }
+    out.push_str(" .\n");
+}
 
 /// The datatypes typed-literal rows cycle over, as local names under
 /// [`XSD_NAMESPACE`]. Positions here are the arms of [`write_typed_literal`].

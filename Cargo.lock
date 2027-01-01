@@ -334,6 +334,7 @@ dependencies = [
  "purrdf-sparql-results",
  "purrdf-testkit",
  "purrdf-xsd",
+ "thin-rust-alloc-probe",
  "thin-rust-error",
 ]
 
