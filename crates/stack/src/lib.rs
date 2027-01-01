@@ -1236,6 +1236,28 @@ mod tests {
         .expect("spawn");
     }
 
+    /// Installing the saturation point under an open reserve and restoring the floor it
+    /// returned leaves the installed base as it was, so the drop restores that base.
+    #[test]
+    fn a_saturation_point_under_a_reserve_restores_the_base_it_found() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let kept = reserve(4096);
+            let returned = replace_floor(SATURATED_FLOOR);
+            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
+            assert_eq!(
+                remaining(),
+                0,
+                "the installed saturation point leaves nothing above it"
+            );
+            replace_floor(returned);
+            drop(kept);
+            assert_eq!(FLOOR.with(Cell::get), floor);
+            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
+        })
+        .expect("spawn");
+    }
+
     /// A saturation-point round trip over a one-byte reserve restores the installed base, so
     /// the reserve's drop installs the floor the host installed.
     #[test]
