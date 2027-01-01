@@ -227,12 +227,12 @@ thread_local! {
     /// The bytes the open [`reserve`] scopes keep above the stack's real floor: `FLOOR`
     /// is the real floor raised by this much, and a floor read again is raised by it too.
     /// [`WIDENED`] is part of it.
-    static RESERVED: Cell<usize> = const { Cell::new(0) };
+    static RESERVED: Cell<u128> = const { Cell::new(0) };
     /// How many [`reserve`] scopes are open in the running context.
     static SCOPES: Cell<usize> = const { Cell::new(0) };
     /// The bytes [`widen`] added to the open scopes, given back when the outermost of
     /// them closes.
-    static WIDENED: Cell<usize> = const { Cell::new(0) };
+    static WIDENED: Cell<u128> = const { Cell::new(0) };
     /// Makes this thread's floor reads fail, as a refused operating-system call does.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     static READ_FAILS: Cell<bool> = const { Cell::new(false) };
@@ -242,10 +242,9 @@ thread_local! {
 /// even when its previous value was clamped or masked by an outer refusal.
 #[cfg(not(target_arch = "wasm32"))]
 fn installed_effective_floor() -> Option<usize> {
-    INSTALLED_FLOOR.with(Cell::get).map(|base| {
-        base.saturating_add(RESERVED.with(Cell::get))
-            .min(SATURATED_FLOOR)
-    })
+    INSTALLED_FLOOR
+        .with(Cell::get)
+        .map(|base| base.saturating_add(reserved_bytes()).min(SATURATED_FLOOR))
 }
 
 /// The current stack pointer, as the address of a local of the calling frame.
@@ -409,7 +408,7 @@ pub fn replace_floor(floor: usize) -> usize {
         if floor == UNKNOWN {
             installed.set(None);
         } else if floor < SATURATED_FLOOR && installed.get().is_some() {
-            installed.set(Some(floor.saturating_sub(RESERVED.with(Cell::get))));
+            installed.set(Some(floor.saturating_sub(reserved_bytes())));
         }
     });
     FLOOR.with(|cell| cell.replace(floor))
@@ -432,11 +431,11 @@ pub struct Context {
     /// The walk-scope state.
     walk: WalkState,
     /// The bytes the context's open [`reserve`] scopes keep above its real floor.
-    reserved: usize,
+    reserved: u128,
     /// How many [`reserve`] scopes the context has open.
     scopes: usize,
     /// The bytes [`widen`] added to the context's open scopes.
-    widened: usize,
+    widened: u128,
 }
 
 impl Context {
@@ -519,7 +518,7 @@ pub fn reserve(bytes: usize) -> Reserve {
         raised
     };
     FLOOR.with(|cell| cell.set(raised));
-    RESERVED.with(|reserved| reserved.set(reserved.get() + bytes));
+    RESERVED.with(|reserved| reserved.set(reserved.get() + bytes as u128));
     SCOPES.with(|scopes| scopes.set(scopes.get() + 1));
     Reserve {
         bytes,
@@ -563,8 +562,8 @@ pub fn widen(bytes: usize) -> bool {
         return false;
     }
     FLOOR.with(|cell| cell.set(raised));
-    RESERVED.with(|reserved| reserved.set(reserved.get() + bytes));
-    WIDENED.with(|widened| widened.set(widened.get() + bytes));
+    RESERVED.with(|reserved| reserved.set(reserved.get() + bytes as u128));
+    WIDENED.with(|widened| widened.set(widened.get() + bytes as u128));
     true
 }
 
@@ -572,7 +571,13 @@ pub fn widen(bytes: usize) -> bool {
 /// real floor, [`widen`]ed bytes included: `0` when none is open.
 #[must_use]
 pub fn reserved() -> usize {
-    RESERVED.with(Cell::get)
+    reserved_bytes()
+}
+
+/// The open reserve total, clamped to `usize`. A total above `usize::MAX` is kept exactly
+/// in the cell; every margin check reads it as `usize::MAX`, which refuses as it should.
+fn reserved_bytes() -> usize {
+    usize::try_from(RESERVED.with(Cell::get)).unwrap_or(usize::MAX)
 }
 
 /// Whether the running computation has a [`reserve`] scope open — whether [`widen`] has
@@ -627,14 +632,16 @@ impl Drop for Reserve {
             open == 0
         });
         let bytes = if outermost {
-            self.bytes + WIDENED.with(|widened| widened.replace(0))
+            self.bytes as u128 + WIDENED.with(|widened| widened.replace(0))
         } else {
-            self.bytes
+            self.bytes as u128
         };
         if bytes == 0 {
             return;
         }
         RESERVED.with(|reserved| reserved.set(reserved.get().saturating_sub(bytes)));
+        // The floor is a real address, so its lowering is clamped like every floor sum.
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(restored) = installed_effective_floor() {
             // Keep an outer refusal latched. The walk that owns it restores
@@ -823,7 +830,7 @@ fn refresh(sp: usize) -> Result<usize, FloorError> {
         });
     }
     // What the open reserves keep is above the real floor.
-    let floor = platform::stack_floor()?.saturating_add(RESERVED.with(Cell::get));
+    let floor = platform::stack_floor()?.saturating_add(reserved_bytes());
     FLOOR.with(|cell| cell.set(floor));
     Ok(sp.saturating_sub(floor))
 }
@@ -852,7 +859,7 @@ const DEFAULT_FLOOR: usize = 0;
 #[cfg(target_arch = "wasm32")]
 fn refresh(sp: usize) -> Result<usize, FloorError> {
     if FLOOR.with(Cell::get) == UNKNOWN {
-        let floor = DEFAULT_FLOOR + RESERVED.with(Cell::get);
+        let floor = DEFAULT_FLOOR.saturating_add(reserved_bytes());
         FLOOR.with(|cell| cell.set(floor));
         return Ok(sp.saturating_sub(floor));
     }
@@ -1331,6 +1338,70 @@ mod tests {
             );
         })
         .expect("spawn");
+    }
+
+    /// The reserve total is exact at the maximum: a nested reserve of one byte that is
+    /// dropped leaves the outer reserve of `usize::MAX` in force, and dropping it restores
+    /// the floor and a total of zero.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "netbsd",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "macos",
+        target_os = "ios",
+        windows,
+    ))]
+    #[test]
+    fn a_reserve_total_at_the_maximum_is_exact() {
+        on_stack(4 * 1024 * 1024, || {
+            let before = remaining();
+            let outer = reserve(usize::MAX);
+            let inner = reserve(1);
+            drop(inner);
+            assert_eq!(reserved(), usize::MAX);
+            assert!(is_low(), "the outer reserve must still refuse every check");
+            drop(outer);
+            assert_eq!(reserved(), 0);
+            assert!(
+                (before - 1024..before + 1024).contains(&remaining()),
+                "{before} bytes before, {} after both reserves are dropped",
+                remaining()
+            );
+        })
+        .expect("spawn");
+    }
+
+    /// The same sequence on an installed floor: the maximum total is exact there too, and
+    /// dropping the outer reserve restores the installed floor.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_installed_floor_reserve_total_at_the_maximum_is_exact() {
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let installed = stack_pointer() - 512 * 1024;
+                let native = replace_context(Context::on_floor(installed));
+                let before = remaining();
+                let outer = reserve(usize::MAX);
+                let inner = reserve(1);
+                drop(inner);
+                assert_eq!(reserved(), usize::MAX);
+                assert!(is_low(), "the outer reserve must still refuse every check");
+                drop(outer);
+                assert_eq!(reserved(), 0);
+                assert!(
+                    (before - 1024..before + 1024).contains(&remaining()),
+                    "{before} bytes before, {} after both reserves are dropped",
+                    remaining()
+                );
+                replace_context(native);
+            })
+            .expect("spawn")
+            .join()
+            .expect("the installed-floor case runs to completion");
     }
 
     /// A floor read again inside a reserve — a native thread whose frame is found below
