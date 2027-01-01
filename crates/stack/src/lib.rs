@@ -226,6 +226,9 @@ enum WalkState {
         refusal: WalkRefusal,
         /// The floor the refusal replaced: [`EXHAUSTED`] when an outer one was latched.
         floor: usize,
+        /// The unreserved floor to put back when the scope closes, whatever a host
+        /// installed and put back in the meantime.
+        base: Base,
     },
 }
 
@@ -422,15 +425,16 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 /// The value returned may be the "not yet read" marker, which is a valid value to put
 /// back: the next measurement reads the floor again. To make a native floor
 /// authoritative even when the frame is below it, install a context created
-/// by [`Context::on_floor`] with [`replace_context`]. A host that switches stacks while
-/// a [`reserve`] is open switches with [`replace_context`] too: a floor alone does not
-/// carry what is reserved above it.
+/// by [`Context::on_floor`] with [`replace_context`].
 pub fn replace_floor(floor: usize) -> usize {
     BASE.with(|base| {
         if floor == UNKNOWN {
             base.set(Base::Unknown);
-        } else if floor < SATURATED_FLOOR {
-            let real = floor.saturating_sub(reserved());
+        } else if floor < SATURATED_FLOOR
+            // A floor below what is reserved is not this computation's raised floor: the
+            // base stays, and is in force again once the replaced floor is put back.
+            && let Some(real) = floor.checked_sub(reserved())
+        {
             #[cfg(not(target_arch = "wasm32"))]
             base.set(match base.get() {
                 Base::Installed(_) => Base::Installed(real),
@@ -711,7 +715,8 @@ pub fn walk_with_cause<T>(body: impl FnOnce() -> T) -> Result<T, WalkRefusal> {
     impl Drop for Close {
         fn drop(&mut self) {
             let inner = WALK.with(|state| state.replace(self.0));
-            if let WalkState::Refused { floor, .. } = inner {
+            if let WalkState::Refused { floor, base, .. } = inner {
+                BASE.with(|cell| cell.set(base));
                 // An outer refusal was latched before this scope's own, and stays so.
                 let floor = if floor == EXHAUSTED {
                     EXHAUSTED
@@ -759,7 +764,12 @@ fn walk_refuse(refusal: WalkRefusal) -> bool {
         WalkState::Unscoped => false,
         WalkState::Scoped(_) => {
             let floor = replace_floor(EXHAUSTED);
-            state.set(WalkState::Refused { refusal, floor });
+            let base = BASE.with(Cell::get);
+            state.set(WalkState::Refused {
+                refusal,
+                floor,
+                base,
+            });
             true
         }
         WalkState::Refused { .. } => true,
@@ -1380,6 +1390,27 @@ mod tests {
         assert_eq!(refused, Err("nested walk"));
         assert!(is_low(), "the outer reserve still refuses every check");
         drop(outer);
+        restored();
+
+        // A floor replaced and put back changes nothing, over a saturated reserve ...
+        let kept = reserve(usize::MAX);
+        let raised = replace_floor(1);
+        assert_eq!(replace_floor(raised), 1);
+        drop(kept);
+        restored();
+
+        // ... and over a latched refusal: the scope still closes on the floor it replaced.
+        // Half the margin is room for every frame of the walk, so the floor is not read again.
+        let low = stack_pointer() - MARGIN_BYTES / 2;
+        assert_eq!(replace_floor(low), floor);
+        let refused = walk(|| {
+            assert!(walk_is_low("interrupted walk"));
+            let latched = replace_floor(1);
+            assert_eq!(latched, EXHAUSTED);
+            replace_floor(latched);
+        });
+        assert_eq!(refused, Err("interrupted walk"));
+        assert_eq!(replace_floor(floor), low);
         restored();
 
         // A sum that lands on a marker is a floor like any other.
