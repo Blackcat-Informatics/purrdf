@@ -691,7 +691,8 @@ impl Drop for Reserve {
 /// placeholder it left — a later level could trip an internal consistency assertion on a
 /// tree it half-built — so the refusal also replaces the running context's floor with
 /// [`EXHAUSTED`]: every check in that context, in every walk, then refuses at once, and the walk unwinds to this scope level by level
-/// without doing any more work. The real floor is put back when the scope closes.
+/// without doing any more work. The real floor is put back when the scope closes, unless a
+/// host installed another one over the refusal since then.
 ///
 /// Scopes nest: the enclosing scope's state (and, after a refusal, the floor) is put back
 /// when this one closes, even when `body` unwinds. They nest *per context*: a host that
