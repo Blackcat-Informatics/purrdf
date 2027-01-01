@@ -435,7 +435,9 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 /// [`replace_context`].
 pub fn replace_floor(floor: usize) -> usize {
     BASE.with(|base| {
-        let saturated = reserved() != 0 && FLOOR.with(Cell::get) == SATURATED_FLOOR;
+        // Saturation is read from the retained base and the open reserve total, not from the
+        // floor in place: a temporary floor installed over a saturated one hides it.
+        let saturated = reserved() != 0 && base.get().raised_by(reserved()) == SATURATED_FLOOR;
         if floor == UNKNOWN {
             if reserved() == 0 {
                 base.set(Base::Unknown);
@@ -1207,6 +1209,25 @@ mod tests {
             assert!(is_low(), "8 KiB is inside the margin");
             assert_eq!(replace_floor(original), sp - 8192);
             assert!(!is_low(), "the thread's own floor is back");
+        })
+        .expect("spawn");
+    }
+
+    /// Nested replacements over a saturated reserve, each hiding the saturation in place, keep
+    /// the installed base: the drop restores the floor the host installed.
+    #[test]
+    fn a_nested_saturated_round_trip_keeps_the_installed_base() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let reserved_bytes = usize::MAX - floor;
+            let kept = reserve(reserved_bytes);
+            let outer = replace_floor(reserved_bytes);
+            let inner = replace_floor(reserved_bytes + 1);
+            replace_floor(inner);
+            replace_floor(outer);
+            drop(kept);
+            assert_eq!(FLOOR.with(Cell::get), floor);
+            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
         })
         .expect("spawn");
     }
