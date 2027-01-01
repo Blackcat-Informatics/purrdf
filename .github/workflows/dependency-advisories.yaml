@@ -235,8 +235,8 @@ jobs:
             # none when nothing matches, so the summary record is what shows the check ran.
             # Each document repeats the entries of the ones before it. The gate reads one
             # document, so the distinct entries are merged into it. Every advisory, package
-            # and version that the log names, one per graph of each diagnostic, must be
-            # among them.
+            # and version that the log names, one per graph of each vulnerability diagnostic,
+            # must be among them; a diagnostic without a graph names none and is refused.
             if ! jq -es 'all(.[]; .fields.level != "ERROR" and
                   (.fields.severity != "error" or .fields.code == "vulnerability" or .fields.code == "yanked"))
                 and any(.[]; .type == "summary" and (.fields.advisories | type == "object"))' \
@@ -248,7 +248,8 @@ jobs:
                     "$report/rustsec.raw.json" > "$report/rustsec.json" ||
                 ! jq -es --slurpfile merged "$report/rustsec.json" '
                     [.[] | select(.fields.code == "vulnerability") as $d
-                      | $d.fields.graphs[] | [$d.fields.advisory.id, .Krate.name, .Krate.version]]
+                      | ($d.fields.graphs | if length == 0 then [null] else . end)[]
+                      | [$d.fields.advisory.id, .Krate.name, .Krate.version]]
                     - [$merged[0].vulnerabilities[]
                       | [.advisory.id, .package.name, .package.version]] == []' \
                     "$report/cargo-deny.jsonl" > /dev/null ||
