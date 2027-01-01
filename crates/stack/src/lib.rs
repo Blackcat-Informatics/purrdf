@@ -423,7 +423,9 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 /// Only a host that switches the stack pointer onto a stack of its own needs this, or a
 /// guard latching a refusal with [`EXHAUSTED`]; see the [crate documentation](crate).
 /// The value returned may be the "not yet read" marker, which is a valid value to put
-/// back: the next measurement reads the floor again. To make a native floor
+/// back: the next measurement reads the floor again. While a [`reserve`] is open, the
+/// marker keeps the base floor instead of resetting it, because the floor it replaces
+/// may be saturated and cannot rebuild that base when put back. To make a native floor
 /// authoritative even when the frame is below it, install a context created
 /// by [`Context::on_floor`] with [`replace_context`]. A host that runs a computation on
 /// another stack while a [`reserve`] or a [`walk`] scope is open switches with
@@ -431,7 +433,9 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 pub fn replace_floor(floor: usize) -> usize {
     BASE.with(|base| {
         if floor == UNKNOWN {
-            base.set(Base::Unknown);
+            if reserved() == 0 {
+                base.set(Base::Unknown);
+            }
         } else if floor < SATURATED_FLOOR
             // A floor below what is reserved is not this computation's raised floor: the
             // base stays, and is in force again once the replaced floor is put back.
@@ -871,7 +875,11 @@ const DEFAULT_FLOOR: usize = 0;
 #[cfg(target_arch = "wasm32")]
 fn refresh(sp: usize) -> Result<usize, FloorError> {
     if FLOOR.with(Cell::get) == UNKNOWN {
-        BASE.with(|base| base.set(Base::Installed(DEFAULT_FLOOR)));
+        BASE.with(|base| {
+            if matches!(base.get(), Base::Unknown) {
+                base.set(Base::Installed(DEFAULT_FLOOR));
+            }
+        });
         let floor = effective_floor();
         FLOOR.with(|cell| cell.set(floor));
         return Ok(sp.saturating_sub(floor));
@@ -1196,6 +1204,22 @@ mod tests {
 
     /// While [`EXHAUSTED`] is installed nothing is left, whatever the stack pointer, and
     /// putting the previous floor back restores the measurement.
+    /// Putting back the unknown marker over a saturated reserve keeps the installed base, so
+    /// the reserve's drop restores the floor the host installed.
+    #[test]
+    fn a_marker_round_trip_over_a_saturated_reserve_keeps_the_installed_base() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let kept = reserve(usize::MAX);
+            let previous = replace_floor(UNKNOWN);
+            assert_eq!(replace_floor(previous), UNKNOWN);
+            drop(kept);
+            assert_eq!(FLOOR.with(Cell::get), floor);
+            assert!(matches!(BASE.with(Cell::get), Base::Installed(_)));
+        })
+        .expect("spawn");
+    }
+
     #[test]
     fn the_exhausted_floor_leaves_nothing() {
         on_stack(1024 * 1024, || {
