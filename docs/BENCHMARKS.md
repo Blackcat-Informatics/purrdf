@@ -1547,6 +1547,108 @@ native bulk work, and its cost is boundary-crossing per Python object. Which
 matters for *your* workload is exactly what `make bench-python` is for — run it
 on your host with a corpus close to your data before drawing conclusions.
 
+## Reified claims
+
+Generate a reproducible default graph with the `reified-claims-v1` profile.
+This example emits ten claims.
+
+```sh
+cargo run --locked -p purrdf-bench --bin bench-corpus -- --claims --seed 42 --quads 80 --iris 7
+```
+
+Each claim occupies eight consecutive N-Quads lines. The first binds a
+unique reifier to a triple term. The other seven describe its standpoint,
+producer, validity interval, observation tick, recording tick and confidence
+in thousandths. The fields use the `https://example.org/` namespace.
+The interval includes `validFrom` and excludes `validUntil`. Its width is
+10,000 integer ticks. Observation and recording follow its start by one and
+two ticks. The predicate weights for `from`, `to` and `mentions` are 7, 2 and
+1. Subject and object indexes use the mixed profile's skewed draws.
+
+Set `--quads` to a positive multiple of eight. Shards divide the line range
+and can split a claim. Concatenate them in index order before parsing.
+Record `--manifest` for each shard and digest the bytes consumed. The
+manifest gives the global claim count and the shard's emitted line count.
+
+### Bounded report
+
+On Linux, run the following command under the shared measurement lock.
+The four arguments are input lines, entity index space, seed and the
+worker's address-space ceiling in bytes.
+
+```sh
+cargo run --locked -p purrdf-bench --example claims-report -- 8000 1000 42 1073741824
+```
+
+The launcher uses `prlimit` to set both limits and disable core dumps.
+The worker starts the default PurRDF pool with one thread before ingest
+so the host CPU count cannot determine how many thread stacks it reserves.
+The worker verifies the limits in `/proc/self/limits` and resets its RSS
+high-water mark before each phase. It reads the generated input once through
+the N-Quads reader. The load window includes generation, hashing, parsing
+and freezing. Each prepared `SELECT` admits up to a quarter of the process
+limit in live bytes. `CONSTRUCT` and OWL RL use the process limit alone.
+The segmented reader has a third of the limit, 1,024
+cache slots, 1,024 pins, a million requests and a cumulative I/O limit of
+16 times the address-space ceiling.
+
+The three queries read the producer of claim zero, claims whose triple
+term has the `from` predicate and claims valid at tick 500,000. The last
+query joins validity bounds, standpoint and producer. The worker compares
+ordered IRI digests and row counts for each query on the resident graph,
+the reopened pack and the segmented image built from that pack. It rejects
+empty answers. On the resident graph it also constructs the current claims
+and their producers. OWL RL infers `source` from the `by` subproperty.
+Joining the two classes through that inferred predicate must return the
+same claims as the validity query.
+
+Each `begin` record precedes the operation. A failed phase, a signal or a
+missing final `verified_lines` record invalidates the run. The counting
+allocator measures a whole-process window with the result still live.
+Provider requests include proof reads. Block counts cover full 16 KiB
+reads. Logical page touches count every 4 KiB interval intersected by
+each request, including repeats. The resident graph and pack read memory
+directly and issue no provider requests. These figures measure logical
+reads, not device traffic.
+
+Append a phase name from a `begin` record and a new directory under the
+main checkout's `.stage/` to collect an instruction sample. The shared
+testkit runs the worker under `perf stat` and enables the event only for
+that phase. Keep the raw receipts and `workload.stdout` with the count.
+The counter run must pass the same graph checks.
+
+### Scale qualification
+
+Run outside CI. Record the revision, compiler, build profile, target, host,
+available memory, storage, seed, entity space and input digest. Choose an
+address-space cap in bytes before launch. Set both the soft and hard
+`RLIMIT_AS` of each worker to that value and verify it before ingest.
+Refuse a missing or unenforced cap. Run one worker at a time so concurrent
+loads cannot multiply the allowance. Stream input and retain only counts
+and a digest of each answer in the reporting process.
+
+Measure 100 million lines and one billion lines separately. The native
+builder caps each local dictionary's text at `u32::MAX` bytes (4,294,967,295).
+For seed 42 with one entity index per claim, the calculated text for one
+billion lines is 11,491,611,239 bytes; the seed and entity space determine the
+actual total. Record the text bytes of each run's largest local dictionary. A
+run whose largest local dictionary exceeds the cap is recorded as refused at
+that cap. Check the reifier count against one eighth of the input and the
+annotation count against seven eighths. Compare answer counts and deterministic digests
+across resident, packed and segmented views. Exercise subject lookup,
+the `from` field in a triple term, a standpoint and validity range at a
+fixed tick, a join across two linked classes and rule materialization of
+the current view. Record each query and rule set with its input.
+
+For load, seal, open and each query, report instructions, work counts,
+allocation calls and requested, retained and peak bytes. Include resident
+memory at open, peak resident memory per query, image bytes per format and
+pages, blocks and bytes read. Report unavailable counters explicitly.
+Record a failed run with the last completed phase, observed counts, cap,
+exit status or signal and diagnostic evidence. A signal alone cannot
+establish memory exhaustion. These are reporting requirements. The
+generator alone establishes no capacity result.
+
 ## Scale corpus (`purrdf-scale-mixed-v1`)
 
 The other two layers measure code. This one produces **input**: a deterministic,

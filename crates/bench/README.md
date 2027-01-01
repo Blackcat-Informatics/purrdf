@@ -33,7 +33,7 @@ claim. Shard `k` of `n` emits exactly its slice; concatenating all shards is
 byte-identical to one whole run, and a golden digest test pins the profile
 (`purrdf-scale-mixed-v1`).
 
-Two independent mixes shape the output, and `--manifest` reports both:
+The default profile has two independent mixes. Its `--manifest` reports both.
 
 * `entity_class_mix_per_mille` — the shape of an entity IRI, over the **entity
   index space**: plain 400, numeric-long 200, chinese 200, irregular 150,
@@ -62,11 +62,16 @@ One slot emits exactly one line for every row kind, so `lines == --quads`
 holds unconditionally and shard stitching stays byte-exact.
 
 ```sh
-cargo run -p purrdf-bench --release -- --quads 1000000 --iris 100000 --out corpus.nq
-cargo run -p purrdf-bench -- --quads 1000000 --iris 100000 --manifest
+cargo run -p purrdf-bench --bin bench-corpus --release -- --quads 1000000 --iris 100000 --out corpus.nq
+cargo run -p purrdf-bench --bin bench-corpus -- --quads 1000000 --iris 100000 --manifest
 # shard 3 of 16:
-cargo run -p purrdf-bench --release -- --quads 1000000 --iris 100000 --shard 3 --shards 16
+cargo run -p purrdf-bench --bin bench-corpus --release -- --quads 1000000 --iris 100000 --shard 3 --shards 16
 ```
+
+Use `--claims` for the [reified claims profile](../../docs/BENCHMARKS.md#reified-claims).
+The Linux [bounded report](../../docs/BENCHMARKS.md#bounded-report) runs the
+same generator through the public RDF readers and SPARQL evaluator. It also
+checks an OWL RL inference against the current claims.
 
 ## The lane that drives it
 

@@ -99,6 +99,51 @@ fn cross_process_stdout_is_byte_identical() {
 // 2. Shard stitching through the CLI.
 // ---------------------------------------------------------------------------------------------
 
+/// A shard cut through an annotation group must reproduce the complete claim.
+#[test]
+fn claims_stitch_and_parse_as_reified_statements() {
+    let generate = |seed: &str, shard: &str, shards: &str| {
+        let (code, bytes, error) = run(&[
+            "--claims", "--quads", "80", "--iris", "7", "--seed", seed, "--shard", shard,
+            "--shards", shards,
+        ]);
+        assert_eq!(code, 0, "{error}");
+        bytes
+    };
+    let whole = generate("42", "0", "1");
+    let stitched = ["0", "1", "2"]
+        .map(|shard| generate("42", shard, "3"))
+        .concat();
+    assert_eq!(stitched, whole);
+    assert_ne!(generate("43", "0", "1"), whole);
+    let graph = purrdf_rdf::parse_dataset(&whole, "application/n-quads", None).unwrap();
+    assert_eq!(graph.reifiers().count(), 10);
+    assert_eq!(graph.annotations().count(), 70);
+    assert_eq!(graph.quad_count(), 0);
+    let (code, bytes, error) = run(&[
+        "--claims",
+        "--quads",
+        "80",
+        "--iris",
+        "7",
+        "--shard",
+        "2",
+        "--shards",
+        "3",
+        "--manifest",
+    ]);
+    assert_eq!(code, 0, "{error}");
+    let report: purrdf_lex::json::Value =
+        purrdf_lex::json::read_slice(&bytes, purrdf_lex::json::Limits::DEFAULT).unwrap();
+    assert_eq!(report["profile"], "reified-claims-v1");
+    assert_eq!(report["claims"], 10);
+    assert_eq!(report["rows_per_claim"], 8);
+    assert_eq!(report["emitted_lines"], 28);
+    let (code, _, error) = run(&["--claims", "--quads", "79", "--iris", "7"]);
+    assert_eq!(code, 2);
+    assert!(error.contains("divisible by 8"));
+}
+
 /// Runs every shard `0..shards` of `(quads, iris, seed)` through the CLI, asserting each
 /// shard's emitted row count matches the library's `shard_range()` width for it EXACTLY (so
 /// there is neither a gap nor an overlap at any boundary), and that concatenating all shards

@@ -8,20 +8,21 @@
 use std::io::{BufWriter, Write as _};
 use std::process::ExitCode;
 
-use purrdf_bench::{CorpusSpec, manifest, write_row};
+use purrdf_bench::{CLAIM_ROWS, CorpusSpec, manifest, write_claim_row, write_row};
 
 const FLUSH_EVERY_BYTES: usize = 1 << 20;
 
 /// The single source of truth for the CLI contract: printed by `--help`/`-h`
 /// (to stdout) and echoed to stderr alongside every parse error.
 const USAGE: &str = "\
-Usage: bench-corpus --quads N --iris N [--seed S] [--shard K --shards M] [--out PATH] [--manifest]
+Usage: bench-corpus --quads N --iris N [--claims] [--seed S] [--shard K --shards M] [--out PATH] [--manifest]
        bench-corpus --help | -h
 
 Streams a shard of the deterministic scale corpus as N-Quads.
 
   --seed S     splitmix64 seed (default 0x5EED_CAFE)
   --quads N    total quads across all shards (positive)
+  --claims     emit a reifier and seven annotations per claim (quads divisible by 8)
   --iris N     entity index space, a TARGET, not an achieved count (positive)
   --shard K    this shard's zero-based index (default 0)
   --shards M   total shard count (default 1)
@@ -31,8 +32,9 @@ Streams a shard of the deterministic scale corpus as N-Quads.
 
 `--manifest` prints the JSON manifest instead of rows: the profile id, the
 parameters, the shard row range, this shard's exact emitted line count, and
-BOTH mixes — `entity_class_mix_per_mille` over the entity index space and
+for the default profile BOTH mixes — `entity_class_mix_per_mille` over the entity index space and
 `row_mix_per_mille` over the emitted rows, which are different axes. The
+claims profile instead records the claim count and rows per claim. The
 manifest RECORDS; it digests nothing. A capture is the manifest plus a digest
 of the bytes that were consumed, and neither half is evidence alone.
 
@@ -52,7 +54,8 @@ Every flag may be given at most once.
 /// Used to detect an unrecognized argument and to reject a flag-shaped
 /// `--out` operand (a real path may legitimately start with `-`, so only
 /// these exact tokens are rejected there).
-const RECOGNIZED_FLAGS: [&str; 9] = [
+const RECOGNIZED_FLAGS: [&str; 10] = [
+    "--claims",
     "--seed",
     "--quads",
     "--iris",
@@ -73,6 +76,7 @@ enum ParsedArgs {
     Run {
         /// The validated corpus specification.
         spec: CorpusSpec,
+        claims: bool,
         /// `--out PATH`, or `None` for stdout.
         out: Option<String>,
         /// Whether to emit the JSON manifest instead of rows.
@@ -122,6 +126,7 @@ fn parse_args_from(mut arguments: impl Iterator<Item = String>) -> Result<Parsed
     let mut shard = 0u64;
     let mut shards = 1u64;
     let mut out = None;
+    let mut claims = false;
     let mut want_manifest = false;
     let mut want_help = false;
 
@@ -160,6 +165,7 @@ fn parse_args_from(mut arguments: impl Iterator<Item = String>) -> Result<Parsed
                 reject_duplicate(&mut seen_out, "--out")?;
                 out = Some(take_out_path(&mut arguments)?);
             }
+            "--claims" => reject_duplicate(&mut claims, "--claims")?,
             "--manifest" => {
                 reject_duplicate(&mut seen_manifest, "--manifest")?;
                 want_manifest = true;
@@ -177,8 +183,14 @@ fn parse_args_from(mut arguments: impl Iterator<Item = String>) -> Result<Parsed
     }
     let spec =
         CorpusSpec::new(seed, quads, iris, shard, shards).map_err(|error| error.to_string())?;
+    if claims && !quads.is_multiple_of(CLAIM_ROWS) {
+        return Err(format!(
+            "--claims requires --quads divisible by {CLAIM_ROWS}"
+        ));
+    }
     Ok(ParsedArgs::Run {
         spec,
+        claims,
         out,
         want_manifest,
     })
@@ -204,7 +216,7 @@ fn write_checked(writer: &mut impl std::io::Write, bytes: &[u8]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let (spec, out_path, want_manifest) = match parse_args() {
+    let (spec, out_path, want_manifest, claims) = match parse_args() {
         Ok(ParsedArgs::Help) => {
             let mut stdout = std::io::stdout().lock();
             return write_checked(&mut stdout, USAGE.as_bytes());
@@ -213,7 +225,8 @@ fn main() -> ExitCode {
             spec,
             out,
             want_manifest,
-        }) => (spec, out, want_manifest),
+            claims,
+        }) => (spec, out, want_manifest, claims),
         Err(message) => {
             eprintln!("bench-corpus: {message}");
             eprint!("{USAGE}");
@@ -236,14 +249,30 @@ fn main() -> ExitCode {
     };
     let mut writer = BufWriter::with_capacity(FLUSH_EVERY_BYTES * 2, sink);
 
-    if want_manifest {
-        return write_checked(&mut writer, manifest(&spec).as_bytes());
-    }
-
     let (start, end) = spec.shard_range();
+    if want_manifest {
+        let report = if claims {
+            format!(
+                "{{\"profile\":\"reified-claims-v1\",\"seed\":{},\"quads\":{},\"iris\":{},\
+                 \"shard\":{},\"shards\":{},\"shard_rows\":[{start},{end}],\"emitted_lines\":{},\
+                 \"claims\":{},\"rows_per_claim\":{CLAIM_ROWS}}}\n",
+                spec.seed(),
+                spec.quads(),
+                spec.iris(),
+                spec.shard(),
+                spec.shards(),
+                end - start,
+                spec.quads() / CLAIM_ROWS
+            )
+        } else {
+            manifest(&spec)
+        };
+        return write_checked(&mut writer, report.as_bytes());
+    }
+    let emit = if claims { write_claim_row } else { write_row };
     let mut buffer = String::with_capacity(FLUSH_EVERY_BYTES + 4096);
     for slot in start..end {
-        write_row(&mut buffer, &spec, slot);
+        emit(&mut buffer, &spec, slot);
         if buffer.len() >= FLUSH_EVERY_BYTES {
             if let Err(error) = writer.write_all(buffer.as_bytes()) {
                 eprintln!("bench-corpus: write failed: {error}");
@@ -274,6 +303,7 @@ mod tests {
                 spec,
                 out,
                 want_manifest,
+                ..
             } => (
                 spec.seed(),
                 spec.quads(),
