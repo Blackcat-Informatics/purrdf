@@ -1236,6 +1236,22 @@ mod tests {
         .expect("spawn");
     }
 
+    /// A saturation-point round trip over a one-byte reserve restores the installed base, so
+    /// the reserve's drop installs the floor the host installed.
+    #[test]
+    fn a_saturation_point_round_trip_over_one_byte_restores_the_base() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let kept = reserve(1);
+            let old = replace_floor(usize::MAX - 2);
+            replace_floor(old);
+            drop(kept);
+            assert_eq!(FLOOR.with(Cell::get), floor);
+            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
+        })
+        .expect("spawn");
+    }
+
     /// The saturation point installed over an open small reserve keeps the installed base,
     /// so the reserve's drop restores the floor the host installed.
     #[test]
