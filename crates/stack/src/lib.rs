@@ -271,6 +271,17 @@ fn effective_floor() -> usize {
     BASE.with(Cell::get).raised_by(reserved())
 }
 
+/// The floor after the open reserves change from `before` to `after`. A floor still at the
+/// derived value moves with them. A floor a host installed stays at least as high as the
+/// derived one, so a reserve opened or closed under it never lowers it.
+fn moved_floor(current: usize, before: usize, after: usize) -> usize {
+    if current == before {
+        after
+    } else {
+        current.max(after)
+    }
+}
+
 /// The current stack pointer, as the address of a local of the calling frame.
 ///
 /// On `wasm32` an address-taken local lives on the shadow stack, so this is the shadow
@@ -429,7 +440,9 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 /// authoritative even when the frame is below it, install a context created
 /// by [`Context::on_floor`] with [`replace_context`]. A host that runs a computation on
 /// another stack while a [`reserve`] or a [`walk`] scope is open switches with
-/// [`replace_context`] too: a floor alone carries neither. While the floor is saturated
+/// [`replace_context`] too: a floor alone carries neither. A value returned before a reserve
+/// closed may be higher than the open reserves now justify once put back; it refuses earlier
+/// and never passes wrongly. While the floor is saturated
 /// by a [`reserve`], the base is kept for the same reason as the marker: the saturated value
 /// returned here cannot rebuild it, so a host that switches under such a reserve uses
 /// [`replace_context`].
@@ -557,8 +570,10 @@ pub fn reserve(bytes: usize) -> Reserve {
             thread_bound: PhantomData,
         };
     }
+    let before = effective_floor();
     RESERVED.with(|reserved| reserved.set(reserved.get() + bytes as u128));
-    FLOOR.with(|cell| cell.set(effective_floor()));
+    let after = effective_floor();
+    FLOOR.with(|cell| cell.set(moved_floor(cell.get(), before, after)));
     SCOPES.with(|scopes| scopes.set(scopes.get() + 1));
     Reserve {
         bytes,
@@ -674,14 +689,16 @@ impl Drop for Reserve {
         if bytes == 0 {
             return;
         }
+        let before = effective_floor();
         RESERVED.with(|reserved| reserved.set(reserved.get().saturating_sub(bytes)));
+        let after = effective_floor();
         // Keep a latched refusal. The walk that owns it restores the floor from the
         // reserve total that stands when it closes.
         // A latched refusal and the unknown marker stay as they are: the next measurement
         // reads the floor again, from the base the walk or the reserve kept.
         FLOOR.with(|cell| {
             if cell.get() != EXHAUSTED && cell.get() != UNKNOWN {
-                cell.set(effective_floor());
+                cell.set(moved_floor(cell.get(), before, after));
             }
         });
     }
@@ -1254,6 +1271,64 @@ mod tests {
             drop(kept);
             assert_eq!(FLOOR.with(Cell::get), floor);
             assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
+        })
+        .expect("spawn");
+    }
+
+    /// A reserve opened under an installed saturation point, and one closed under it, never
+    /// lower the floor the host installed.
+    #[test]
+    fn a_reserve_opened_or_closed_under_an_installed_saturation_point_keeps_it() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let outer = reserve(4096);
+            let old = replace_floor(usize::MAX - 2);
+            let inner = reserve(1);
+            assert_eq!(
+                remaining(),
+                0,
+                "a reserve opened under the point leaves nothing"
+            );
+            drop(inner);
+            assert_eq!(
+                remaining(),
+                0,
+                "a reserve closed under the point leaves nothing"
+            );
+            replace_floor(old);
+            drop(outer);
+            assert_eq!(FLOOR.with(Cell::get), floor);
+            assert!(matches!(BASE.with(Cell::get), Base::Installed(base) if base == floor));
+        })
+        .expect("spawn");
+    }
+
+    /// Reserves opened before a saturation point is installed, and one closed under it, keep
+    /// the point and then restore the floor the host installed.
+    #[test]
+    fn a_saturation_point_installed_over_open_reserves_survives_a_close() {
+        on_stack(2 * 1024 * 1024, || {
+            let floor = FLOOR.with(Cell::get);
+            let outer = reserve(4096);
+            let inner = reserve(1);
+            let old = replace_floor(usize::MAX - 2);
+            drop(inner);
+            assert_eq!(
+                remaining(),
+                0,
+                "the installed point survives a reserve closing under it"
+            );
+            // The value captured before the close is put back; a close never lowers the floor.
+            replace_floor(old);
+            drop(outer);
+            assert!(
+                FLOOR.with(Cell::get) >= floor,
+                "a reserve closing never lowers the floor"
+            );
+            assert!(
+                matches!(BASE.with(Cell::get), Base::Installed(base) if base >= floor),
+                "the base never falls below the real floor"
+            );
         })
         .expect("spawn");
     }
