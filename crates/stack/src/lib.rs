@@ -266,14 +266,15 @@ impl Ground {
         }
     }
 
-    /// This ground once a host installs `floor` while `reserved` bytes are kept.
-    fn replaced(self, floor: usize, reserved: u128) -> Self {
+    /// This ground once a host installs `floor` while `reserved` bytes are kept. `open` says
+    /// whether a [`reserve`] scope is open: one of no bytes is, and [`widen`] can add to it.
+    fn replaced(self, floor: usize, reserved: u128, open: bool) -> Self {
         let base_only = Self { host: None, ..self };
         match floor {
             EXHAUSTED => self,
-            UNKNOWN if reserved == 0 => Self::UNKNOWN,
+            UNKNOWN if !open => Self::UNKNOWN,
             UNKNOWN => base_only,
-            _ if reserved == 0 => Self {
+            _ if !open => Self {
                 base: self.base.at(floor),
                 host: None,
             },
@@ -298,11 +299,12 @@ impl Ground {
         }
     }
 
-    /// This ground once closing reserves leave `reserved` bytes kept. A host floor still in
+    /// This ground once closing reserves leave `reserved` bytes kept, with a scope still
+    /// `open` or none. A host floor still in
     /// force when the last one closes is the floor of the running stack.
-    fn closed_to(self, reserved: u128) -> Self {
+    fn closed_to(self, reserved: u128, open: bool) -> Self {
         match self.host {
-            Some(host) if reserved == 0 => Self {
+            Some(host) if !open => Self {
                 base: self.base.at(host.floor),
                 host: None,
             },
@@ -376,6 +378,11 @@ thread_local! {
 /// whatever marker or latched refusal the cached floor holds.
 fn effective_floor() -> usize {
     BASE.with(Cell::get).effective(RESERVED.with(Cell::get))
+}
+
+/// Whether a [`reserve`] scope is open in the running context.
+fn scope_open() -> bool {
+    SCOPES.with(Cell::get) != 0
 }
 
 /// The current stack pointer, as the address of a local of the calling frame.
@@ -537,9 +544,11 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 /// While a [`reserve`] is open, the floor installed here is in force as given, and only a
 /// reserve opened after it raises it. The floor below the open reserves is kept, and is in
 /// force again once the value returned here is put back. Close a reserve opened under the
-/// installed floor before putting that value back. A floor from just above the real one up
-/// to what the open reserves raise it to is read as such a returned value, so it installs
-/// what the reserves require now. A floor still installed when the last reserve closes
+/// installed floor before putting that value back, and put it back before closing a reserve
+/// that was open when this was called: put back later, the value stays in force as a floor
+/// that refuses earlier than it must. A floor from the real one up to what the open reserves
+/// raise it to is read as such a returned value, so it installs what the reserves require
+/// now. A floor still installed when the last reserve closes
 /// becomes the floor of the running stack.
 ///
 /// A host that runs a computation on another stack while a [`reserve`] or a [`walk`] scope
@@ -548,7 +557,7 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 pub fn replace_floor(floor: usize) -> usize {
     let reserved = RESERVED.with(Cell::get);
     let ground = BASE.with(|cell| {
-        let ground = cell.get().replaced(floor, reserved);
+        let ground = cell.get().replaced(floor, reserved, scope_open());
         cell.set(ground);
         ground
     });
@@ -775,7 +784,7 @@ impl Drop for Reserve {
         } else {
             self.bytes as u128
         };
-        if bytes == 0 {
+        if bytes == 0 && !outermost {
             return;
         }
         let left = RESERVED.with(|reserved| {
@@ -783,7 +792,7 @@ impl Drop for Reserve {
             reserved.set(left);
             left
         });
-        BASE.with(|cell| cell.set(cell.get().closed_to(left)));
+        BASE.with(|cell| cell.set(cell.get().closed_to(left, !outermost)));
         // A latched refusal stays: the walk that owns it restores the floor from the reserve
         // total that stands when it closes. The unknown marker stays too: the next
         // measurement reads the floor again, from the base the reserve kept.
@@ -844,7 +853,9 @@ pub fn walk_with_cause<T>(body: impl FnOnce() -> T) -> Result<T, WalkRefusal> {
                 && FLOOR.with(Cell::get) == EXHAUSTED
             {
                 // Reserves may have closed since the refusal.
-                BASE.with(|cell| cell.set(ground.closed_to(RESERVED.with(Cell::get))));
+                BASE.with(|cell| {
+                    cell.set(ground.closed_to(RESERVED.with(Cell::get), scope_open()));
+                });
                 // An outer refusal was latched before this scope's own, and stays so.
                 if floor == UNKNOWN {
                     FLOOR.with(|cell| cell.set(UNKNOWN));
@@ -1385,43 +1396,55 @@ mod tests {
         .expect("spawn");
     }
 
-    /// Every nested sequence of up to five steps over an installed floor, a step being a
-    /// reserve, a temporary floor or a refused walk around the steps after it, or one that
-    /// closes before them: the floor never falls below what the open reserves keep above the
-    /// real floor, nor below a higher floor in force, and the last step back restores the
-    /// floor and base exactly.
+    /// Every nested sequence of up to five steps over an installed floor. A step is a reserve,
+    /// a temporary floor or a refused walk around the steps after it, one that closes before
+    /// them, or a [`widen`]. The floor never falls below what the open reserves keep above the
+    /// real floor, nor below a higher floor in force and what is reserved after it, and the
+    /// last step back restores the floor and base exactly.
     #[test]
     fn nested_reserves_floors_and_refusals_never_lower_the_floor() {
-        fn check(least: usize, steps: &[usize]) {
+        const SIZES: [usize; 4] = [0, 1, 4096, usize::MAX];
+        const STEPS: usize = 15;
+        fn check(real: usize, host: usize, steps: &[usize]) {
+            let least = host.max(raised(real, RESERVED.with(Cell::get)));
             let floor = FLOOR.with(Cell::get);
-            assert!(floor >= least, "{floor} is below {least} before {steps:?}");
+            assert!(floor >= least, "{floor} is below {least} at {steps:?}");
         }
-        fn run(real: usize, kept: usize, host: usize, steps: &[usize]) {
-            let least = host.max(real.saturating_add(kept).min(SATURATED_FLOOR));
-            check(least, steps);
+        fn run(real: usize, host: usize, steps: &[usize]) {
+            check(real, host, steps);
             let Some((&step, rest)) = steps.split_first() else {
                 return;
             };
-            let sizes = [1, 4096, usize::MAX];
-            let floors = [real + 8192, usize::MAX - real, SATURATED_FLOOR, EXHAUSTED];
             match step {
-                0..3 => {
-                    let open = reserve(sizes[step]);
-                    run(real, kept.saturating_add(open.bytes()), host, rest);
+                0..4 => {
+                    let open = reserve(SIZES[step]);
+                    let host = if host == 0 {
+                        0
+                    } else {
+                        raised(host, open.bytes() as u128)
+                    };
+                    run(real, host, rest);
                     drop(open);
                 }
-                3..6 => {
-                    drop(reserve(sizes[step - 3]));
-                    run(real, kept, host, rest);
+                4..8 => {
+                    drop(reserve(SIZES[step - 4]));
+                    run(real, host, rest);
                 }
-                6..10 => {
-                    let floor = floors[step - 6];
-                    // A temporary floor below the one in force is not a refusal to keep.
+                8..12 => {
+                    let floor =
+                        [real + 8192, usize::MAX - real, SATURATED_FLOOR, EXHAUSTED][step - 8];
+                    // The steps assert that a floor is not lowered, so none installs a lower one.
                     if floor >= FLOOR.with(Cell::get) {
                         let old = replace_floor(floor);
-                        run(real, kept, floor, rest);
+                        run(real, floor, rest);
                         replace_floor(old);
+                    } else {
+                        run(real, host, rest);
                     }
+                }
+                12 => {
+                    let _ = widen(65536);
+                    run(real, host, rest);
                 }
                 _ => {
                     let refusal = WalkRefusal {
@@ -1430,28 +1453,27 @@ mod tests {
                     };
                     let refused = walk(|| {
                         // The reserve closes after the refusal and before the walk.
-                        let _inner = (step == 11).then(|| reserve(usize::MAX));
+                        let _inner = (step == 14).then(|| reserve(usize::MAX));
                         walk_refuse(refusal)
                     });
                     assert_eq!(refused, Err("a level"));
-                    run(real, kept, host, rest);
+                    run(real, host, rest);
                 }
             }
-            check(least, steps);
+            check(real, host, steps);
         }
         on_stack(2 * 1024 * 1024, || {
             let real = FLOOR.with(Cell::get);
             let before = BASE.with(Cell::get);
             for length in 1..=5_u32 {
-                for mut code in 0..12_usize.pow(length) {
-                    let steps: Vec<usize> = (0..length)
-                        .map(|_| {
-                            let step = code % 12;
-                            code /= 12;
-                            step
-                        })
-                        .collect();
-                    run(real, 0, 0, &steps);
+                for mut code in 0..STEPS.pow(length) {
+                    let mut steps = [0; 5];
+                    let steps = &mut steps[..length as usize];
+                    for step in steps.iter_mut() {
+                        *step = code % STEPS;
+                        code /= STEPS;
+                    }
+                    run(real, 0, steps);
                     assert_eq!(FLOOR.with(Cell::get), real, "after {steps:?}");
                     assert_eq!(BASE.with(Cell::get), before, "after {steps:?}");
                 }
