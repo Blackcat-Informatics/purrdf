@@ -234,8 +234,9 @@ jobs:
             # cargo-deny 0.22 writes one audit-compatible document per matched advisory and
             # none when nothing matches, so the summary record is what shows the check ran.
             # Each document repeats the entries of the ones before it. The gate reads one
-            # document, so the distinct entries are merged into it, and every vulnerability
-            # in the log must be among them.
+            # document, so the distinct entries are merged into it. Every advisory, package
+            # and version that the log names, one per graph of each diagnostic, must be
+            # among them.
             if ! jq -es 'all(.[]; .fields.level != "ERROR" and
                   (.fields.severity != "error" or .fields.code == "vulnerability" or .fields.code == "yanked"))
                 and any(.[]; .type == "summary" and (.fields.advisories | type == "object"))' \
@@ -246,8 +247,10 @@ jobs:
                     | unique_by([.advisory.id, .package.name, .package.version]))}' \
                     "$report/rustsec.raw.json" > "$report/rustsec.json" ||
                 ! jq -es --slurpfile merged "$report/rustsec.json" '
-                    [.[] | select(.fields.code == "vulnerability") | .fields.advisory.id]
-                    - [$merged[0].vulnerabilities[].advisory.id] == []' \
+                    [.[] | select(.fields.code == "vulnerability") as $d
+                      | $d.fields.graphs[] | [$d.fields.advisory.id, .Krate.name, .Krate.version]]
+                    - [$merged[0].vulnerabilities[]
+                      | [.advisory.id, .package.name, .package.version]] == []' \
                     "$report/cargo-deny.jsonl" > /dev/null ||
                 ! test -s "$report/registry-versions.jsonl"; then
               echo "::error::The Cargo advisory scan of $lock did not complete. See the retained Cargo diagnostics."
