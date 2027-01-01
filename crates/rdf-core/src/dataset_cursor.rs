@@ -89,6 +89,31 @@ pub trait CursorDatasetView: DatasetView + Sync {
     fn cursor_named_graphs(&self) -> impl Iterator<Item = Self::Id> + Send + '_;
 }
 
+/// A use of the cursor reads of view type `V`; see [`DatasetView::with_cursor_reads`].
+pub trait CursorReads<V: DatasetView> {
+    /// What the use returns.
+    type Output;
+
+    /// Use the cursor reads of `V`.
+    fn with_cursor(self) -> Self::Output
+    where
+        V: CursorDatasetView + Send;
+}
+
+/// A use of a shared view's reads, asked of the view it shares.
+pub(crate) struct SharedReads<U>(pub(crate) U);
+
+impl<T: DatasetView, U: CursorReads<std::sync::Arc<T>>> CursorReads<T> for SharedReads<U> {
+    type Output = U::Output;
+
+    fn with_cursor(self) -> Self::Output
+    where
+        T: CursorDatasetView + Send,
+    {
+        self.0.with_cursor()
+    }
+}
+
 // Concrete backends reveal their iterators' auto traits without imposing a new
 // bound on existing DatasetView implementations. These adapters call the one
 // existing scan body; they introduce no second matching or visibility law.

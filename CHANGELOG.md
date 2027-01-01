@@ -94,6 +94,9 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Added
 
+- `DatasetView::with_cursor_reads` and the trait `CursorReads` give code that is generic
+  over `DatasetView` the lazy reads of a `CursorDatasetView`. The method is provided and
+  returns `None`; a view type with cursor reads overrides it.
 - `DatasetView` has three methods with default bodies, which change no existing
   implementation: `ranking_estimate` and `ranking_cost`, which order joins for
   an execution with no caller ceiling, and `join_domain_size`, the term count a
@@ -163,6 +166,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- `ASK` stops at the first solution, and a closing `LIMIT` over a pattern that needs no
+  order stops at its last row. Their cost no longer follows the size of the dataset for a
+  basic graph pattern of one triple pattern, also below `FILTER`, `BIND` and `UNION`, apart
+  from the index that the first probe with a bound predicate or object builds. Answers and
+  row order are unchanged. An error that only a later row raises is no longer met. Such a
+  query uses less fuel, both metered and under a ceiling, and an `ASK` that a ceiling ends
+  after its first solution reports that solution.
+- An `RdfDataset` counts the quads of each graph when it is frozen. With all quads in one
+  graph it builds two lazy orders in place of five.
 - The minimum supported Rust version is 1.101, up from 1.98. The resolved dependency
   graph requires 1.101.0: `thin-rust-error` 0.1.2 and EntailKit 0.2.0, which the
   conformance harness uses, both declare it. A consumer on an older compiler stays on

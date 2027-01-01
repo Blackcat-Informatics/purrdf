@@ -1038,7 +1038,7 @@ fuel 0 tripped fuel-exhausted consumed=1 unknown barrier=ask-unsettled | fuel=1
 fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
-fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
+fuel 4 tripped fuel-exhausted consumed=5 certain prefix=true rows=1 digest=27229339670298e5 | fuel=5
 fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6..=64 x59 complete rows=1 digest=27229339670298e5 | fuel=6
 == purrdf-extend <http://purrdf.test/extend#standpointNotHeld> ext:heldIn — false for an unrelated frame (poset-aware, not always-true)
@@ -1073,7 +1073,7 @@ fuel 7 tripped fuel-exhausted consumed=8 unknown barrier=ask-unsettled | fuel=8
 fuel 8 tripped fuel-exhausted consumed=9 unknown barrier=ask-unsettled | fuel=9
 fuel 9 tripped fuel-exhausted consumed=10 unknown barrier=ask-unsettled | fuel=10
 fuel 10 tripped fuel-exhausted consumed=11 unknown barrier=ask-unsettled | fuel=11
-fuel 11 tripped fuel-exhausted consumed=12 unknown barrier=ask-unsettled | fuel=12
+fuel 11 tripped fuel-exhausted consumed=12 certain prefix=true rows=1 digest=27229339670298e5 | fuel=12
 fuel 12 tripped fuel-exhausted consumed=13 certain prefix=true rows=1 digest=27229339670298e5 | fuel=13
 fuel 13..=64 x52 complete rows=1 digest=27229339670298e5 | fuel=13
 == purrdf-extend <http://purrdf.test/extend#temporalDurationEqualityTotality> duration = is total (op:duration-equal) while duration < stays indeterminate for incommensurable operands, in one query
@@ -2430,15 +2430,13 @@ fuel 0 tripped fuel-exhausted consumed=1 unknown barrier=ask-unsettled | fuel=1
 fuel 1..=64 x64 complete rows=1 digest=fcc51384340c7cde | fuel=1
 == w3c-sparql10/ask <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/ask/manifest#ask-7> ASK-7 (SPARQL XML results)
 boolean true
-metered complete fuel=7 intermediate-cells=3
-explain fuel=7 intermediate-cells=3
-node 0 depth=0 Bgp rows=3 cells=3 algebra-node-entry=1 committed-output-row=3 bgp-candidate-quad=3
+metered complete fuel=3 intermediate-cells=1
+explain fuel=3 intermediate-cells=1
+node 0 depth=0 Bgp rows=1 cells=1 algebra-node-entry=1 committed-output-row=1 bgp-candidate-quad=1
 fuel 0 tripped fuel-exhausted consumed=1 unknown barrier=ask-unsettled | fuel=1
-fuel 1..=3 x3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
-fuel 4 tripped fuel-exhausted consumed=5 certain prefix=true rows=1 digest=27229339670298e5 | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
-fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
-fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
+fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
+fuel 2 tripped fuel-exhausted consumed=3 certain prefix=true rows=1 digest=27229339670298e5 | fuel=3
+fuel 3..=64 x62 complete rows=1 digest=27229339670298e5 | fuel=3
 == w3c-sparql10/ask <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/ask/manifest#ask-8> ASK-8 (SPARQL XML results)
 boolean false
 metered complete fuel=11 intermediate-cells=3 scratch-bytes=151
@@ -2447,7 +2445,9 @@ node 0 depth=0 Filter rows=0 cells=0 algebra-node-entry=1 row-expression-evaluat
 node 1 depth=1 Bgp rows=3 cells=3 algebra-node-entry=1 committed-output-row=3 bgp-candidate-quad=3
 fuel 0 tripped fuel-exhausted consumed=1 unknown barrier=ask-unsettled | fuel=1
 fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
-fuel 2..=4 x3 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
+fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
+fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
+fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
 fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 unknown barrier=ask-unsettled | fuel=7
 fuel 7 tripped fuel-exhausted consumed=8 unknown barrier=ask-unsettled | fuel=8
@@ -14709,7 +14709,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-02> tP-double-float
@@ -14723,7 +14723,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-03> tP-double-decimal
@@ -14737,7 +14737,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-04> tP-float-float
@@ -14751,7 +14751,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-05> tP-float-decimal
@@ -14765,7 +14765,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-06> tP-decimal-decimal
@@ -14779,7 +14779,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-07> tP-integer-short
@@ -14793,7 +14793,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-08> tP-nonPositiveInteger-short
@@ -14807,7 +14807,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-09> tP-negativeInteger-short
@@ -14821,7 +14821,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-10> tP-long-short
@@ -14835,7 +14835,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-11> tP-int-short
@@ -14849,7 +14849,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-12> tP-short-short
@@ -14863,7 +14863,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-13> tP-byte-short
@@ -14877,7 +14877,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-14> tP-nonNegativeInteger-short
@@ -14891,7 +14891,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-15> tP-unsignedLong-short
@@ -14905,7 +14905,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-16> tP-unsignedInt-short
@@ -14919,7 +14919,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-17> tP-unsignedShort-short
@@ -14933,7 +14933,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-18> tP-unsignedByte-short
@@ -14947,7 +14947,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-19> tP-positiveInteger-short
@@ -14961,7 +14961,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-20> tP-short-double
@@ -14975,7 +14975,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-21> tP-short-float
@@ -14989,7 +14989,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-22> tP-short-decimal
@@ -15003,7 +15003,7 @@ fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
 fuel 2 tripped fuel-exhausted consumed=3 unknown barrier=ask-unsettled | fuel=3
 fuel 3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
 fuel 4 tripped fuel-exhausted consumed=5 unknown barrier=ask-unsettled | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 unknown barrier=ask-unsettled | fuel=6
+fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
 fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
 fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
 == w3c-sparql10/type-promotion <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/type-promotion/manifest#type-promotion-23> tP-short-short-fail
@@ -15837,9 +15837,9 @@ fuel 10 tripped fuel-exhausted consumed=11 unknown barrier=Group | fuel=11
 fuel 11 tripped fuel-exhausted consumed=12 unknown barrier=Group | fuel=12
 fuel 12 tripped fuel-exhausted consumed=13 unknown barrier=ask-unsettled | fuel=13
 fuel 13 tripped fuel-exhausted consumed=14 unknown barrier=ask-unsettled | fuel=14
-fuel 14 tripped fuel-exhausted consumed=15 unknown barrier=ask-unsettled | fuel=15
-fuel 15 tripped fuel-exhausted consumed=16 unknown barrier=ask-unsettled | fuel=16
-fuel 16 tripped fuel-exhausted consumed=17 unknown barrier=ask-unsettled | fuel=17
+fuel 14 tripped fuel-exhausted consumed=15 certain prefix=true rows=1 digest=27229339670298e5 | fuel=15
+fuel 15 tripped fuel-exhausted consumed=16 certain prefix=true rows=1 digest=27229339670298e5 | fuel=16
+fuel 16 tripped fuel-exhausted consumed=17 certain prefix=true rows=1 digest=27229339670298e5 | fuel=17
 fuel 17 tripped fuel-exhausted consumed=18 certain prefix=true rows=1 digest=27229339670298e5 | fuel=18
 fuel 18..=64 x47 complete rows=1 digest=27229339670298e5 | fuel=18
 == w3c-sparql11/aggregates <http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-groupconcat-02> GROUP_CONCAT 2
@@ -15918,9 +15918,9 @@ fuel 10 tripped fuel-exhausted consumed=11 unknown barrier=Group | fuel=11
 fuel 11 tripped fuel-exhausted consumed=12 unknown barrier=Group | fuel=12
 fuel 12 tripped fuel-exhausted consumed=13 unknown barrier=ask-unsettled | fuel=13
 fuel 13 tripped fuel-exhausted consumed=14 unknown barrier=ask-unsettled | fuel=14
-fuel 14 tripped fuel-exhausted consumed=15 unknown barrier=ask-unsettled | fuel=15
-fuel 15 tripped fuel-exhausted consumed=16 unknown barrier=ask-unsettled | fuel=16
-fuel 16 tripped fuel-exhausted consumed=17 unknown barrier=ask-unsettled | fuel=17
+fuel 14 tripped fuel-exhausted consumed=15 certain prefix=true rows=1 digest=27229339670298e5 | fuel=15
+fuel 15 tripped fuel-exhausted consumed=16 certain prefix=true rows=1 digest=27229339670298e5 | fuel=16
+fuel 16 tripped fuel-exhausted consumed=17 certain prefix=true rows=1 digest=27229339670298e5 | fuel=17
 fuel 17 tripped fuel-exhausted consumed=18 certain prefix=true rows=1 digest=27229339670298e5 | fuel=18
 fuel 18..=64 x47 complete rows=1 digest=27229339670298e5 | fuel=18
 == w3c-sparql11/aggregates <http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-groupconcat-04> GROUP_CONCAT with same language tag
@@ -15944,9 +15944,9 @@ fuel 8 tripped fuel-exhausted consumed=9 unknown barrier=Group | fuel=9
 fuel 9 tripped fuel-exhausted consumed=10 unknown barrier=Group | fuel=10
 fuel 10 tripped fuel-exhausted consumed=11 unknown barrier=ask-unsettled | fuel=11
 fuel 11 tripped fuel-exhausted consumed=12 unknown barrier=ask-unsettled | fuel=12
-fuel 12 tripped fuel-exhausted consumed=13 unknown barrier=ask-unsettled | fuel=13
-fuel 13 tripped fuel-exhausted consumed=14 unknown barrier=ask-unsettled | fuel=14
-fuel 14 tripped fuel-exhausted consumed=15 unknown barrier=ask-unsettled | fuel=15
+fuel 12 tripped fuel-exhausted consumed=13 certain prefix=true rows=1 digest=27229339670298e5 | fuel=13
+fuel 13 tripped fuel-exhausted consumed=14 certain prefix=true rows=1 digest=27229339670298e5 | fuel=14
+fuel 14 tripped fuel-exhausted consumed=15 certain prefix=true rows=1 digest=27229339670298e5 | fuel=15
 fuel 15 tripped fuel-exhausted consumed=16 certain prefix=true rows=1 digest=27229339670298e5 | fuel=16
 fuel 16..=64 x49 complete rows=1 digest=27229339670298e5 | fuel=16
 == w3c-sparql11/aggregates <http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-groupconcat-05> GROUP_CONCAT with different language tags
@@ -15970,9 +15970,9 @@ fuel 8 tripped fuel-exhausted consumed=9 unknown barrier=Group | fuel=9
 fuel 9 tripped fuel-exhausted consumed=10 unknown barrier=Group | fuel=10
 fuel 10 tripped fuel-exhausted consumed=11 unknown barrier=ask-unsettled | fuel=11
 fuel 11 tripped fuel-exhausted consumed=12 unknown barrier=ask-unsettled | fuel=12
-fuel 12 tripped fuel-exhausted consumed=13 unknown barrier=ask-unsettled | fuel=13
-fuel 13 tripped fuel-exhausted consumed=14 unknown barrier=ask-unsettled | fuel=14
-fuel 14 tripped fuel-exhausted consumed=15 unknown barrier=ask-unsettled | fuel=15
+fuel 12 tripped fuel-exhausted consumed=13 certain prefix=true rows=1 digest=27229339670298e5 | fuel=13
+fuel 13 tripped fuel-exhausted consumed=14 certain prefix=true rows=1 digest=27229339670298e5 | fuel=14
+fuel 14 tripped fuel-exhausted consumed=15 certain prefix=true rows=1 digest=27229339670298e5 | fuel=15
 fuel 15 tripped fuel-exhausted consumed=16 certain prefix=true rows=1 digest=27229339670298e5 | fuel=16
 fuel 16..=64 x49 complete rows=1 digest=27229339670298e5 | fuel=16
 == w3c-sparql11/aggregates <http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-groupconcat-06> GROUP_CONCAT with one element
@@ -15994,9 +15994,9 @@ fuel 6 tripped fuel-exhausted consumed=7 unknown barrier=Group | fuel=7
 fuel 7 tripped fuel-exhausted consumed=8 unknown barrier=Group | fuel=8
 fuel 8 tripped fuel-exhausted consumed=9 unknown barrier=ask-unsettled | fuel=9
 fuel 9 tripped fuel-exhausted consumed=10 unknown barrier=ask-unsettled | fuel=10
-fuel 10 tripped fuel-exhausted consumed=11 unknown barrier=ask-unsettled | fuel=11
-fuel 11 tripped fuel-exhausted consumed=12 unknown barrier=ask-unsettled | fuel=12
-fuel 12 tripped fuel-exhausted consumed=13 unknown barrier=ask-unsettled | fuel=13
+fuel 10 tripped fuel-exhausted consumed=11 certain prefix=true rows=1 digest=27229339670298e5 | fuel=11
+fuel 11 tripped fuel-exhausted consumed=12 certain prefix=true rows=1 digest=27229339670298e5 | fuel=12
+fuel 12 tripped fuel-exhausted consumed=13 certain prefix=true rows=1 digest=27229339670298e5 | fuel=13
 fuel 13 tripped fuel-exhausted consumed=14 certain prefix=true rows=1 digest=27229339670298e5 | fuel=14
 fuel 14..=64 x51 complete rows=1 digest=27229339670298e5 | fuel=14
 == w3c-sparql11/aggregates <http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-groupconcat-distinct> GROUP_CONCAT DISTINCT
@@ -16022,9 +16022,9 @@ fuel 10 tripped fuel-exhausted consumed=11 unknown barrier=Group | fuel=11
 fuel 11 tripped fuel-exhausted consumed=12 unknown barrier=Group | fuel=12
 fuel 12 tripped fuel-exhausted consumed=13 unknown barrier=ask-unsettled | fuel=13
 fuel 13 tripped fuel-exhausted consumed=14 unknown barrier=ask-unsettled | fuel=14
-fuel 14 tripped fuel-exhausted consumed=15 unknown barrier=ask-unsettled | fuel=15
-fuel 15 tripped fuel-exhausted consumed=16 unknown barrier=ask-unsettled | fuel=16
-fuel 16 tripped fuel-exhausted consumed=17 unknown barrier=ask-unsettled | fuel=17
+fuel 14 tripped fuel-exhausted consumed=15 certain prefix=true rows=1 digest=27229339670298e5 | fuel=15
+fuel 15 tripped fuel-exhausted consumed=16 certain prefix=true rows=1 digest=27229339670298e5 | fuel=16
+fuel 16 tripped fuel-exhausted consumed=17 certain prefix=true rows=1 digest=27229339670298e5 | fuel=17
 fuel 17 tripped fuel-exhausted consumed=18 certain prefix=true rows=1 digest=27229339670298e5 | fuel=18
 fuel 18..=64 x47 complete rows=1 digest=27229339670298e5 | fuel=18
 == w3c-sparql11/aggregates <http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-max-01> MAX
@@ -16488,9 +16488,9 @@ fuel 19 tripped fuel-exhausted consumed=20 unknown barrier=Group | fuel=20
 fuel 20 tripped fuel-exhausted consumed=21 unknown barrier=Group | fuel=21
 fuel 21 tripped fuel-exhausted consumed=22 unknown barrier=ask-unsettled | fuel=22
 fuel 22 tripped fuel-exhausted consumed=23 unknown barrier=ask-unsettled | fuel=23
-fuel 23 tripped fuel-exhausted consumed=24 unknown barrier=ask-unsettled | fuel=24
-fuel 24 tripped fuel-exhausted consumed=25 unknown barrier=ask-unsettled | fuel=25
-fuel 25 tripped fuel-exhausted consumed=26 unknown barrier=ask-unsettled | fuel=26
+fuel 23 tripped fuel-exhausted consumed=24 certain prefix=true rows=1 digest=27229339670298e5 | fuel=24
+fuel 24 tripped fuel-exhausted consumed=25 certain prefix=true rows=1 digest=27229339670298e5 | fuel=25
+fuel 25 tripped fuel-exhausted consumed=26 certain prefix=true rows=1 digest=27229339670298e5 | fuel=26
 fuel 26 tripped fuel-exhausted consumed=27 certain prefix=true rows=1 digest=27229339670298e5 | fuel=27
 fuel 27..=64 x38 complete rows=1 digest=27229339670298e5 | fuel=27
 == w3c-sparql11/aggregates <http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-sample-distinct> SAMPLE DISTINCT
@@ -16517,9 +16517,9 @@ fuel 13 tripped fuel-exhausted consumed=14 unknown barrier=Group | fuel=14
 fuel 14 tripped fuel-exhausted consumed=15 unknown barrier=Group | fuel=15
 fuel 15 tripped fuel-exhausted consumed=16 unknown barrier=ask-unsettled | fuel=16
 fuel 16 tripped fuel-exhausted consumed=17 unknown barrier=ask-unsettled | fuel=17
-fuel 17 tripped fuel-exhausted consumed=18 unknown barrier=ask-unsettled | fuel=18
-fuel 18 tripped fuel-exhausted consumed=19 unknown barrier=ask-unsettled | fuel=19
-fuel 19 tripped fuel-exhausted consumed=20 unknown barrier=ask-unsettled | fuel=20
+fuel 17 tripped fuel-exhausted consumed=18 certain prefix=true rows=1 digest=27229339670298e5 | fuel=18
+fuel 18 tripped fuel-exhausted consumed=19 certain prefix=true rows=1 digest=27229339670298e5 | fuel=19
+fuel 19 tripped fuel-exhausted consumed=20 certain prefix=true rows=1 digest=27229339670298e5 | fuel=20
 fuel 20 tripped fuel-exhausted consumed=21 certain prefix=true rows=1 digest=27229339670298e5 | fuel=21
 fuel 21..=64 x44 complete rows=1 digest=27229339670298e5 | fuel=21
 == w3c-sparql11/aggregates <http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-sum-01> SUM
@@ -20595,15 +20595,13 @@ fuel 11 tripped fuel-exhausted consumed=12 certain prefix=true rows=2 digest=f76
 fuel 12..=64 x53 complete rows=2 digest=f768f79f11595b9a | fuel=12
 == w3c-sparql11/entailment <http://www.w3.org/2009/sparql/docs/tests/data-sparql11/entailment/manifest#sparqldl-05> sparqldl-05.rq: simple undistinguished variable test.
 boolean true
-metered complete fuel=7
-explain fuel=7
-node 0 depth=0 Bgp rows=3 cells=0 algebra-node-entry=1 committed-output-row=3 bgp-candidate-quad=3
+metered complete fuel=3
+explain fuel=3
+node 0 depth=0 Bgp rows=1 cells=0 algebra-node-entry=1 committed-output-row=1 bgp-candidate-quad=1
 fuel 0 tripped fuel-exhausted consumed=1 unknown barrier=ask-unsettled | fuel=1
-fuel 1..=3 x3 tripped fuel-exhausted consumed=4 unknown barrier=ask-unsettled | fuel=4
-fuel 4 tripped fuel-exhausted consumed=5 certain prefix=true rows=1 digest=27229339670298e5 | fuel=5
-fuel 5 tripped fuel-exhausted consumed=6 certain prefix=true rows=1 digest=27229339670298e5 | fuel=6
-fuel 6 tripped fuel-exhausted consumed=7 certain prefix=true rows=1 digest=27229339670298e5 | fuel=7
-fuel 7..=64 x58 complete rows=1 digest=27229339670298e5 | fuel=7
+fuel 1 tripped fuel-exhausted consumed=2 unknown barrier=ask-unsettled | fuel=2
+fuel 2 tripped fuel-exhausted consumed=3 certain prefix=true rows=1 digest=27229339670298e5 | fuel=3
+fuel 3..=64 x62 complete rows=1 digest=27229339670298e5 | fuel=3
 == w3c-sparql11/entailment <http://www.w3.org/2009/sparql/docs/tests/data-sparql11/entailment/manifest#sparqldl-06> sparqldl-06.rq: cycle of undistinguished variables
 boolean false
 metered complete fuel=1

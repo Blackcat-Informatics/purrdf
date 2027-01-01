@@ -188,6 +188,19 @@ contract; this file covers cost.
   infallible view counts bound arguments after any `DISTINCT` check. This avoids
   copying RDF terms into the group. A scratch observer or a fallible source
   retains the materialization and charge schedule.
+- **Answers that the first rows settle.** `ASK` stops at its first solution. A `SELECT` that
+  ends in a `LIMIT` stops at its last row, where the pattern needs no order, grouping or
+  duplicate check. `FILTER`, `BIND`, `UNION` and the last expansion of a basic graph pattern
+  pass rows on as they are found. Each block is as long as all the earlier ones, so the first
+  row costs one row, and a search without a result costs about what the whole evaluation
+  does. Measured on 400,000 triples, in millions of user instructions: `ASK { ?s ?p ?o }` 0.1,
+  from 311; with `FILTER(isIRI(?s))` 0.1, from 1,429; with a filter that no row passes
+  1,378, from 1,293. Earlier patterns of a join, an `OPTIONAL` and a negation are still
+  evaluated in full. So is a query that collects evidence, and one over a view that does not
+  override `DatasetView::with_cursor_reads`. Counters, ceilings and stop signals do not
+  change where a query stops: its metered fuel is the smallest ceiling under which it
+  completes. Under a fuel ceiling each candidate is charged as it is read.
+  The first probe with a bound predicate or object still builds the index it reads.
 - **Streaming joins.** Indexed BGP sources and `VALUES` yield rows directly; `FILTER`, `BIND`,
   `UNION` and slices forward row units. A governed UNION cursor can forward committed
   rows before evaluating another arm. For basic graph patterns, property

@@ -77,7 +77,7 @@ pub mod cover;
 // `DatasetView` + `GraphMatch`. PyO3-free — pure kernel.
 pub mod dataset_cursor;
 pub mod dataset_view;
-pub use dataset_cursor::CursorDatasetView;
+pub use dataset_cursor::{CursorDatasetView, CursorReads};
 pub mod describe;
 /// Structured diagnostics: severity, source/GTS locations, conversion losses,
 /// and the [`RdfDiagnostic`] record callers translate to their reporting layer.

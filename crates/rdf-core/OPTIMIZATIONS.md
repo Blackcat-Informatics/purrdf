@@ -111,10 +111,15 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   Nested folds and larger answers start with three heap slots. Progress
   controls use heap buffers throughout to preserve checkpoints on pushes
   and relocations. The fold releases both scratch buffers on visitor failure.
-- **Indexed graph size.** `RdfDataset` answers `DatasetView::indexed_quad_count`
-  from graph prefix bounds. A named or default graph may build the graph and
-  subject order on first use, retaining four bytes per quad. A view without
-  indexed counts returns `None`, so consumers can avoid an extra scan.
+- **Graph sizes.** Freezing an `RdfDataset` counts the quads of each graph, at four bytes
+  for each named graph. `DatasetView::indexed_quad_count`, the row statistics and the choice
+  between an index and a scan read these counts, so none of them builds an index or scans.
+  A graph with more than a quarter of the quads is scanned when only the graph is bound. A
+  view without indexed counts returns `None`, so consumers can avoid an extra scan.
+- **One graph.** Where every quad is in one graph, an order that leads with the graph sorts
+  the rows as the order without it does. The dataset reads the second and never builds the
+  first, which keeps three of the five lazy orders, at four bytes per quad each, out of
+  memory.
 - **Lookup cost.** `DatasetView::lookup_reads_every_quad` says whether a lookup by subject
   or by object reads the whole view. The default is `true`, as the default
   `quads_for_pattern` filters every quad. A view with an index, or one that skips pages or

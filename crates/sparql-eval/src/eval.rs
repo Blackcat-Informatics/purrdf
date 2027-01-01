@@ -613,6 +613,9 @@ pub(crate) enum WorkspaceAdmission {
 enum CursorDelivery {
     Retained,
     Live,
+    /// As `Live`, with each block as long as all the ones before it, so that a long search
+    /// does not pay for every row as a block.
+    Growing,
     CommitUnits,
 }
 
@@ -623,6 +626,30 @@ impl CursorDelivery {
 
     fn requires_commit_units(self) -> bool {
         matches!(self, Self::CommitUnits)
+    }
+
+    /// How rows leave an evaluation as they are found: in committed units where a stop
+    /// signal or a caller's ceiling can end it, and one block at a time otherwise.
+    fn for_rows<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> Self {
+        if ctx.stop_signal().is_some() || Self::has_ceiling(ctx) {
+            Self::CommitUnits
+        } else {
+            Self::Live
+        }
+    }
+
+    /// Whether a caller's ceiling can end the evaluation.
+    fn has_ceiling<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> bool {
+        ctx.governor_state().is_some_and(|state| {
+            state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes)
+                || crate::governor::CALLER_SETTABLE_DIMENSIONS
+                    .into_iter()
+                    .any(|dimension| {
+                        !(dimension == purrdf_core::ResourceDimension::UdfDepth
+                            && ctx.user_functions.is_empty())
+                            && state.caller_ceiling(dimension).is_some()
+                    })
+        })
     }
 }
 
@@ -3658,6 +3685,20 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         self.exists_prepared_cache
             .insert_admitted(key, built.clone(), &self.growth)?;
         Ok(built)
+    }
+
+    /// How many rows a cursor source puts in its next block after `produced` rows.
+    pub(crate) fn cursor_block_rows(&self, produced: usize) -> usize {
+        if self.cursor_blocks_grow() {
+            produced.max(1)
+        } else {
+            1
+        }
+    }
+
+    /// Whether a cursor source can put several rows in a block.
+    pub(crate) const fn cursor_blocks_grow(&self) -> bool {
+        matches!(self.cursor_delivery, CursorDelivery::Growing)
     }
 
     /// Sources and reachable native providers can declare original records.
@@ -6773,17 +6814,6 @@ impl<'q, 'd: 'q, D: purrdf_core::CursorDatasetView> SelectCursor<'q, 'd, D> {
                 cursor_answer::CursorAnswer::new(request, &context.growth)
             })
             .transpose()?;
-        let commit_units = context.stop_signal().is_some()
-            || context.governor_state().is_some_and(|state| {
-                state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes)
-                    || crate::governor::CALLER_SETTABLE_DIMENSIONS
-                        .into_iter()
-                        .any(|dimension| {
-                            !(dimension == purrdf_core::ResourceDimension::UdfDepth
-                                && context.user_functions.is_empty())
-                                && state.caller_ceiling(dimension).is_some()
-                        })
-            });
         if answer
             .as_ref()
             .is_some_and(|answer| answer.is_verdict() && answer.witness_stop().is_none())
@@ -6793,12 +6823,10 @@ impl<'q, 'd: 'q, D: purrdf_core::CursorDatasetView> SelectCursor<'q, 'd, D> {
         let streaming = !answer
             .as_ref()
             .is_some_and(cursor_answer::CursorAnswer::is_verdict);
-        context.cursor_delivery = if !streaming {
-            CursorDelivery::Retained
-        } else if commit_units {
-            CursorDelivery::CommitUnits
+        context.cursor_delivery = if streaming {
+            CursorDelivery::for_rows(&context)
         } else {
-            CursorDelivery::Live
+            CursorDelivery::Retained
         };
         context.bgp_cursor_sources = streaming.then(crate::bgp::BgpSourceFactory::for_view);
         let delivered = streaming
@@ -10834,6 +10862,126 @@ pub(crate) fn eval_yielding<D: DatasetView + Sync>(
     eval_ordinary_chain_with_delivery(pattern, Some(delivery), false, ctx)
 }
 
+/// The pattern whose rows reach the answer one by one: `pattern` without the projections,
+/// expressions and filters over it.
+fn row_source(mut pattern: &GraphPattern) -> &GraphPattern {
+    while let GraphPattern::Project { inner, .. }
+    | GraphPattern::ProjectStar { inner, .. }
+    | GraphPattern::Extend { inner, .. }
+    | GraphPattern::Filter { inner, .. } = pattern
+    {
+        pattern = inner;
+    }
+    pattern
+}
+
+/// Whether the rows of `pattern` come from the query alone, so that there is no data to
+/// stop reading. Values bound before the evaluation are joined in front of the pattern.
+fn reads_no_data(mut pattern: &GraphPattern) -> bool {
+    loop {
+        match row_source(pattern) {
+            GraphPattern::Join { left, right } if matches!(**left, GraphPattern::Values { .. }) => {
+                pattern = right;
+            }
+            GraphPattern::Bgp { patterns } => return patterns.is_empty(),
+            GraphPattern::Values { .. } => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// Evaluate the pattern of an `ASK`, or of a `SELECT` that ends in a `LIMIT`, reading its
+/// sources no further than the answer needs. `None` where that takes the whole pattern.
+fn eval_settling_rows<D: DatasetView + Sync>(
+    query: &Query,
+    pattern: &GraphPattern,
+    ctx: &mut EvalCtx<'_, D>,
+) -> Result<Option<Evaluated<D::Id>>, EvalError> {
+    let (source, first_settles) = match (query, pattern) {
+        (Query::Ask { .. }, _) if !reads_no_data(pattern) => (row_source(pattern), true),
+        (
+            Query::Select { .. },
+            GraphPattern::Slice {
+                inner,
+                length: Some(1..),
+                ..
+            },
+        ) => {
+            let source = row_source(inner);
+            // An order, a grouping and a distinct bag have their own ways to stop at a
+            // `LIMIT`.
+            if matches!(
+                source,
+                GraphPattern::OrderBy { .. }
+                    | GraphPattern::Group { .. }
+                    | GraphPattern::Distinct { .. }
+                    | GraphPattern::Reduced { .. }
+            ) {
+                return Ok(None);
+            }
+            (source, false)
+        }
+        _ => return Ok(None),
+    };
+    // An application has its own order of evaluation, and stops at the first solution by
+    // itself. An `OPTIONAL` and a `MINUS` evaluate both sides before their first row.
+    if matches!(
+        source,
+        GraphPattern::Apply { .. } | GraphPattern::LeftJoin { .. } | GraphPattern::Minus { .. }
+    ) {
+        return Ok(None);
+    }
+    // An undecided row settles nothing, and its evidence belongs to the whole answer.
+    if ctx.evidence_verdict.is_some() || ctx.may_have_evidence() {
+        return Ok(None);
+    }
+    let Some(sources) = crate::bgp::BgpSourceFactory::of_view() else {
+        return Ok(None);
+    };
+    let delivery = std::mem::replace(&mut ctx.cursor_delivery, CursorDelivery::Growing);
+    let previous = ctx.bgp_cursor_sources.replace(sources);
+    let mut settling = None;
+    let mut blocks = crate::AdmittedVec::new(&ctx.growth);
+    let mut consume = |rows: &SolutionSeq<D::Id>, _: &mut EvalCtx<'_, D>| {
+        if rows.is_empty() {
+            return Ok(std::ops::ControlFlow::Continue(()));
+        }
+        if first_settles {
+            settling = Some(rows.clone());
+            return Ok(std::ops::ControlFlow::Break(()));
+        }
+        blocks.push(rows.clone())?;
+        Ok(std::ops::ControlFlow::Continue(()))
+    };
+    let evaluated = eval_yielding(pattern, &mut RowConsumer::new(&mut consume), ctx);
+    ctx.cursor_delivery = delivery;
+    ctx.bgp_cursor_sources = previous;
+    let evaluated = evaluated?;
+    let rows = if let Some(rows) = settling {
+        rows
+    } else if blocks.is_empty() {
+        return Ok(Some(evaluated));
+    } else {
+        let schema = syntactic_schema_admitted(pattern, &ctx.growth)?;
+        let mut rows = crate::solution::RowsBuilder::new(&ctx.growth);
+        for block in blocks {
+            for row in block.align_to_admitted(&schema, &ctx.growth)?.rows {
+                rows.push_row(row)?;
+            }
+        }
+        SolutionSeq {
+            schema,
+            rows: rows.finish()?,
+        }
+    };
+    Ok(Some(match evaluated {
+        Evaluated::Complete(_) => Evaluated::Complete(rows),
+        Evaluated::Truncated(truncation) => {
+            Evaluated::Truncated(Truncation::new(rows, truncation.split().1))
+        }
+    }))
+}
+
 /// Execute the original answer pattern with its exact verdict as the consumer.
 /// The final modifier-wrapped pattern, rather than an inner scan, owns the stop.
 pub(crate) fn eval_answer_pattern<D: DatasetView + Sync>(
@@ -11320,7 +11468,12 @@ pub(crate) const fn query_pattern(query: &Query) -> &GraphPattern {
 /// extra row is precisely enough to tell "exactly full" from "overflowed", and it is the
 /// only row the pushdown computes that the answer never uses.
 ///
-/// # Only `SELECT` has a row-denominated root cap
+/// # `ASK` needs one row
+///
+/// Its answer is whether the sequence is empty, so its root ceiling is one row, with
+/// nothing extra to tell it from an overflow.
+///
+/// # Graph-producing forms have no row-denominated root cap
 ///
 /// For a graph-producing form the cap denominates output *triples*
 /// ([`crate::construct::commit_answer_triples`]), and one solution row can instantiate a
@@ -11341,6 +11494,9 @@ fn install_answer_cap_pushdown<D: DatasetView + Sync>(
                 .get(purrdf_core::ResourceDimension::AnswerRows)
                 .saturating_add(1)
         }
+        // One row settles `ASK`, unless rows can carry evidence: an undecided row does
+        // not settle it, so the first decided one can come later.
+        (Query::Ask { pattern, .. }, _) if !ctx.may_have_evidence() && !reads_no_data(pattern) => 1,
         // No root cap: semantic slices install their local pushdown only if reached.
         _ => return Ok(()),
     };
@@ -11711,6 +11867,8 @@ pub(crate) fn evaluate_query_evaluated_over<D: DatasetView + Sync>(
                     crate::join_plan::FactorizedDistinct::build(pattern, &ctx.growth)?
             {
                 evaluate_factorized_distinct(pattern, &plan, ctx)?
+            } else if let Some(settled) = eval_settling_rows(query, pattern, ctx)? {
+                settled
             } else {
                 eval_answer_pattern(pattern, ctx)?
             };

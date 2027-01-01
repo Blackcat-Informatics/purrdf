@@ -10,7 +10,7 @@ use super::{
 use crate::bgp::{BgpCursor, BgpCursorPoll, BgpSourceFactory, BgpStart, PositivePlan};
 use crate::binop::{CartesianProduct, HashJoinCursor};
 use crate::governor::lift::{DetachedLift, Evaluated, Lift, Truncation};
-use crate::solution::{RowBagIntoIter, RowsBuilder, SolutionSeq};
+use crate::solution::{RetainedRow, RowBagIntoIter, RowsBuilder, SolutionSeq};
 use crate::{AdmittedVec, EvalError, WorkspaceCapability};
 use purrdf_core::{DatasetView, ViewTermId};
 use purrdf_sparql_algebra::GraphPattern;
@@ -106,56 +106,68 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> Producer<'a, I, P> {
         }
     }
 
-    fn poll<'d: 'a, D: DatasetView<Id = I, ProbePlan = P> + Sync>(
+    /// The next row of a producer other than a BGP, which forms its own blocks.
+    fn next_row<'d: 'a, D: DatasetView<Id = I, ProbePlan = P> + Sync>(
         &mut self,
         node: &GraphPattern,
         ctx: &mut EvalCtx<'d, D>,
-        factory: BgpSourceFactory<D>,
-    ) -> Result<BgpCursorPoll<I>, EvalError> {
-        let (row, schema, produced) = match self {
-            Self::Bgp(cursor) => return cursor.next(ctx, factory),
+    ) -> Result<Option<RetainedRow<I>>, EvalError> {
+        match self {
+            Self::Bgp(_) => Err(EvalError::internal("a BGP was read row by row")),
             Self::Values(cursor) => {
                 let GraphPattern::Values { bindings, .. } = node else {
                     return Err(EvalError::internal(
                         "retained VALUES lost its algebra position",
                     ));
                 };
-                (
-                    cursor.next(bindings, ctx)?,
-                    cursor.schema.clone(),
-                    cursor.produced(),
-                )
+                cursor.next(bindings, ctx)
             }
-            Self::Path(cursor) => (cursor.next(ctx)?, cursor.schema.clone(), cursor.produced()),
+            Self::Path(cursor) => cursor.next(ctx),
+            Self::Join(cursor) => cursor.next(ctx),
+            Self::Resident { rows, .. } => Ok(rows.as_mut().and_then(Iterator::next)),
+        }
+    }
+
+    /// The rows read so far, and the columns they have. A resident relation counts as read.
+    fn progress(&self) -> Result<(SolutionSeq<I>, usize), EvalError> {
+        Ok(match self {
+            Self::Bgp(_) => return Err(EvalError::internal("a BGP was read row by row")),
+            Self::Values(cursor) => (SolutionSeq::empty(cursor.schema.clone()), cursor.produced()),
+            Self::Path(cursor) => (SolutionSeq::empty(cursor.schema.clone()), cursor.produced()),
             Self::Join(cursor) => (
-                cursor.next(ctx)?,
-                cursor.schema().clone(),
+                SolutionSeq::empty(cursor.schema().clone()),
                 cursor.produced(),
             ),
             Self::Resident {
-                rows,
-                header,
-                produced,
-            } => {
-                let Some(row) = rows.as_mut().and_then(Iterator::next) else {
-                    return Ok(BgpCursorPoll::Complete {
-                        header: header.clone(),
-                        produced: *produced,
-                    });
-                };
-                (Some(row), header.schema.clone(), *produced)
-            }
-        };
-        let Some(row) = row else {
-            return Ok(BgpCursorPoll::Complete {
-                header: SolutionSeq::empty(schema),
-                produced,
-            });
-        };
+                header, produced, ..
+            } => (header.clone(), *produced),
+        })
+    }
+
+    fn poll<'d: 'a, D: DatasetView<Id = I, ProbePlan = P> + Sync>(
+        &mut self,
+        node: &GraphPattern,
+        ctx: &mut EvalCtx<'d, D>,
+        factory: BgpSourceFactory<D>,
+    ) -> Result<BgpCursorPoll<I>, EvalError> {
+        if let Self::Bgp(cursor) = self {
+            return cursor.next(ctx, factory);
+        }
+        let wanted = ctx.cursor_block_rows(self.progress()?.1);
         let mut rows = RowsBuilder::new(&ctx.growth);
-        rows.push_row(row)?;
+        let mut count = 0;
+        while count < wanted
+            && let Some(row) = self.next_row(node, ctx)?
+        {
+            rows.push_row(row)?;
+            count += 1;
+        }
+        let (header, produced) = self.progress()?;
+        if count == 0 {
+            return Ok(BgpCursorPoll::Complete { header, produced });
+        }
         Ok(BgpCursorPoll::Row(SolutionSeq {
-            schema,
+            schema: header.schema,
             rows: rows.finish()?,
         }))
     }
