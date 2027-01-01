@@ -362,6 +362,11 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Fixed
 
+- `purrdf_stack::reserve` keeps an outer reservation in force when the reserved total
+  passes `usize::MAX`. A nested reservation on top of one that large panicked with
+  overflow checks and released the outer one without them. Closing the last reservation
+  restores the exact floor on every target, also when a walk inside it refused, where the
+  floor could be lost and later checks could pass or refuse wrongly.
 - A refused operation of `purrdf_lex::allocation` leaves the account and the value as
   documented. `Memory::append` and `Memory::sort_by` refund the buffers they destroy,
   and `SharedOwned::retain_current` returns the account to the admitted total when its
