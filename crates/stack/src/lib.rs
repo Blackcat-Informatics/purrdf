@@ -584,6 +584,12 @@ fn remaining_at(sp: usize) -> Result<usize, FloorError> {
 /// now. A floor still installed when the last reserve closes
 /// becomes the floor of the running stack.
 ///
+/// The value returned is a plain address. Put back over a second floor installed under the
+/// same open reserves, it stands as given: closing a reserve that it already counted does not
+/// lower it, and it refuses earlier than it must until the first floor is replaced in turn. A
+/// host that nests floors under open reserves uses [`replace_context`], which puts back the
+/// exact state.
+///
 /// A host that runs a computation on another stack while a [`reserve`] or a [`walk`] scope
 /// is open switches with [`replace_context`]: a floor alone carries neither. A host that
 /// stops every check installs [`EXHAUSTED`], which no reserve raises or lowers.
@@ -1618,6 +1624,35 @@ mod tests {
                     replace_context(old);
                 }
             }
+        })
+        .expect("spawn");
+    }
+
+    /// A reserve that closes inside two refused walks is given back by both: the floor the
+    /// outer walk restores keeps only what is still open.
+    #[test]
+    fn a_reserve_closed_inside_nested_refused_walks_is_given_back() {
+        fn refuse() {
+            walk_refuse(WalkRefusal {
+                construct: "a level",
+                cause: MarginRefusal::Exhausted,
+            });
+        }
+        on_stack(2 * 1024 * 1024, || {
+            let host = FLOOR.with(Cell::get) + 8192;
+            let outer = reserve(0);
+            let old = replace_floor(host);
+            let mut largest = Some(reserve(usize::MAX));
+            let _ = walk(|| {
+                refuse();
+                let _ = walk(|| {
+                    refuse();
+                    drop(largest.take());
+                });
+            });
+            assert_eq!(FLOOR.with(Cell::get), host);
+            replace_floor(old);
+            drop(outer);
         })
         .expect("spawn");
     }
