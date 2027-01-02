@@ -94,6 +94,9 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Added
 
+- `DatasetView::with_cursor_reads` and the trait `CursorReads` give code that is generic
+  over `DatasetView` the lazy reads of a `CursorDatasetView`. The method is provided and
+  returns `None`; a view type with cursor reads overrides it.
 - `DatasetView` has three methods with default bodies, which change no existing
   implementation: `ranking_estimate` and `ranking_cost`, which order joins for
   an execution with no caller ceiling, and `join_domain_size`, the term count a
@@ -163,6 +166,25 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- `ASK` stops at the first solution, and a closing `LIMIT` stops at its last row, where the
+  pattern needs no order, grouping or duplicate check and has no `OPTIONAL` or `MINUS` as
+  its outermost operator. For a basic graph pattern of one triple pattern, also below
+  `FILTER`, `BIND` and `UNION`, the cost of a query that its first rows settle no longer
+  follows the size of the dataset, apart from the index that the first probe with a bound
+  predicate or object builds. A query that no row settles, such as an `ASK` whose `FILTER`
+  rejects every row, still reads the whole pattern, and so does any `SELECT` under a
+  live-byte ceiling, which the streamed path would exceed before the whole pattern does.
+  Answers and row order are unchanged.
+  Rows are read and filtered in blocks: an error in the block that settles the answer, or in
+  an earlier one, is raised, and an error in a later block is not met. Such a query uses less
+  fuel, both metered and under a ceiling. Under a scratch ceiling a block of rows can reach
+  the ceiling earlier, so fewer rows can be kept. Where a stop or ceiling makes a property
+  path miss a row, the path ends before the next one if a `LIMIT` or `OFFSET` above it
+  selects by position, and the rows it gave are certified as the first ones. Elsewhere the
+  rows after the missing one are kept too, and are certified as answers but not as the first
+  ones. The governor profile version is 31; remeasure ceilings for `ASK` and `LIMIT` queries.
+- An `RdfDataset` counts the quads of each graph when it is frozen. With all quads in one
+  graph it builds two lazy orders in place of five.
 - The minimum supported Rust version is 1.101, up from 1.98. The resolved dependency
   graph requires 1.101.0: `thin-rust-error` 0.1.2 and EntailKit 0.2.0, which the
   conformance harness uses, both declare it. A consumer on an older compiler stays on

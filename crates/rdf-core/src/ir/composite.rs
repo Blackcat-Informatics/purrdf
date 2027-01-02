@@ -1990,6 +1990,10 @@ impl crate::ContentIdentified for CompositeDatasetView {
 }
 
 impl DatasetView for CompositeDatasetView {
+    fn with_cursor_reads<U: crate::CursorReads<Self>>(user: U) -> Option<U::Output> {
+        Some(user.with_cursor())
+    }
+
     fn rewrite_builder(&self) -> RdfDatasetBuilder {
         let mut configured = Vec::new();
         self.configured_datasets(&mut configured);

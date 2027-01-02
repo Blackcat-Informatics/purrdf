@@ -577,11 +577,29 @@ fn annotation_components(row: &AnnotationRow) -> [TermId; 3] {
 #[derive(Debug, Default)]
 struct QuadIndexes {
     capacity: super::builder::LocalCapacity,
+    /// The one graph every quad is in, if there is one. A graph-leading order is then the
+    /// same row order as its graph-free twin, so it is never built.
+    sole_graph: Option<GraphMatch>,
+    /// The quads in the default graph.
+    default_rows: u32,
+    /// The quads in each of the dataset's `named_graphs`.
+    named_rows: Box<[u32]>,
     pos: OnceLock<Box<[u32]>>,
     osp: OnceLock<Box<[u32]>>,
     gspo: OnceLock<Box<[u32]>>,
     gpos: OnceLock<Box<[u32]>>,
     gosp: OnceLock<Box<[u32]>>,
+}
+
+impl QuadIndexes {
+    /// The permutations a query of this dataset can read and that need an array.
+    fn reachable(&self) -> impl Iterator<Item = QuadPermutation> + use<> {
+        let sole_graph = self.sole_graph.is_some();
+        QuadPermutation::ALL
+            .into_iter()
+            .skip(1)
+            .filter(move |permutation| !sole_graph || permutation.graph_free().is_none())
+    }
 }
 
 /// A quad-position axis, used to describe a permutation's sort-key order.
@@ -695,6 +713,17 @@ impl QuadPermutation {
             Self::Gspo => AxisOrder::new([G, S, P, O]),
             Self::Gpos => AxisOrder::new([G, P, O, S]),
             Self::Gosp => AxisOrder::new([G, O, S, P]),
+        }
+    }
+
+    /// The order that sorts the rows of a single graph as this graph-leading one does, or
+    /// `None` for an order that does not lead with the graph.
+    const fn graph_free(self) -> Option<Self> {
+        match self {
+            Self::Gspo => Some(Self::Spog),
+            Self::Gpos => Some(Self::Pos),
+            Self::Gosp => Some(Self::Osp),
+            Self::Spog | Self::Pos | Self::Osp => None,
         }
     }
 }
@@ -1019,6 +1048,43 @@ impl Iterator for QuadPatternCursor {
 
 impl std::iter::FusedIterator for QuadPatternCursor {}
 
+/// Count the `quads` in the default graph, and those in each of the sorted `named_graphs`. A
+/// dataset with no named graph allocates nothing for it.
+fn graph_rows<S: purrdf_lex::allocation::Admission + ?Sized>(
+    quads: &[QuadRow],
+    named_graphs: &[TermId],
+    memory: &mut purrdf_lex::allocation::Memory<'_, S>,
+) -> Result<(u32, Box<[u32]>), purrdf_lex::allocation::StorageError> {
+    if named_graphs.is_empty() {
+        // A dataset holds at most `u32::MAX` quads: its orders are `u32` ordinals.
+        return Ok((quads.len() as u32, Box::default()));
+    }
+    let mut default_rows = 0;
+    let mut rows = Vec::new();
+    memory.reserve(&mut rows, named_graphs.len())?;
+    rows.resize(named_graphs.len(), 0);
+    let progress = memory.admission().progress_enabled();
+    let mut last = None;
+    for quad in quads {
+        if progress {
+            memory.admission_mut().checkpoint(1)?;
+        }
+        let Some(graph) = quad.g else {
+            default_rows += 1;
+            continue;
+        };
+        let slot = match last {
+            Some((previous, slot)) if previous == graph => slot,
+            _ => named_graphs
+                .binary_search(&graph)
+                .expect("a frozen dataset lists the graph of every quad"),
+        };
+        last = Some((graph, slot));
+        rows[slot] += 1;
+    }
+    Ok((default_rows, memory.boxed_slice(rows)?))
+}
+
 impl RdfDataset {
     /// Visit physical source records that changed between two independently
     /// frozen carriers. IDs belong to the indicated original carrier; dictionary
@@ -1122,6 +1188,17 @@ impl RdfDataset {
         } else {
             None
         };
+        let (default_rows, named_rows) = graph_rows(&quads, &named_graphs, memory)?;
+        let sole_graph = if quads.is_empty() {
+            None
+        } else if default_rows as usize == quads.len() {
+            Some(GraphMatch::Default)
+        } else {
+            named_rows
+                .iter()
+                .position(|&rows| rows as usize == quads.len())
+                .map(|slot| GraphMatch::Named(named_graphs[slot]))
+        };
         let dataset = Self {
             dictionary,
             statistics,
@@ -1135,7 +1212,12 @@ impl RdfDataset {
             annotation_orders: std::array::from_fn(|_| OnceLock::new()),
             locations,
             caps,
-            indexes: QuadIndexes::default(),
+            indexes: QuadIndexes {
+                sole_graph,
+                default_rows,
+                named_rows,
+                ..QuadIndexes::default()
+            },
             named_graphs,
             predecessor_index: OnceLock::new(),
             statement_graph_rows: OnceLock::new(),
@@ -1623,6 +1705,38 @@ impl RdfDataset {
         Self::compare_probe_rows(&QuadProbePlan { perm, prefix: 0 }, left, right)
     }
 
+    /// How many quads are in `graph`, counted when the dataset was frozen.
+    pub(super) fn graph_row_count(&self, graph: GraphMatch) -> usize {
+        match graph {
+            GraphMatch::Any => self.quads.len(),
+            GraphMatch::Default => self.indexes.default_rows as usize,
+            GraphMatch::Named(graph) => self
+                .named_graphs
+                .binary_search(&graph)
+                .map_or(0, |slot| self.indexes.named_rows[slot] as usize),
+        }
+    }
+
+    /// Whether a run of `rows` candidates is read by scanning every quad: an order other
+    /// than the table's own costs a random read for each row.
+    const fn scans_instead(&self, rows: usize) -> bool {
+        rows.saturating_mul(4) > self.quads.len()
+    }
+
+    /// The plan this dataset serves `plan` with for graph `g`. Where every quad is in one
+    /// graph, a graph-leading order is its graph-free twin with the graph key dropped.
+    /// `None` when `g` is another graph, which has no quad.
+    fn resolved_plan(&self, plan: &QuadProbePlan, g: GraphMatch) -> Option<QuadProbePlan> {
+        let (Some(sole), Some(perm)) = (self.indexes.sole_graph, plan.perm.graph_free()) else {
+            return Some(*plan);
+        };
+        // A graph-leading order is chosen only for a bound graph, which is its first key.
+        (g == sole).then(|| QuadProbePlan {
+            perm,
+            prefix: plan.prefix.saturating_sub(1),
+        })
+    }
+
     /// The contiguous `[lo, hi)` candidate run for this row's `(s, p, o, g)` values under
     /// a precomputed [`QuadProbePlan`] — the **value-dependent** half of
     /// [`Self::pattern_candidate_run`]. Builds the `target` key for the plan's `prefix`
@@ -1638,6 +1752,9 @@ impl RdfDataset {
         o: Option<TermId>,
         g: GraphMatch,
     ) -> (QuadPermutation, usize, usize) {
+        let Some(plan) = self.resolved_plan(plan, g) else {
+            return (QuadPermutation::Spog, 0, 0);
+        };
         let axes = plan.perm.axes();
         // The bound key for one of the `prefix` leading axes — each is bound by
         // construction of the plan, so the `expect`/`unreachable` cannot fire.
@@ -1693,10 +1810,18 @@ impl RdfDataset {
         o: Option<TermId>,
         g: GraphMatch,
     ) -> (QuadCandidateAccess, usize, usize) {
+        // The run of a graph alone is as long as the graph, so a graph that is scanned
+        // anyway needs no order built to find that out.
+        if plan.prefix == 1
+            && plan.perm.graph_free().is_some()
+            && self.scans_instead(self.graph_row_count(g))
+        {
+            return (QuadCandidateAccess::Sequential, 0, self.quads.len());
+        }
         let (best, lo, hi) = self.candidate_run(plan, s, p, o, g);
         match best {
             QuadPermutation::Spog => (QuadCandidateAccess::Sequential, lo, hi),
-            _ if (hi - lo).saturating_mul(4) > self.quads.len() => {
+            _ if self.scans_instead(hi - lo) => {
                 (QuadCandidateAccess::Sequential, 0, self.quads.len())
             }
             _ => (QuadCandidateAccess::Permuted(best), lo, hi),
@@ -1725,6 +1850,9 @@ impl RdfDataset {
         o: Option<TermId>,
         g: GraphMatch,
     ) -> usize {
+        if (s, p, o) == (None, None, None) {
+            return self.graph_row_count(g);
+        }
         let (_perm, lo, hi) = self.pattern_candidate_run(s, p, o, g);
         hi - lo
     }
@@ -2558,7 +2686,7 @@ impl RdfDataset {
     ///
     /// Query builders carry RDF data only. A graph with configured content or
     /// derivation metadata is not a query-output certificate and returns `None`.
-    /// Quad permutations use five boxed `u32` ordinal arrays sorted in place;
+    /// Each quad permutation a query can read is a boxed `u32` ordinal array sorted in place;
     /// target/component orders use eight ordinals per reifier binding, and the
     /// annotation predicate/object masks use three per annotation.
     /// [`Self::warm_query_indexes`] finishes those allocations before publication.
@@ -2571,7 +2699,11 @@ impl RdfDataset {
         {
             return None;
         }
-        let permutations = self.quads.len().checked_mul(5 * size_of::<u32>())?;
+        let permutations = self
+            .quads
+            .len()
+            .checked_mul(self.indexes.reachable().count() * size_of::<u32>())?
+            .checked_add(size_of_val(self.indexes.named_rows.as_ref()))?;
         let reifier_orders = self.reifiers.len().checked_mul(size_of::<[u32; 8]>())?;
         let annotation_orders = self.annotations.len().checked_mul(3 * size_of::<u32>())?;
         // A statement histogram can hold at most one entry per named graph.
@@ -2636,13 +2768,7 @@ impl RdfDataset {
     /// # Errors
     /// Returns the host's actual capacity allocation refusal.
     pub fn warm_query_indexes(&self) -> Result<(), QueryIndexAllocationError> {
-        for permutation in [
-            QuadPermutation::Pos,
-            QuadPermutation::Osp,
-            QuadPermutation::Gspo,
-            QuadPermutation::Gpos,
-            QuadPermutation::Gosp,
-        ] {
+        for permutation in self.indexes.reachable() {
             self.try_permutation(permutation)
                 .map_err(QueryIndexAllocationError::Permutation)?;
         }
@@ -2665,13 +2791,7 @@ impl RdfDataset {
         &mut self,
         memory: &mut purrdf_lex::allocation::Memory<'_, S>,
     ) -> Result<(), purrdf_lex::allocation::StorageError> {
-        for permutation in [
-            QuadPermutation::Pos,
-            QuadPermutation::Osp,
-            QuadPermutation::Gspo,
-            QuadPermutation::Gpos,
-            QuadPermutation::Gosp,
-        ] {
+        for permutation in self.indexes.reachable() {
             let axes = permutation.axes();
             cache_permutation_with_memory(
                 self.permutation_cell(permutation),
@@ -3026,7 +3146,8 @@ mod tests {
             rows: 3,
         };
         dataset.warm_query_indexes_with_memory(&mut memory).unwrap();
-        assert!(memory.admitted_bytes() >= 3 * 5 * size_of::<u32>());
+        // One graph: the two graph-free orders, and no graph-leading one.
+        assert!(memory.admitted_bytes() >= 3 * 2 * size_of::<u32>());
         assert_eq!(
             dataset
                 .quads_for_pattern_indexed(None, Some(predicate), Some(object), GraphMatch::Any)
@@ -3040,6 +3161,137 @@ mod tests {
 
     fn iri(b: &mut RdfDatasetBuilder, n: &str) -> TermId {
         b.intern_iri(&format!("http://example.org/{n}")).unwrap()
+    }
+
+    /// A dataset whose quads share one graph, default or named, reads every pattern shape in
+    /// the rows, order and estimates it has through the graph-leading orders, builds none of
+    /// them, and serves an unbound read of its graph with no order at all.
+    #[test]
+    fn a_single_graph_reads_through_the_graph_free_orders() {
+        for named in [false, true] {
+            let build = || {
+                let mut builder = RdfDatasetBuilder::new();
+                let graph = iri(&mut builder, "g");
+                let other = iri(&mut builder, "other");
+                let ids: [TermId; 7] =
+                    std::array::from_fn(|index| iri(&mut builder, &format!("t{index}")));
+                for index in 0..60 {
+                    let (s, p, o) = (ids[index % 7], ids[index % 3], ids[index % 5]);
+                    builder.push_quad(s, p, o, named.then_some(graph)).unwrap();
+                }
+                let dataset = Arc::try_unwrap(builder.freeze().unwrap()).unwrap();
+                (dataset, ids, graph, other)
+            };
+            let (single, ids, graph, other) = build();
+            let (mut general, ..) = build();
+            general.indexes.sole_graph = None;
+            let own = if named {
+                GraphMatch::Named(graph)
+            } else {
+                GraphMatch::Default
+            };
+            assert_eq!(
+                single
+                    .quads_for_pattern_indexed(None, None, None, own)
+                    .count(),
+                single.quads.len()
+            );
+            for permutation in QuadPermutation::ALL.into_iter().skip(1) {
+                assert!(single.permutation_cell(permutation).get().is_none());
+            }
+            let bound: Vec<_> = std::iter::once(None).chain(ids.map(Some)).collect();
+            let graphs = [
+                GraphMatch::Any,
+                GraphMatch::Default,
+                GraphMatch::Named(graph),
+                GraphMatch::Named(other),
+            ];
+            for &s in &bound {
+                for &p in &bound {
+                    for &o in &bound {
+                        for g in graphs {
+                            let read = |dataset: &RdfDataset| {
+                                dataset
+                                    .quads_for_pattern_indexed(s, p, o, g)
+                                    .collect::<Vec<_>>()
+                            };
+                            assert_eq!(read(&single), read(&general), "{s:?} {p:?} {o:?} {g:?}");
+                            assert_eq!(
+                                single.cardinality_estimate(s, p, o, g),
+                                general.cardinality_estimate(s, p, o, g),
+                                "{s:?} {p:?} {o:?} {g:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            for permutation in [
+                QuadPermutation::Gspo,
+                QuadPermutation::Gpos,
+                QuadPermutation::Gosp,
+            ] {
+                assert!(single.permutation_cell(permutation).get().is_none());
+                assert!(general.permutation_cell(permutation).get().is_some());
+            }
+        }
+    }
+
+    /// A graph with no other position bound is counted, and a graph with most of the quads is
+    /// read, without building an order.
+    #[test]
+    fn a_graph_alone_is_counted_without_an_order() {
+        let mut builder = RdfDatasetBuilder::new();
+        let graphs: [TermId; 4] =
+            std::array::from_fn(|index| iri(&mut builder, &format!("g{index}")));
+        let predicate = iri(&mut builder, "p");
+        for index in 0..60 {
+            let subject = iri(&mut builder, &format!("s{index}"));
+            let graph = match index % 10 {
+                0 => Some(graphs[0]),
+                1 | 2 => Some(graphs[1]),
+                _ => None,
+            };
+            builder
+                .push_quad(subject, predicate, subject, graph)
+                .unwrap();
+        }
+        builder.declare_named_graph(graphs[2]).unwrap();
+        let dataset = builder.freeze().unwrap();
+        for (graph, rows) in [
+            (GraphMatch::Any, 60),
+            (GraphMatch::Default, 42),
+            (GraphMatch::Named(graphs[0]), 6),
+            (GraphMatch::Named(graphs[1]), 12),
+            (GraphMatch::Named(graphs[2]), 0),
+            (GraphMatch::Named(graphs[3]), 0),
+        ] {
+            assert_eq!(
+                dataset.cardinality_estimate(None, None, None, graph),
+                rows,
+                "{graph:?}"
+            );
+            assert_eq!(
+                crate::SnapshotStatistics::stream_rows(
+                    &*dataset,
+                    graph,
+                    crate::StatisticsStream::Asserted
+                )
+                .map(|count| count.value),
+                Some(rows as u64),
+                "{graph:?}"
+            );
+        }
+        let read = |graph| {
+            dataset
+                .quads_for_pattern_indexed(None, None, None, graph)
+                .count()
+        };
+        assert_eq!(read(GraphMatch::Default), 42);
+        for permutation in QuadPermutation::ALL.into_iter().skip(1) {
+            assert!(dataset.permutation_cell(permutation).get().is_none());
+        }
+        assert_eq!(read(GraphMatch::Named(graphs[0])), 6);
+        assert_eq!(read(GraphMatch::Named(graphs[2])), 0);
     }
 
     #[test]

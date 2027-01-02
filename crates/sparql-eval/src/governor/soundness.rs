@@ -399,6 +399,31 @@ impl SpineContext {
         }
     }
 
+    /// The classification above `edge` of rows that this one describes below it: the value
+    /// of [`descend`](Self::descend) folded from the root through `edge` first and then
+    /// through the edges folded into `self`, without those edges.
+    ///
+    /// Three facts about them decide it, and `self` holds each. Roles compose in any order,
+    /// so their joint effect on the class is that of `self.class`. A selection at `edge`
+    /// adds [`SpineClass::Unknown`] exactly where one of them keeps only the bag, which is
+    /// where the order is lost. A selection among them was applied to the edges below it.
+    pub(crate) const fn ascend(self, edge: ChildEdge) -> Self {
+        let unordered = matches!(self.order, OrderCertainty::Unordered);
+        Self {
+            class: if edge.selects_by_position && unordered {
+                SpineClass::Unknown
+            } else {
+                self.class.compose(edge.role)
+            },
+            order: if matches!(edge.fidelity, PrefixFidelity::BagOnly) {
+                OrderCertainty::Unordered
+            } else {
+                self.order
+            },
+            under_positional_selection: self.under_positional_selection || edge.selects_by_position,
+        }
+    }
+
     /// Build a context directly, for tests that need to enumerate the licence's domain
     /// rather than reach each point through a plan.
     #[cfg(test)]
@@ -871,6 +896,26 @@ impl ChildEdges {
 pub(crate) fn child_edges(pattern: &GraphPattern) -> ChildEdges {
     child_edges_admitted(pattern, &WorkspaceCapability::resident())
         .expect("resident child-edge classification")
+}
+
+/// The edge to the operand of `pattern` at `ordinal`, read without storage. Operands come
+/// before the patterns inside expressions, so the ordinal is that of [`ChildEdges::at`], and
+/// an ordinal past the last operand answers [`ChildEdge::OPAQUE`] in the same way.
+pub(crate) fn child_edge(pattern: &GraphPattern, ordinal: usize) -> ChildEdge {
+    let mut position = 0;
+    let mut found = ChildEdge::OPAQUE;
+    visit_pattern_parts(pattern, &mut |part| match part {
+        PatternPart::Child(_, edge) if position == ordinal => {
+            found = edge;
+            true
+        }
+        PatternPart::Child(..) => {
+            position += 1;
+            false
+        }
+        PatternPart::Expression(_) => false,
+    });
+    found
 }
 
 /// Keep the original four inline edge slots and admit actual heap growth before

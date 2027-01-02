@@ -1002,6 +1002,14 @@ impl<D: DatasetView + Sync> PathCtx<'_, D> {
         self.overspent() || self.halted()
     }
 
+    /// Whether a governor has stopped this execution. Unlike [`halted`](Self::halted),
+    /// this does not poll the stop signal.
+    fn tripped(&self) -> bool {
+        self.governors
+            .as_ref()
+            .is_some_and(|state| state.tripped().is_some())
+    }
+
     /// Whether a governor or a failure has already stopped this execution.
     ///
     /// One null test on an ungoverned traversal — which is every traversal that did not
@@ -2938,6 +2946,16 @@ mod tests {
         );
     }
 
+    /// The rows of an ungoverned path.
+    fn completed(
+        result: Result<crate::governor::lift::Evaluated<TermId>, EvalError>,
+    ) -> SolutionSeq {
+        result
+            .expect("path eval")
+            .into_complete(|_| ())
+            .expect("no governor stops the path")
+    }
+
     /// Resolve a dataset id to its IRI local name (tests use only IRIs).
     fn local_of(ds: &RdfDataset, id: TermId) -> String {
         match ds.resolve(id) {
@@ -2956,7 +2974,7 @@ mod tests {
         vars: &[&str],
     ) -> Vec<Vec<Option<String>>> {
         let mut ctx = EvalCtx::new(ds);
-        let seq = eval_path(subject, path, object, &mut ctx).expect("path eval");
+        let seq = completed(eval_path(subject, path, object, &mut ctx));
         let cols: Vec<usize> = vars
             .iter()
             .map(|v| {
@@ -3685,12 +3703,12 @@ mod tests {
         let plus = PropertyPathExpression::OneOrMore(Child::new(named("p")));
         // :a :p+ :c  → true (one unit solution).
         let mut ctx = EvalCtx::new(&ds);
-        let hit = eval_path(&ground("a"), &plus, &ground("c"), &mut ctx).expect("eval");
+        let hit = completed(eval_path(&ground("a"), &plus, &ground("c"), &mut ctx));
         assert_eq!(hit.len(), 1);
         assert!(hit.schema.is_empty());
         // :a :p+ :a  → false (no solutions; acyclic).
         let mut ctx = EvalCtx::new(&ds);
-        let miss = eval_path(&ground("a"), &plus, &ground("a"), &mut ctx).expect("eval");
+        let miss = completed(eval_path(&ground("a"), &plus, &ground("a"), &mut ctx));
         assert!(miss.is_empty());
     }
 
@@ -3771,7 +3789,7 @@ mod tests {
         let plus = PropertyPathExpression::OneOrMore(Child::new(named("p")));
         // :nobody is not in the graph → empty, but the schema still carries ?o.
         let mut ctx = EvalCtx::new(&ds);
-        let seq = eval_path(&ground("nobody"), &plus, &var("o"), &mut ctx).expect("eval");
+        let seq = completed(eval_path(&ground("nobody"), &plus, &var("o"), &mut ctx));
         assert!(seq.is_empty());
         assert_eq!(seq.schema.vars(), &[Variable::new("o")]);
     }
@@ -3827,9 +3845,9 @@ mod tests {
         let ds = graph_of(&[("a", "p", "b"), ("b", "p", "c"), ("c", "p", "d")]);
         let star = PropertyPathExpression::ZeroOrMore(Child::new(named("p")));
         let mut ctx = EvalCtx::new(&ds);
-        let first = eval_path(&ground("a"), &star, &var("o"), &mut ctx).expect("eval");
+        let first = completed(eval_path(&ground("a"), &star, &var("o"), &mut ctx));
         let mut ctx = EvalCtx::new(&ds);
-        let second = eval_path(&ground("a"), &star, &var("o"), &mut ctx).expect("eval");
+        let second = completed(eval_path(&ground("a"), &star, &var("o"), &mut ctx));
         // Identical row order run-to-run (BTreeSet over TermId).
         let ids = |seq: &SolutionSeq| -> Vec<Option<SolutionTerm>> {
             seq.rows.iter().map(|r| r[0]).collect()
@@ -4763,6 +4781,7 @@ mod recursion_free_tests {
         let object = TermPattern::Variable(Variable::new("o"));
         let seq = eval_path(&subject, path, &object, &mut ctx).expect("the deep path evaluates");
         let mut out: Vec<String> = seq
+            .rows()
             .rows
             .iter()
             .map(|row| match row[0] {

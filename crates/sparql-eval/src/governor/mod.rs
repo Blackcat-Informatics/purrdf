@@ -2110,7 +2110,20 @@ pub const GOVERNOR_PROFILE_ID: &str = "purrdf-sparql-governors";
 /// fixed end can be looked up at the nodes the path reaches, so they charge those lookups
 /// in place of every row they match in the graph; fuel, its cut points and the sequence of
 /// rows without `ORDER BY` move for such queries.
-pub const GOVERNOR_PROFILE_VERSION: u32 = 30;
+///
+/// # v31
+/// The charge schedule stays unchanged. An `ASK` stops at its first solution, and a `SELECT`
+/// that ends in a `LIMIT` stops at its last row where the pattern needs no order, grouping or
+/// duplicate check. Such a query charges the candidates and rows it reads in place of those of
+/// the whole pattern, charges each candidate as it is read under a fuel ceiling, and polls the
+/// stop signal at other points. Fuel, cells, scratch and their cut points move for such
+/// queries even when the answer is unchanged, and a block of rows can reach a scratch ceiling
+/// earlier, so fewer rows can be kept. With a live-byte limit such a `SELECT` reads the whole
+/// pattern; an `ASK` with that limit is refused with a configuration error, as before.
+/// Where a stop or ceiling makes a property path miss a row, the path ends before the next
+/// one if a `LIMIT` or `OFFSET` above it selects by position, and its rows are a positional
+/// prefix; elsewhere the rows after the missing one are kept, as answers without a position.
+pub const GOVERNOR_PROFILE_VERSION: u32 = 31;
 
 /// The charge schedule, as data rather than as scattered literals.
 ///
@@ -3192,7 +3205,7 @@ mod tests {
             *GOVERNOR_PROFILE_DIGEST, pinned,
             "the published digest is derived from the shipped table"
         );
-        assert_eq!(GOVERNOR_PROFILE_VERSION, 30);
+        assert_eq!(GOVERNOR_PROFILE_VERSION, 31);
         assert_eq!(CHARGE_SCHEDULE[17], ("native-function-work", 1));
         let historical = &CHARGE_SCHEDULE[..17];
         assert_eq!(

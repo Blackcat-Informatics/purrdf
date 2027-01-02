@@ -103,10 +103,11 @@ impl RdfDataset {
         // Both permutations order subjects within that fixed prefix.
         let predicate = predicate?;
         let object = object?;
-        let ordinals = match graph {
-            GraphMatch::Any => self.indexes.pos.get()?,
-            GraphMatch::Default | GraphMatch::Named(_) => self.indexes.gpos.get()?,
+        let plan = Self::probe_plan(false, true, true, graph);
+        let Some(plan) = self.resolved_plan(&plan, graph) else {
+            return Some(Rows::Empty);
         };
+        let ordinals = self.permutation_cell(plan.perm).get()?;
         Some(Rows::Asserted(ordinal_range(
             &self.quads,
             Some(ordinals),

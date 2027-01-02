@@ -676,6 +676,27 @@ impl<D: purrdf_core::CursorDatasetView> BgpSourceFactory<D> {
     }
 }
 
+impl<D: DatasetView + Sync> BgpSourceFactory<D> {
+    /// The sources of a view known only as a [`DatasetView`], if it has cursor reads.
+    pub(crate) fn of_view() -> Option<Self> {
+        D::with_cursor_reads(ViewSources)
+    }
+}
+
+/// Selects the sources of a view that has cursor reads.
+struct ViewSources;
+
+impl<D: DatasetView + Sync> purrdf_core::CursorReads<D> for ViewSources {
+    type Output = BgpSourceFactory<D>;
+
+    fn with_cursor(self) -> Self::Output
+    where
+        D: purrdf_core::CursorDatasetView + Send,
+    {
+        BgpSourceFactory::for_view()
+    }
+}
+
 fn open_retained_candidates<'d, D: purrdf_core::CursorDatasetView>(
     ctx: &EvalCtx<'d, D>,
     source: ExpansionSource<D::Id, D::ProbePlan>,
@@ -800,14 +821,16 @@ pub(crate) fn start_bgp_cursor<'a, D: DatasetView + Sync>(
             },
         }));
     }
+    let fuel_ceiling = ctx.governor_state().is_some_and(|state| {
+        state
+            .caller_ceiling(purrdf_core::ResourceDimension::Fuel)
+            .is_some()
+    });
+    let cell_ceiling = ctx.cell_row_ceiling(program.working.len());
+    // A cursor whose blocks grow settles each candidate itself, so a limit can end it.
     let retain_final = window.is_none()
-        && ctx.stop_signal().is_none()
-        && ctx.cell_row_ceiling(program.working.len()).is_none()
-        && ctx.governor_state().is_none_or(|state| {
-            state
-                .caller_ceiling(purrdf_core::ResourceDimension::Fuel)
-                .is_none()
-        });
+        && (ctx.cursor_blocks_grow()
+            || (ctx.stop_signal().is_none() && cell_ceiling.is_none() && !fuel_ceiling));
     if !retain_final && window.is_none() {
         // Finite fuel settles ordered driver charges before its rows are licensed;
         // this is the original BGP unit, rather than a staged final query answer.
@@ -831,6 +854,10 @@ pub(crate) fn start_bgp_cursor<'a, D: DatasetView + Sync>(
                     expansion: None,
                     ledger: AdmittedVec::new(&ctx.growth),
                     produced: 0,
+                    drivers: 0,
+                    resumed: None,
+                    charged_each: fuel_ceiling,
+                    cell_ceiling,
                     ended: false,
                 }),
             }))
@@ -881,17 +908,22 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> BgpCursor<'a, I, P> {
                 cursor,
                 produced,
             } => {
-                if let Some(scan) = cursor
-                    && let Some(row) = scan.next(program, ctx)?
+                let wanted = ctx.cursor_block_rows(*produced);
+                let mut rows = AdmittedVec::new(&ctx.growth);
+                while rows.len() < wanted
+                    && let Some(scan) = cursor
                 {
+                    match scan.next(program, ctx)? {
+                        Some(row) => rows.push(row)?,
+                        None => *cursor = None,
+                    }
+                }
+                if !rows.is_empty() {
                     *produced = produced
-                        .checked_add(1)
+                        .checked_add(rows.len())
                         .ok_or(EvalError::WorkspaceBoundOverflow)?;
-                    let mut rows = AdmittedVec::with_capacity(1, &ctx.growth)?;
-                    rows.push_reserved(row);
                     return program.project(rows, &ctx.growth).map(BgpCursorPoll::Row);
                 }
-                *cursor = None;
                 Ok(BgpCursorPoll::Complete {
                     header: program.empty(&ctx.growth)?,
                     produced: *produced,
@@ -907,17 +939,66 @@ struct IndexedBgpCursor<'a, I: ViewTermId, P> {
     remaining: crate::AdmittedVecIntoIter<RetainedRow<I>>,
     current: Option<RetainedRow<I>>,
     source: Option<CandidateRows<'a, I>>,
+    /// The lookup of the current driving row where a full block left it, with the number of
+    /// candidates read from it.
+    resumed: Option<(ExpansionSource<I, P>, usize)>,
     expansion: Option<Expansion<I>>,
     ledger: AdmittedVec<crate::governor::ItemCharge>,
     produced: usize,
+    /// How many driving rows were taken from `remaining`.
+    drivers: usize,
+    /// Whether a fuel ceiling can end the scan, so that each candidate is charged as it is
+    /// read and not with its driving row.
+    charged_each: bool,
+    /// The number of rows that a ceiling on cells admits.
+    cell_ceiling: Option<usize>,
     ended: bool,
 }
+
+/// Settle one candidate against the ceilings that can end the scan: its fuel where
+/// `charged_each`, and the cells of its row after `produced` rows. A candidate that crosses a
+/// ceiling gives no row.
+fn admit_step<D: DatasetView + Sync>(
+    step: ExpansionStep<D::Id>,
+    charged_each: bool,
+    cell_ceiling: Option<usize>,
+    produced: usize,
+    columns: usize,
+    ctx: &EvalCtx<'_, D>,
+) -> ExpansionStep<D::Id> {
+    if matches!(step, ExpansionStep::Stop) {
+        return step;
+    }
+    if charged_each
+        && ctx
+            .charge_occurrences(crate::governor::ChargePoint::BgpCandidateQuad, 1)
+            .is_err()
+    {
+        return ExpansionStep::Stop;
+    }
+    if matches!(step, ExpansionStep::Row(_))
+        && cell_ceiling.is_some_and(|ceiling| produced >= ceiling)
+        && ctx
+            .observe_cells(produced.saturating_add(1), columns)
+            .is_err()
+    {
+        return ExpansionStep::Stop;
+    }
+    step
+}
+
+/// How many driving rows a cursor with growing blocks reads candidate by candidate.
+const STREAMED_DRIVERS: usize = 64;
 
 impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
     pub(crate) fn stop<D: DatasetView<Id = I, ProbePlan = P> + Sync>(
         &mut self,
         ctx: &EvalCtx<'_, D>,
     ) -> Result<(), EvalError> {
+        // A ceiling has settled the charges already when a consumer stops at the same row.
+        if self.ended {
+            return Ok(());
+        }
         self.source = None;
         if self.current.is_some() {
             self.end_driver()?;
@@ -930,12 +1011,32 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
         ctx: &mut EvalCtx<'d, D>,
         factory: BgpSourceFactory<D>,
     ) -> Result<BgpCursorPoll<I>, EvalError> {
+        let wanted = ctx.cursor_block_rows(self.produced);
+        let mut rows = AdmittedVec::new(&ctx.growth);
+        while rows.len() < wanted && self.advance(&mut rows, wanted, ctx, factory)? {}
+        if rows.is_empty() {
+            return Ok(BgpCursorPoll::Complete {
+                header: self.program.empty(&ctx.growth)?,
+                produced: self.produced,
+            });
+        }
+        self.program
+            .project(rows, &ctx.growth)
+            .map(BgpCursorPoll::Row)
+    }
+
+    /// Add the next rows to `rows`, up to `wanted` in all, or return `false` after the last
+    /// one.
+    fn advance<'d: 'a, D: DatasetView<Id = I, ProbePlan = P> + Sync>(
+        &mut self,
+        rows: &mut AdmittedVec<RetainedRow<I>>,
+        wanted: usize,
+        ctx: &mut EvalCtx<'d, D>,
+        factory: BgpSourceFactory<D>,
+    ) -> Result<bool, EvalError> {
         loop {
             if self.ended {
-                return Ok(BgpCursorPoll::Complete {
-                    header: self.program.empty(&ctx.growth)?,
-                    produced: self.produced,
-                });
+                return Ok(false);
             }
             if self
                 .stage
@@ -946,7 +1047,15 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
                 continue;
             }
             if self.current.is_none() {
+                if ctx
+                    .governor_state()
+                    .is_some_and(|state| state.tripped().is_some())
+                {
+                    self.finish(ctx)?;
+                    continue;
+                }
                 self.current = self.remaining.next();
+                self.drivers += 1;
                 if self.current.is_none() {
                     self.finish(ctx)?;
                     continue;
@@ -971,15 +1080,85 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
                 self.expansion = Some(Expansion::new(&input, ctx)?);
             }
             if self.source.is_none() {
-                let source = self
-                    .expansion
-                    .as_mut()
-                    .expect("one driving expansion")
-                    .source(&input, ctx);
-                let Some(source) = source else {
+                let resumed = self.resumed.take().or_else(|| {
+                    self.expansion
+                        .as_mut()
+                        .expect("one driving expansion")
+                        .source(&input, ctx)
+                        .map(|source| (source, 0))
+                });
+                let Some((source, already_read)) = resumed else {
                     self.end_driver()?;
                     continue;
                 };
+                // After the first driving rows, a block that grows takes what one driving row
+                // has until the block is full, which needs no source that outlives this call.
+                // A driving row that fills the block is read from a retained source after it.
+                if already_read == 0
+                    && self.drivers > STREAMED_DRIVERS
+                    && ctx.cursor_blocks_grow()
+                    && let &ExpansionSource::Ordinary {
+                        plan,
+                        bounds: [s, p, o],
+                        graph,
+                    } = &source
+                {
+                    let before = rows.len();
+                    let expansion = self.expansion.as_mut().expect("one driving expansion");
+                    let ceiling = self.stage.ceiling.unwrap_or(usize::MAX);
+                    let plan = plan.unwrap_or_else(|| {
+                        ctx.dataset
+                            .probe_plan(s.is_some(), p.is_some(), o.is_some(), graph)
+                    });
+                    let mut stopped = false;
+                    let mut read = 0_usize;
+                    for quad in ctx
+                        .dataset
+                        .quads_for_pattern_with_plan(&plan, s, p, o, graph)
+                    {
+                        read += 1;
+                        let step = expansion.candidate(&input, quad, ctx)?;
+                        match admit_step(
+                            step,
+                            self.charged_each,
+                            self.cell_ceiling,
+                            self.produced,
+                            self.program.working.len(),
+                            ctx,
+                        ) {
+                            ExpansionStep::Row(row) => {
+                                expansion.committed();
+                                self.produced = self
+                                    .produced
+                                    .checked_add(1)
+                                    .ok_or(EvalError::WorkspaceBoundOverflow)?;
+                                rows.push(row)?;
+                                if self.produced >= ceiling {
+                                    break;
+                                }
+                                if rows.len() >= wanted {
+                                    self.resumed = Some((source, read));
+                                    break;
+                                }
+                            }
+                            ExpansionStep::Skip => {}
+                            ExpansionStep::Stop => {
+                                stopped = true;
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(error) = ctx.dataset.read_error() {
+                        return Err(ctx.workspace.source_error(error));
+                    }
+                    if stopped {
+                        self.end_driver()?;
+                    }
+                    if rows.len() > before {
+                        return Ok(true);
+                    }
+                    continue;
+                }
                 let range = if matches!(&source, ExpansionSource::Virtual(_)) {
                     if let Some(range) = self.stage.range.as_mut() {
                         range.restart_driver()?;
@@ -988,7 +1167,11 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
                 } else {
                     None
                 };
-                self.source = Some((factory.open)(ctx, source, range)?);
+                let mut opened = (factory.open)(ctx, source, range)?;
+                for _ in 0..already_read {
+                    opened.next().transpose()?;
+                }
+                self.source = Some(opened);
             }
             let range = self.stage.range.clone();
             let read = range.as_ref().map(|range| range.begin_read(ctx));
@@ -1003,12 +1186,19 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
                 self.source = None;
                 continue;
             };
-            let extended = match self
+            let step = self
                 .expansion
                 .as_mut()
                 .expect("one driving expansion")
-                .candidate(&input, quad, ctx)?
-            {
+                .candidate(&input, quad, ctx)?;
+            let extended = match admit_step(
+                step,
+                self.charged_each,
+                self.cell_ceiling,
+                self.produced,
+                self.program.working.len(),
+                ctx,
+            ) {
                 ExpansionStep::Row(row) => row,
                 ExpansionStep::Skip => continue,
                 ExpansionStep::Stop => {
@@ -1024,17 +1214,14 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
                 .produced
                 .checked_add(1)
                 .ok_or(EvalError::WorkspaceBoundOverflow)?;
-            let mut rows = AdmittedVec::with_capacity(1, &ctx.growth)?;
-            rows.push_reserved(extended);
-            return self
-                .program
-                .project(rows, &ctx.growth)
-                .map(BgpCursorPoll::Row);
+            rows.push(extended)?;
+            return Ok(true);
         }
     }
 
     fn end_driver(&mut self) -> Result<(), EvalError> {
         self.source = None;
+        self.resumed = None;
         if let Some(error) = self
             .stage
             .range
@@ -1047,7 +1234,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
             .expansion
             .take()
             .expect("one finishing driving expansion");
-        if self.stage.metered {
+        if self.stage.metered && !self.charged_each {
             self.ledger.push(expansion.charge())?;
         }
         self.current = None;

@@ -688,6 +688,10 @@ impl crate::ContentIdentified for DeltaDatasetView {
 }
 
 impl DatasetView for DeltaDatasetView {
+    fn with_cursor_reads<U: crate::CursorReads<Self>>(user: U) -> Option<U::Output> {
+        Some(user.with_cursor())
+    }
+
     fn rewrite_builder(&self) -> crate::RdfDatasetBuilder {
         self.base.rebuild_builder()
     }

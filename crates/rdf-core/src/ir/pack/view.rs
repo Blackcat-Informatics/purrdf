@@ -178,6 +178,10 @@ impl DatasetView for PackView<'_> {
         Self: 'a;
     type ProbePlan = ();
 
+    fn with_cursor_reads<U: crate::CursorReads<Self>>(user: U) -> Option<U::Output> {
+        Some(user.with_cursor())
+    }
+
     fn reserve_owned_workspace(
         &self,
         _: u64,

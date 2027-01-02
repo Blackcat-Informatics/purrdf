@@ -282,7 +282,10 @@ impl RdfDataset {
         object: Option<TermId>,
         graph: GraphMatch,
     ) -> Option<(&[u32], usize, usize)> {
-        let plan = Self::probe_plan(false, true, object.is_some(), graph);
+        let plan = self.resolved_plan(
+            &Self::probe_plan(false, true, object.is_some(), graph),
+            graph,
+        )?;
         if matches!(plan.perm, super::QuadPermutation::Spog) {
             return None;
         }
@@ -493,11 +496,14 @@ impl SnapshotStatistics<TermId> for RdfDataset {
         if let Some(statistics) = &self.statistics {
             return SnapshotStatistics::stream_rows(statistics, graph, stream);
         }
-        Some(exact(
-            self.statistic_rows(relation(stream))
+        let relation = relation(stream);
+        Some(exact(match relation {
+            Relation::Asserted => self.graph_row_count(graph) as u64,
+            _ => self
+                .statistic_rows(relation)
                 .filter(|row| graph.matches(row.g))
                 .count() as u64,
-        ))
+        }))
     }
 
     fn predicate(

@@ -1238,6 +1238,22 @@ pub trait DatasetView {
         Ok(false)
     }
 
+    /// Hand `user` this view type's [`CursorDatasetView`](crate::CursorDatasetView) reads,
+    /// or return `None` for a view that has none.
+    ///
+    /// Code generic over `DatasetView` reaches the lazy reads here, so that a consumer
+    /// which needs only the first rows can stop a read early. A view type that implements
+    /// `CursorDatasetView` overrides this with `Some(user.with_cursor())`. Each view type
+    /// overrides it itself, because the trait cannot name the bound `Self: CursorDatasetView`
+    /// that the forwarding needs, so no default body can supply it.
+    fn with_cursor_reads<U: crate::CursorReads<Self>>(user: U) -> Option<U::Output>
+    where
+        Self: Sized,
+    {
+        let _ = user;
+        None
+    }
+
     /// A size hint for the number of quads, if known.
     fn len_hint(&self) -> Option<u64> {
         None
@@ -2399,6 +2415,10 @@ impl DatasetView for RdfDataset {
         Self: 'a;
     type ProbePlan = QuadProbePlan;
 
+    fn with_cursor_reads<U: crate::CursorReads<Self>>(user: U) -> Option<U::Output> {
+        Some(user.with_cursor())
+    }
+
     fn may_scan_in_subject_order(
         &self,
         predicate: Option<TermId>,
@@ -2903,6 +2923,10 @@ impl<T: DatasetView> DatasetView for Arc<T> {
         graph: GraphMatch<Self::Id>,
     ) -> Result<bool, Self::ReadError> {
         (**self).excludes_positive_path(from, predicate, to, graph)
+    }
+
+    fn with_cursor_reads<U: crate::CursorReads<Self>>(user: U) -> Option<U::Output> {
+        T::with_cursor_reads(crate::dataset_cursor::SharedReads(user))
     }
 
     #[inline]

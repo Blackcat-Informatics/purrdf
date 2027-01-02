@@ -613,6 +613,9 @@ pub(crate) enum WorkspaceAdmission {
 enum CursorDelivery {
     Retained,
     Live,
+    /// As `Live`, with each block as long as all the ones before it, so that a long search
+    /// does not pay for every row as a block.
+    Growing,
     CommitUnits,
 }
 
@@ -623,6 +626,36 @@ impl CursorDelivery {
 
     fn requires_commit_units(self) -> bool {
         matches!(self, Self::CommitUnits)
+    }
+
+    /// Whether the rows of a block stay part of the answer when a governor ends the
+    /// evaluation that filled it.
+    fn keeps_found_rows(self) -> bool {
+        matches!(self, Self::Growing | Self::CommitUnits)
+    }
+
+    /// How rows leave an evaluation as they are found: in committed units where a stop
+    /// signal or a caller's ceiling can end it, and one block at a time otherwise.
+    fn for_rows<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> Self {
+        if ctx.stop_signal().is_some() || Self::has_ceiling(ctx) {
+            Self::CommitUnits
+        } else {
+            Self::Live
+        }
+    }
+
+    /// Whether a caller's ceiling can end the evaluation.
+    fn has_ceiling<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> bool {
+        ctx.governor_state().is_some_and(|state| {
+            state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes)
+                || crate::governor::CALLER_SETTABLE_DIMENSIONS
+                    .into_iter()
+                    .any(|dimension| {
+                        !(dimension == purrdf_core::ResourceDimension::UdfDepth
+                            && ctx.user_functions.is_empty())
+                            && state.caller_ceiling(dimension).is_some()
+                    })
+        })
     }
 }
 
@@ -1023,23 +1056,9 @@ pub struct EvalCtx<'d, D: DatasetView + Sync = RdfDataset> {
     /// the operator that owns the expression — which is what makes the ledger's fuel
     /// column sum to the evidence's fuel total exactly.
     pub(crate) ledger_node: crate::plan::NodeId,
-    /// Whether the current node's own committed-output rows/cells ARE
-    /// [`Self::ledger_node`]'s true output for this evaluation, and should therefore be
-    /// added to its ledger `rows`/`cells` columns.
-    ///
-    /// `true` for every ordinary (non-substituted) plan node — a real node's own output
-    /// always is its own true output — and moves together with [`Self::ledger_node`] in
-    /// [`Self::enter_node`]/[`Self::leave_node`], staying put whenever the cursor does.
-    /// Inside a `LATERAL` right operand's per-row substituted copy it can be `false`: a
-    /// Values-Insertion wrapper's own children (the leaf's unconstrained re-scan, the
-    /// one-row `VALUES` table) still charge [`Self::ledger_node`]'s FUEL — that work
-    /// really happened and has nowhere else to go — but only the node
-    /// [`crate::expr::SubstitutionSource::counts_rows`] marks as `true` (the wrapper
-    /// itself, or a plain unwrapped copy) may add to its row/cell columns. Without this
-    /// split, `LATERAL`'s RHS `rows` becomes a composite of three different nodes'
-    /// outputs printed beside an estimate that predicts only one of them — see
-    /// [`crate::expr::SubstitutionSource`]'s doc.
-    pub(crate) ledger_counts_rows: bool,
+    /// What holds at the current node besides its ids, in one byte, because this context sits
+    /// in the frame of each nested evaluation.
+    node_facts: NodeFacts,
     /// What the relations this execution invoked attested about the indexes behind them
     /// — see [`crate::witness`] for the record and why it is a set-and-count ledger.
     ///
@@ -1106,13 +1125,57 @@ impl<D: DatasetView + Sync> core::fmt::Debug for EvalCtx<'_, D> {
     }
 }
 
+/// What holds at the node being evaluated besides its ids: one byte of independent facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NodeFacts(u8);
+
+impl NodeFacts {
+    /// Whether the current node's own committed-output rows/cells ARE
+    /// [`EvalCtx::ledger_node`]'s true output for this evaluation, and should therefore be
+    /// added to its ledger `rows`/`cells` columns.
+    ///
+    /// `true` for every ordinary (non-substituted) plan node — a real node's own output
+    /// always is its own true output — and moves together with [`EvalCtx::ledger_node`] in
+    /// [`EvalCtx::enter_node`]/[`EvalCtx::leave_node`], staying put whenever the cursor does.
+    /// Inside a `LATERAL` right operand's per-row substituted copy it can be `false`: a
+    /// Values-Insertion wrapper's own children (the leaf's unconstrained re-scan, the
+    /// one-row `VALUES` table) still charge [`EvalCtx::ledger_node`]'s FUEL — that work
+    /// really happened and has nowhere else to go — but only the node
+    /// [`crate::expr::SubstitutionSource::counts_rows`] marks as `true` (the wrapper
+    /// itself, or a plain unwrapped copy) may add to its row/cell columns. Without this
+    /// split, `LATERAL`'s RHS `rows` becomes a composite of three different nodes'
+    /// outputs printed beside an estimate that predicts only one of them — see
+    /// [`crate::expr::SubstitutionSource`]'s doc.
+    const COUNTS_ROWS: u8 = 1;
+    /// Whether an operator above the node being evaluated, or that node for its operand,
+    /// selects rows by position
+    /// ([`crate::governor::soundness::ChildEdge::selects_by_position`]). Rows that are not
+    /// the first ones prove nothing there.
+    ///
+    /// Each node adds its own edge in [`EvalCtx::enter_node`], so a substituted copy and a
+    /// slice of a subquery count like any other node, at a constant cost for each. A fork
+    /// copies it. A function body starts without it: it is another query, and like an
+    /// `EXISTS` body it passes on no rows once it is cut short.
+    const SELECTED: u8 = 2;
+    /// An ordinary plan node with no selection above it.
+    const ORDINARY: Self = Self(Self::COUNTS_ROWS);
+
+    const fn has(self, fact: u8) -> bool {
+        self.0 & fact != 0
+    }
+
+    const fn set(&mut self, fact: u8, holds: bool) {
+        self.0 = if holds { self.0 | fact } else { self.0 & !fact };
+    }
+}
+
 /// The cursors [`EvalCtx::enter_node`] saves and [`EvalCtx::leave_node`] restores: the
-/// node the installed pushdown reads its ceiling at, the ledger node, and whether the
-/// current node's committed rows count as that ledger node's.
+/// node the installed pushdown reads its ceiling at, the ledger node, and the facts of the
+/// current node.
 pub(crate) type NodeCursors = (
     Option<(crate::plan::TreeKey, crate::plan::NodeId)>,
     crate::plan::NodeId,
-    bool,
+    NodeFacts,
 );
 
 /// RAII guard returned by [`EvalCtx::enter_substituted_exists`] and the temporary
@@ -1573,7 +1636,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             cap_at: None,
             ledger: None,
             ledger_node: crate::plan::NodeId::ROOT,
-            ledger_counts_rows: true,
+            node_facts: NodeFacts::ORDINARY,
             witness: RelationWitness::default(),
             // A directly-built context is not a governed entry: it has no outcome type
             // carrying a witness, so it refuses an incomplete relation rather than
@@ -1940,7 +2003,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     ) -> Self {
         self.ledger = Some(ledger.into());
         self.ledger_node = crate::plan::NodeId::ROOT;
-        self.ledger_counts_rows = true;
+        self.node_facts.set(NodeFacts::COUNTS_ROWS, true);
         self
     }
 
@@ -1998,7 +2061,12 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     /// resolves to a node of the plan the ledger was built for — see
     /// [`Self::resolve_ledger_ordinal`].
     pub(crate) fn enter_node(&mut self, pattern: &GraphPattern) -> NodeCursors {
-        let restore = (self.cap_at, self.ledger_node, self.ledger_counts_rows);
+        let restore = (self.cap_at, self.ledger_node, self.node_facts);
+        if matches!(pattern, GraphPattern::Slice { .. })
+            && crate::governor::soundness::child_edge(pattern, 0).selects_by_position
+        {
+            self.set_under_positional_selection(true);
+        }
         self.cap_at = self
             .cap_pushdown
             .as_ref()
@@ -2007,7 +2075,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             self.resolve_ledger_ordinal(std::ptr::from_ref(pattern) as usize)
         {
             self.ledger_node = ordinal;
-            self.ledger_counts_rows = counts_rows;
+            self.node_facts.set(NodeFacts::COUNTS_ROWS, counts_rows);
         }
         restore
     }
@@ -2100,7 +2168,17 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     pub(crate) const fn leave_node(&mut self, restore: NodeCursors) {
         self.cap_at = restore.0;
         self.ledger_node = restore.1;
-        self.ledger_counts_rows = restore.2;
+        self.node_facts = restore.2;
+    }
+
+    /// Whether rows that are not the first ones prove nothing above the current node
+    /// ([`NodeFacts::SELECTED`]).
+    pub(crate) const fn under_positional_selection(&self) -> bool {
+        self.node_facts.has(NodeFacts::SELECTED)
+    }
+
+    const fn set_under_positional_selection(&mut self, selected: bool) {
+        self.node_facts.set(NodeFacts::SELECTED, selected);
     }
 
     /// Install `tree` as the tree this context evaluates: its node ids, its `EXISTS`
@@ -2746,12 +2824,12 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         }
         // The LEDGER'S per-node cell column only takes an observation from the node
         // whose own output is the wrapped node's true output — see
-        // [`Self::ledger_counts_rows`] — but the GOVERNOR'S real ceiling still sees every
+        // [`NodeFacts::COUNTS_ROWS`] — but the GOVERNOR'S real ceiling still sees every
         // observation regardless: a Values-Insertion scaffolding node genuinely
         // materializes the bag it reports, and the ceiling that bounds peak memory must
         // not blind itself to a real allocation just because the ledger declines to
         // print it against this node.
-        if self.ledger_counts_rows
+        if self.node_facts.has(NodeFacts::COUNTS_ROWS)
             && let Some(ledger) = self.ledger.as_ref()
         {
             ledger.record_cells(self.ledger_node, cells);
@@ -2866,7 +2944,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     }
 
     /// Record `count` committed output rows against the current node's ledger line only when
-    /// [`Self::ledger_counts_rows`] says this node's own output is the ledger node's true
+    /// [`NodeFacts::COUNTS_ROWS`] says this node's own output is the ledger node's true
     /// output.
     ///
     /// The split matters for a `LATERAL` right operand's Values-Insertion scaffolding: the
@@ -2879,7 +2957,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     /// [`crate::expr::SubstitutionSource`]'s doc.
     #[inline]
     fn note_rows(&self, count: usize) {
-        if self.ledger_counts_rows
+        if self.node_facts.has(NodeFacts::COUNTS_ROWS)
             && let Some(ledger) = self.ledger.as_ref()
         {
             ledger.record_rows(self.ledger_node, count as u64);
@@ -3217,7 +3295,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             cap_at: self.cap_at,
             ledger: self.ledger.clone(),
             ledger_node: self.ledger_node,
-            ledger_counts_rows: self.ledger_counts_rows,
+            node_facts: self.node_facts,
             // EMPTY, then merged back by the join site that collected this child's rows:
             // the fork/merge pair is what keeps the record lock-free (see the field's own
             // doc and [`RelationWitness::merge`]). Cloning the parent's would double-count
@@ -3569,7 +3647,11 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             // node a reader of the ledger can act on.
             ledger: self.ledger.clone(),
             ledger_node: self.ledger_node,
-            ledger_counts_rows: self.ledger_counts_rows,
+            node_facts: {
+                let mut facts = self.node_facts;
+                facts.set(NodeFacts::SELECTED, false);
+                facts
+            },
             // EMPTY and merged back by `crate::user_fn::eval_user_function` alongside the
             // other child state that must survive the return boundary: a function body is
             // SPARQL like any other and can invoke a relation, so its attestations belong
@@ -3658,6 +3740,20 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         self.exists_prepared_cache
             .insert_admitted(key, built.clone(), &self.growth)?;
         Ok(built)
+    }
+
+    /// How many rows a cursor source puts in its next block after `produced` rows.
+    pub(crate) fn cursor_block_rows(&self, produced: usize) -> usize {
+        if self.cursor_blocks_grow() {
+            produced.max(1)
+        } else {
+            1
+        }
+    }
+
+    /// Whether a cursor source can put several rows in a block.
+    pub(crate) const fn cursor_blocks_grow(&self) -> bool {
+        matches!(self.cursor_delivery, CursorDelivery::Growing)
     }
 
     /// Sources and reachable native providers can declare original records.
@@ -3877,11 +3973,24 @@ struct ApplicationStream<I: ViewTermId> {
     child_rows: usize,
     emitted: usize,
     ceiling: Option<usize>,
+    /// [`EvalCtx::under_positional_selection`] at the application, for its right operand:
+    /// the context of a left operand that is still open can have a slice of its own.
+    selected: bool,
 }
 
 struct ApplicationBody {
     target: usize,
     child: Option<crate::binop::LateralPending>,
+    /// What [`EvalCtx::under_positional_selection`] was before this body.
+    selected: Option<bool>,
+}
+
+impl ApplicationBody {
+    fn leave_selection<D: DatasetView + Sync>(&mut self, ctx: &mut EvalCtx<'_, D>) {
+        if let Some(selected) = self.selected.take() {
+            ctx.set_under_positional_selection(selected);
+        }
+    }
 }
 
 impl<D: DatasetView + Sync> ResidentAbort<D> for Box<ApplicationBody> {
@@ -3889,6 +3998,7 @@ impl<D: DatasetView + Sync> ResidentAbort<D> for Box<ApplicationBody> {
         if let Some(child) = &mut self.child {
             child.abort(ctx);
         }
+        self.leave_selection(ctx);
     }
 }
 
@@ -4497,14 +4607,39 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         }
     }
 
-    fn reaches_consumed_union(&mut self, mut target: DeliveryTarget) -> Result<bool, EvalError> {
+    /// Whether a consumed `UNION` above `target` would pass on rows of `truncation` that do
+    /// not survive the operators below that `UNION`.
+    ///
+    /// A `UNION` answers for the rows it passed on, also where its arm ends with no bound.
+    /// The rows of a partial order, for example, prove nothing once a `LIMIT` chose among
+    /// them, so they must not reach it.
+    fn union_takes_unproven_rows(
+        &mut self,
+        mut target: DeliveryTarget,
+        truncation: &Truncation<I>,
+    ) -> Result<bool, EvalError> {
+        let mut spine = truncation.certificate().spine();
+        let mut proven = true;
         while let DeliveryTarget::Parent(parent) | DeliveryTarget::ApplicationRight(parent) = target
         {
+            proven &= spine.class() == crate::governor::soundness::SpineClass::Certain;
+            let right = matches!(target, DeliveryTarget::ApplicationRight(_));
+            let position = self.frame_mut(parent)?.position.clone();
             let stream = self.stream_mut(parent)?;
-            if stream.consumed && matches!(stream.kind, StreamKind::Union { .. }) {
-                return Ok(true);
-            }
+            let ordinal = match stream.kind {
+                StreamKind::Union { ordinal, .. } => {
+                    if stream.consumed && !proven {
+                        return Ok(true);
+                    }
+                    ordinal
+                }
+                _ => usize::from(right),
+            };
             target = stream.target;
+            spine = spine.ascend(crate::governor::soundness::child_edge(
+                position.pattern(),
+                ordinal,
+            ));
         }
         Ok(false)
     }
@@ -4751,11 +4886,12 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         .as_ref()
                         .expect("materialized producer boundary")
                         .delivery;
-                    let upper_at_union = matches!(
-                        &evaluated,
-                        Evaluated::Truncated(truncation)
-                            if truncation.bound() == crate::governor::soundness::SpineClass::Possible
-                    ) && self.reaches_consumed_union(target)?;
+                    let unproven = match &evaluated {
+                        Evaluated::Truncated(truncation) => {
+                            self.union_takes_unproven_rows(target, truncation)?
+                        }
+                        Evaluated::Complete(_) => false,
+                    };
                     let boundary = self
                         .active
                         .as_mut()
@@ -4763,7 +4899,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     let ordinal = boundary.delivery_ordinal;
                     let seq = evaluated.rows();
                     if stopped
-                        || upper_at_union
+                        || unproven
                         || matches!(boundary.delivery, DeliveryTarget::None)
                         || (ordinal != 0 && (boundary.delivery_whole || ordinal >= seq.rows.len()))
                     {
@@ -4844,7 +4980,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         DeliveryTarget::Parent(target)
                         | DeliveryTarget::ApplicationRight(target) => {
                             let consumer = self.stream_mut(target)?;
-                            let committed_delivery = ctx.cursor_delivery.requires_commit_units()
+                            let committed_delivery = ctx.cursor_delivery.keeps_found_rows()
                                 && consumer.consumed
                                 && !application_right
                                 && matches!(
@@ -4852,10 +4988,17 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                     StreamKind::Project { .. }
                                         | StreamKind::Slice { .. }
                                         | StreamKind::Union { .. }
+                                        | StreamKind::Graph(_)
+                                        | StreamKind::Filter { .. }
+                                        | StreamKind::Extend
+                                        | StreamKind::Dedup(_)
+                                        | StreamKind::BinaryLeft { .. }
                                 );
-                            // A pure wrapper maps its source's already licensed
-                            // unit, including a certified partial. Polling here
-                            // would add a stop coordinate absent from its native body.
+                            // An operator that maps the first rows of its source to its own
+                            // first rows takes an already licensed unit, including the
+                            // rows that the source found before a trip. Its row loop makes
+                            // its own charges. Polling here would add a stop coordinate
+                            // absent from its native body.
                             if !committed_delivery
                                 && (ctx.expression_barrier.observed().is_some()
                                     || ctx.stop_check().is_some())
@@ -5315,16 +5458,19 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         {
                             Some(rows)
                         }
-                        Ok(evaluated) => {
-                            let mut lift = consumer
-                                .lift
-                                .take()
-                                .expect("retained delivery lift")
-                                .attach(node.pattern());
-                            let rows = lift.absorb(0, evaluated);
-                            consumer.lift = Some(lift.detach());
-                            rows
-                        }
+                        Ok(evaluated) => match consumer.lift.take() {
+                            Some(lift) => {
+                                let mut lift = lift.attach(node.pattern());
+                                let rows = lift.absorb(0, evaluated);
+                                consumer.lift = Some(lift.detach());
+                                rows
+                            }
+                            // A `GRAPH` and a contextual `GROUP` keep their lift in their own
+                            // sequence. A consumer above refused this block, so none of its
+                            // rows were passed on. The producer stops, and the sequence
+                            // absorbs the certificate that the producer ends with.
+                            None => None,
+                        },
                     };
                     if let Some(rows) = rows {
                         let target = consumer.target;
@@ -5346,6 +5492,9 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     } else {
                         consumer.busy = false;
                         consumer.stopped = true;
+                        if let Some(graph) = state.graph_restore.take() {
+                            ctx.active_graph = graph;
+                        }
                         DeliveryEvent::Acknowledged {
                             position,
                             resume: state.resume,
@@ -5601,6 +5750,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         ApplicationBody {
                             target,
                             child: None,
+                            selected: None,
                         },
                         &ctx.growth,
                         "streamed application body",
@@ -5613,6 +5763,15 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     let StreamKind::Application(application) = &mut consumer.kind else {
                         unreachable!("validated application target");
                     };
+                    let above = pending.ctx.under_positional_selection();
+                    pending
+                        .child
+                        .as_mut()
+                        .expect("armed application body")
+                        .selected = Some(above);
+                    pending
+                        .ctx
+                        .set_under_positional_selection(application.selected);
                     let drivers = application
                         .drivers
                         .as_ref()
@@ -5782,6 +5941,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         child_rows: 0,
                         emitted: 0,
                         ceiling: ctx.row_ceiling(),
+                        selected: ctx.under_positional_selection(),
                     }),
                     left.as_ref(),
                     true,
@@ -5800,6 +5960,15 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                 length,
             } => {
                 if *length == Some(0) {
+                    // An `ASK` or a closing `LIMIT` raises the errors of a pattern that gives
+                    // no row, as the whole evaluation does.
+                    if ctx.cursor_blocks_grow() {
+                        self.active
+                            .as_mut()
+                            .expect("empty slice boundary")
+                            .delivery_whole = true;
+                        return Ok(None);
+                    }
                     let lift = crate::governor::lift::Lift::at_admitted(node, &ctx.growth)?;
                     let empty = SolutionSeq::empty(syntactic_schema_admitted(inner, &ctx.growth)?);
                     self.active.as_mut().expect("empty slice boundary").delivery =
@@ -6773,17 +6942,6 @@ impl<'q, 'd: 'q, D: purrdf_core::CursorDatasetView> SelectCursor<'q, 'd, D> {
                 cursor_answer::CursorAnswer::new(request, &context.growth)
             })
             .transpose()?;
-        let commit_units = context.stop_signal().is_some()
-            || context.governor_state().is_some_and(|state| {
-                state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes)
-                    || crate::governor::CALLER_SETTABLE_DIMENSIONS
-                        .into_iter()
-                        .any(|dimension| {
-                            !(dimension == purrdf_core::ResourceDimension::UdfDepth
-                                && context.user_functions.is_empty())
-                                && state.caller_ceiling(dimension).is_some()
-                        })
-            });
         if answer
             .as_ref()
             .is_some_and(|answer| answer.is_verdict() && answer.witness_stop().is_none())
@@ -6793,12 +6951,10 @@ impl<'q, 'd: 'q, D: purrdf_core::CursorDatasetView> SelectCursor<'q, 'd, D> {
         let streaming = !answer
             .as_ref()
             .is_some_and(cursor_answer::CursorAnswer::is_verdict);
-        context.cursor_delivery = if !streaming {
-            CursorDelivery::Retained
-        } else if commit_units {
-            CursorDelivery::CommitUnits
+        context.cursor_delivery = if streaming {
+            CursorDelivery::for_rows(&context)
         } else {
-            CursorDelivery::Live
+            CursorDelivery::Retained
         };
         context.bgp_cursor_sources = streaming.then(crate::bgp::BgpSourceFactory::for_view);
         let delivered = streaming
@@ -8579,6 +8735,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     .take()
                     .expect("entered application body")
                     .finish(completed, runner.ctx);
+                state.leave_selection(runner.ctx);
                 let event = (|| {
                     let GraphPattern::Apply { policy, .. } = node else {
                         return Err(EvalError::internal("application body lost its policy"));
@@ -8800,8 +8957,24 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         .as_mut()
                         .expect("contextual GROUP boundary")
                         .delivery = state.target;
-                    let sequence = sequence.take().expect("completed contextual GROUP owner");
-                    let done = sequence.finish(node, aggregates, completed?, runner.ctx);
+                    let done = match sequence.take() {
+                        Some(sequence) => sequence.finish(node, aggregates, completed?, runner.ctx),
+                        // A refusal in the row loop released the partial groups with the
+                        // sequence. They bound nothing, so the group gives no rows.
+                        None => match runner.ctx.stop_check() {
+                            Some(tripped) => {
+                                drop(completed?);
+                                syntactic_schema_admitted(node, &runner.ctx.growth).map(|schema| {
+                                    Evaluated::Truncated(Truncation::barred_at(
+                                        node, tripped, schema,
+                                    ))
+                                })
+                            }
+                            None => Err(EvalError::internal(
+                                "contextual GROUP lost its sequence without a trip",
+                            )),
+                        },
+                    };
                     completed =
                         finish_ordinary_active(&mut runner.state.active, runner.ctx, node, done);
                     continue;
@@ -8840,6 +9013,14 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                             truncation.rows().schema.clone(),
                         ));
                     }
+                    // No arm starts after a truncated one, so the rows that the union passed
+                    // on are its first rows where those of the truncated arm are.
+                    let committed_prefix = state.consumed
+                        && matches!(state.kind, StreamKind::Union { .. })
+                        && matches!(
+                            &child,
+                            Evaluated::Truncated(truncation) if truncation.is_positional_prefix()
+                        );
                     let Some(rows) = lift.absorb(ordinal, child) else {
                         if matches!(state.kind, StreamKind::Union { .. }) {
                             if state.consumed && state.output_count != 0 {
@@ -9024,10 +9205,16 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         }
                         _ => {}
                     }
-                    if !matches!(
-                        state.kind,
-                        StreamKind::Union { .. } | StreamKind::Application(_)
-                    ) && let Some(tripped) = pending.ctx.expression_barrier.observed()
+                    // A projection and a slice have no expression that a trip can cut. What
+                    // their child lost is in its certificate, and the rows that they passed
+                    // on stay certified.
+                    let no_expression = match state.kind {
+                        StreamKind::Union { .. } | StreamKind::Application(_) => true,
+                        StreamKind::Project { .. } | StreamKind::Slice { .. } => state.consumed,
+                        _ => false,
+                    };
+                    if !no_expression
+                        && let Some(tripped) = pending.ctx.expression_barrier.observed()
                     {
                         return Ok(Some(Evaluated::Truncated(Truncation::barred_at(
                             node,
@@ -9040,9 +9227,15 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         crate::AdmittedVec::new(&pending.ctx.growth),
                     );
                     if state.consumed {
-                        Ok(Some(lift.finish(SolutionSeq::empty(
-                            syntactic_schema_admitted(node, &pending.ctx.growth)?,
-                        ))))
+                        let empty = SolutionSeq::empty(syntactic_schema_admitted(
+                            node,
+                            &pending.ctx.growth,
+                        )?);
+                        Ok(Some(if committed_prefix {
+                            lift.committed_prefix(empty)
+                        } else {
+                            lift.finish(empty)
+                        }))
                     } else {
                         crate::binop::concat_union(
                             blocks,
@@ -9513,7 +9706,10 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                 }
                             };
                         }
+                        // The rows of a join over a partial operand are not its first rows. They
+                        // leave it with their certificate, as a whole bag does.
                         if matches!(kind, OrdinaryBinary::Join)
+                            && !lift.is_truncated()
                             && runner.ctx.bgp_cursor_sources.is_some()
                             && runner.state.active.as_ref().is_some_and(|boundary| {
                                 boundary.awaiting_delivery() && boundary.physical.is_none()
@@ -10794,6 +10990,8 @@ type YieldFunction<'a, D> = dyn for<'d> FnMut(
 pub(crate) struct RowConsumer<'a, D: DatasetView + Sync> {
     function: &'a mut YieldFunction<'a, D>,
     stopped: bool,
+    /// Whether the consumer takes the rows of a block that a governor ended.
+    keeps_found_rows: bool,
 }
 
 impl<'a, D: DatasetView + Sync> RowConsumer<'a, D> {
@@ -10801,6 +10999,16 @@ impl<'a, D: DatasetView + Sync> RowConsumer<'a, D> {
         Self {
             function,
             stopped: false,
+            keeps_found_rows: false,
+        }
+    }
+
+    /// A consumer whose rows are the answer: it takes those found before a governor ended
+    /// the evaluation. The certificate of the evaluation says what they prove.
+    fn of_answer(function: &'a mut YieldFunction<'a, D>) -> Self {
+        Self {
+            keeps_found_rows: true,
+            ..Self::new(function)
         }
     }
 }
@@ -10817,7 +11025,9 @@ impl<D: DatasetView + Sync> RowConsumer<'_, D> {
         if self.stopped {
             return Ok(());
         }
-        if ctx.expression_barrier.observed().is_some() || ctx.stop_check().is_some() {
+        if !self.keeps_found_rows
+            && (ctx.expression_barrier.observed().is_some() || ctx.stop_check().is_some())
+        {
             self.stopped = true;
             return Ok(());
         }
@@ -10832,6 +11042,131 @@ pub(crate) fn eval_yielding<D: DatasetView + Sync>(
     ctx: &mut EvalCtx<'_, D>,
 ) -> Result<Evaluated<D::Id>, EvalError> {
     eval_ordinary_chain_with_delivery(pattern, Some(delivery), false, ctx)
+}
+
+/// The pattern whose rows reach the answer one by one: `pattern` without the projections,
+/// expressions and filters over it.
+fn row_source(mut pattern: &GraphPattern) -> &GraphPattern {
+    while let GraphPattern::Project { inner, .. }
+    | GraphPattern::ProjectStar { inner, .. }
+    | GraphPattern::Extend { inner, .. }
+    | GraphPattern::Filter { inner, .. } = pattern
+    {
+        pattern = inner;
+    }
+    pattern
+}
+
+/// Whether the rows of `pattern` come from the query alone, so that there is no data to
+/// stop reading. Values bound before the evaluation are joined in front of the pattern.
+fn reads_no_data(mut pattern: &GraphPattern) -> bool {
+    loop {
+        match row_source(pattern) {
+            GraphPattern::Join { left, right } if matches!(**left, GraphPattern::Values { .. }) => {
+                pattern = right;
+            }
+            GraphPattern::Bgp { patterns } => return patterns.is_empty(),
+            GraphPattern::Values { .. } => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// Evaluate the pattern of an `ASK`, or of a `SELECT` that ends in a `LIMIT`, reading its
+/// sources no further than the answer needs. `None` where that takes the whole pattern.
+fn eval_settling_rows<D: DatasetView + Sync>(
+    query: &Query,
+    pattern: &GraphPattern,
+    ctx: &mut EvalCtx<'_, D>,
+) -> Result<Option<Evaluated<D::Id>>, EvalError> {
+    let (source, first_settles) = match (query, pattern) {
+        (Query::Ask { .. }, _) if !reads_no_data(pattern) => (row_source(pattern), true),
+        (
+            Query::Select { .. },
+            GraphPattern::Slice {
+                inner,
+                length: Some(1..),
+                ..
+            },
+        ) => {
+            let source = row_source(inner);
+            // An order, a grouping and a distinct bag have their own ways to stop at a
+            // `LIMIT`.
+            if matches!(
+                source,
+                GraphPattern::OrderBy { .. }
+                    | GraphPattern::Group { .. }
+                    | GraphPattern::Distinct { .. }
+                    | GraphPattern::Reduced { .. }
+            ) {
+                return Ok(None);
+            }
+            (source, false)
+        }
+        _ => return Ok(None),
+    };
+    // An application has its own order of evaluation, and stops at the first solution by
+    // itself. An `OPTIONAL` and a `MINUS` evaluate both sides before their first row.
+    if matches!(
+        source,
+        GraphPattern::Apply { .. } | GraphPattern::LeftJoin { .. } | GraphPattern::Minus { .. }
+    ) {
+        return Ok(None);
+    }
+    // Rows that are passed on hold a source and a frame for each operator beside the answer.
+    // A live-byte limit that admits the whole pattern would refuse them.
+    if ctx.growth.has_live_limit() {
+        return Ok(None);
+    }
+    // An undecided row settles nothing, and its evidence belongs to the whole answer.
+    if ctx.evidence_verdict.is_some() || ctx.may_have_evidence() {
+        return Ok(None);
+    }
+    let Some(sources) = crate::bgp::BgpSourceFactory::of_view() else {
+        return Ok(None);
+    };
+    let delivery = std::mem::replace(&mut ctx.cursor_delivery, CursorDelivery::Growing);
+    let previous = ctx.bgp_cursor_sources.replace(sources);
+    let mut settling = None;
+    let mut blocks = crate::AdmittedVec::new(&ctx.growth);
+    let mut consume = |rows: &SolutionSeq<D::Id>, _: &mut EvalCtx<'_, D>| {
+        if rows.is_empty() {
+            return Ok(std::ops::ControlFlow::Continue(()));
+        }
+        if first_settles {
+            settling = Some(rows.clone());
+            return Ok(std::ops::ControlFlow::Break(()));
+        }
+        blocks.push(rows.clone())?;
+        Ok(std::ops::ControlFlow::Continue(()))
+    };
+    let evaluated = eval_yielding(pattern, &mut RowConsumer::of_answer(&mut consume), ctx);
+    ctx.cursor_delivery = delivery;
+    ctx.bgp_cursor_sources = previous;
+    let evaluated = evaluated?;
+    let rows = if let Some(rows) = settling {
+        rows
+    } else if blocks.is_empty() {
+        return Ok(Some(evaluated));
+    } else {
+        let schema = syntactic_schema_admitted(pattern, &ctx.growth)?;
+        let mut rows = crate::solution::RowsBuilder::new(&ctx.growth);
+        for block in blocks {
+            for row in block.align_to_admitted(&schema, &ctx.growth)?.rows {
+                rows.push_row(row)?;
+            }
+        }
+        SolutionSeq {
+            schema,
+            rows: rows.finish()?,
+        }
+    };
+    Ok(Some(match evaluated {
+        Evaluated::Complete(_) => Evaluated::Complete(rows),
+        Evaluated::Truncated(truncation) => {
+            Evaluated::Truncated(Truncation::new(rows, truncation.split().1))
+        }
+    }))
 }
 
 /// Execute the original answer pattern with its exact verdict as the consumer.
@@ -11148,9 +11483,7 @@ fn dispatch_node<D: DatasetView + Sync>(
             subject,
             path,
             object,
-        } => Ok(Evaluated::Complete(crate::path::eval_path(
-            subject, path, object, ctx,
-        )?)),
+        } => crate::path::eval_path(subject, path, object, ctx),
         GraphPattern::Values {
             variables,
             bindings,
@@ -11320,7 +11653,12 @@ pub(crate) const fn query_pattern(query: &Query) -> &GraphPattern {
 /// extra row is precisely enough to tell "exactly full" from "overflowed", and it is the
 /// only row the pushdown computes that the answer never uses.
 ///
-/// # Only `SELECT` has a row-denominated root cap
+/// # `ASK` needs one row
+///
+/// Its answer is whether the sequence is empty, so its root ceiling is one row, with
+/// nothing extra to tell it from an overflow.
+///
+/// # Graph-producing forms have no row-denominated root cap
 ///
 /// For a graph-producing form the cap denominates output *triples*
 /// ([`crate::construct::commit_answer_triples`]), and one solution row can instantiate a
@@ -11340,6 +11678,16 @@ fn install_answer_cap_pushdown<D: DatasetView + Sync>(
                 .limits()
                 .get(purrdf_core::ResourceDimension::AnswerRows)
                 .saturating_add(1)
+        }
+        // One row settles `ASK`, unless rows can carry evidence: an undecided row does
+        // not settle it, so the first decided one can come later.
+        // A view without cursor reads takes the whole evaluation, so it gets no cap.
+        (Query::Ask { pattern, .. }, _)
+            if !ctx.may_have_evidence()
+                && !reads_no_data(pattern)
+                && crate::bgp::BgpSourceFactory::<D>::of_view().is_some() =>
+        {
+            1
         }
         // No root cap: semantic slices install their local pushdown only if reached.
         _ => return Ok(()),
@@ -11711,6 +12059,8 @@ pub(crate) fn evaluate_query_evaluated_over<D: DatasetView + Sync>(
                     crate::join_plan::FactorizedDistinct::build(pattern, &ctx.growth)?
             {
                 evaluate_factorized_distinct(pattern, &plan, ctx)?
+            } else if let Some(settled) = eval_settling_rows(query, pattern, ctx)? {
+                settled
             } else {
                 eval_answer_pattern(pattern, ctx)?
             };
@@ -12560,6 +12910,115 @@ mod tests {
         }
     }
 
+    /// A live-byte limit that refuses storage while a `GRAPH` or a contextual `GROUP` takes a
+    /// block ends the evaluation with a certificate. Both keep their child's certificate
+    /// outside the stream frame, and the refusal releases the partial groups of a `GROUP`.
+    #[test]
+    fn a_live_refusal_inside_a_delivered_block_truncates_a_graph_and_a_contextual_group() {
+        struct Host;
+        impl purrdf_core::WorkspaceReservation for Host {
+            type Error = std::convert::Infallible;
+            fn resize(&mut self, _: u64) -> Result<(), Self::Error> {
+                Ok(())
+            }
+        }
+        let mut builder = RdfDatasetBuilder::new();
+        let predicate = builder.intern_iri("http://example.org/p").unwrap();
+        let graph = builder.intern_iri("http://example.org/g").unwrap();
+        for index in 0..40 {
+            let value = builder
+                .intern_iri(&format!("http://example.org/{index}"))
+                .unwrap();
+            builder
+                .push_quad(value, predicate, value, Some(graph))
+                .unwrap();
+        }
+        let dataset = builder.freeze().unwrap();
+        let parse = |text: &str| {
+            let query = purrdf_sparql_algebra::SparqlParser::new()
+                .parse_query(text)
+                .unwrap();
+            query_pattern(&query).clone()
+        };
+        let scan = "GRAPH <http://example.org/g> { ?s ?p ?o }";
+        let named = parse(&format!("SELECT * {{ {scan} }}"));
+        let variable = parse("SELECT * { GRAPH ?g { ?s ?p ?o } }");
+        let GraphPattern::ProjectStar { inner, .. } = &named else {
+            panic!("a star projection over the scan");
+        };
+        let subject = Variable::new("s");
+        let group = GraphPattern::Apply {
+            left: Child::new(GraphPattern::empty_bgp()),
+            right: Child::new(GraphPattern::Group {
+                inner: inner.clone(),
+                variables: vec![subject.clone()],
+                aggregates: vec![(
+                    Variable::new("n"),
+                    purrdf_sparql_algebra::AggregateExpression::new(
+                        purrdf_sparql_algebra::AggregateFunction::Count,
+                        vec![purrdf_sparql_algebra::Expression::Variable(subject.clone())],
+                        Vec::new(),
+                        Vec::new(),
+                        false,
+                    )
+                    .unwrap(),
+                )],
+            }),
+            policy: Box::new(purrdf_sparql_algebra::algebra::ApplicationPolicy {
+                dataset_required: false,
+                row_pipeline: false,
+                reduced_adjacent: false,
+                group_domain: Some(Box::new([subject])),
+                inputs: Vec::new(),
+                optional: None,
+            }),
+        };
+        for pattern in [&named, &variable, &group] {
+            let run = |limit: u64| {
+                let workspace = crate::workspace::QueryWorkspace::owned_with_live_limit(
+                    Box::new(Host),
+                    0,
+                    Some(limit),
+                )
+                .unwrap();
+                let governors = crate::QueryGovernors::UNBOUNDED.with_max_live_bytes(limit);
+                let state = GovernorState::with_workspace(&governors, workspace.capability());
+                let mut ctx = EvalCtx::new(dataset.as_ref()).with_governors(Arc::new(state));
+                ctx.growth = workspace.capability();
+                ctx.bgp_cursor_sources = Some(crate::bgp::BgpSourceFactory::for_view());
+                ctx.cursor_delivery = CursorDelivery::Growing;
+                let mut delivered = 0;
+                let mut consume = |rows: &SolutionSeq<_>, _: &mut EvalCtx<'_, _>| {
+                    delivered += rows.rows.len();
+                    Ok(std::ops::ControlFlow::Continue(()))
+                };
+                let evaluated =
+                    eval_yielding(pattern, &mut RowConsumer::of_answer(&mut consume), &mut ctx);
+                match evaluated {
+                    Ok(Evaluated::Complete(_)) => Some(delivered),
+                    // Storage that the evaluation itself needs is refused as an error.
+                    Ok(Evaluated::Truncated(_)) | Err(EvalError::WorkspaceStopped) => None,
+                    Err(error) => panic!("{limit}: {error:?}"),
+                }
+            };
+            let first = crate::workspace::QueryWorkspace::<std::convert::Infallible>::
+                control_bytes_with_live(true)
+                .unwrap();
+            let (mut refused, mut completed) = (0, None);
+            for limit in (first..200_000).step_by(128) {
+                match run(limit) {
+                    None => refused += 1,
+                    Some(delivered) => {
+                        completed = Some(delivered);
+                        break;
+                    }
+                }
+            }
+            assert!(refused > 0, "a small limit is refused");
+            assert_eq!(completed, Some(40), "a sufficient limit gives every row");
+        }
+    }
+
     #[test]
     fn callback_unwind_restores_node_boundary_and_context_is_reusable() {
         let dataset = RdfDatasetBuilder::new().freeze().expect("empty dataset");
@@ -12571,7 +13030,7 @@ mod tests {
         let mut shapes = ShapeRegistry::new();
         shapes.register("root join", Arc::new(RootJoin));
         let mut ctx = EvalCtx::new(&*dataset).with_shapes(&shapes);
-        let original = (ctx.cap_at, ctx.ledger_node, ctx.ledger_counts_rows);
+        let original = (ctx.cap_at, ctx.ledger_node, ctx.node_facts);
         for unwind in [true, false] {
             let called = std::cell::Cell::new(false);
             let mut consume = |rows: &SolutionSeq<_>, ctx: &mut EvalCtx<'_, _>| {
@@ -12600,10 +13059,7 @@ mod tests {
                 ));
             }
             assert!(ctx.cap_pushdown.is_none());
-            assert_eq!(
-                (ctx.cap_at, ctx.ledger_node, ctx.ledger_counts_rows),
-                original
-            );
+            assert_eq!((ctx.cap_at, ctx.ledger_node, ctx.node_facts), original);
             assert!(
                 ctx.evidence_search
                     .as_ref()
@@ -12696,12 +13152,12 @@ mod tests {
         let mut shapes = ShapeRegistry::new();
         shapes.register("panic in copied join", Arc::new(PanicJoin));
         let mut ctx = EvalCtx::new(&dataset).with_shapes(&shapes);
-        let original_ledger = (ctx.ledger_node, ctx.ledger_counts_rows);
+        let original_ledger = (ctx.ledger_node, ctx.node_facts);
         let error = eval(&pattern, &mut ctx).expect_err("host panic is contained");
         assert!(error.to_string().contains("physical shape"), "{error}");
         assert!(ctx.cap_pushdown.is_none());
         assert!(ctx.cap_at.is_none());
-        assert_eq!((ctx.ledger_node, ctx.ledger_counts_rows), original_ledger);
+        assert_eq!((ctx.ledger_node, ctx.node_facts), original_ledger);
         assert!(ctx.correlated_node_maps.last().is_none());
         assert!(ctx.deferred_exists.is_none());
         assert!(ctx.active_copied_pattern.is_none());

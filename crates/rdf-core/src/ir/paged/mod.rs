@@ -1572,6 +1572,10 @@ impl DatasetView for PagedDataset {
         Self: 'a;
     type ProbePlan = ();
 
+    fn with_cursor_reads<U: crate::CursorReads<Self>>(user: U) -> Option<U::Output> {
+        Some(user.with_cursor())
+    }
+
     fn may_scan_in_subject_order(
         &self,
         predicate: Option<GlobalTermId>,

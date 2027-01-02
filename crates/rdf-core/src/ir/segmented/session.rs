@@ -2400,6 +2400,10 @@ impl DatasetView for SegmentedSession {
     type Id = GlobalTermId;
     type ReadError = SegmentedError;
 
+    fn with_cursor_reads<U: crate::CursorReads<Self>>(user: U) -> Option<U::Output> {
+        Some(user.with_cursor())
+    }
+
     fn visit_read_error<'error>(
         error: &'error Self::ReadError,
         visitor: &mut dyn thin_rust_error::ErrorVisitor<'error>,

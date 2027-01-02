@@ -461,6 +461,11 @@ impl<I: ViewTermId> Truncation<I> {
         self.certificate.spine().admits_cap_pushdown()
     }
 
+    /// What the rows prove, and how the truncation got here.
+    pub(crate) const fn certificate(&self) -> &Certificate {
+        &self.certificate
+    }
+
     /// The governor that stopped the execution.
     pub(crate) const fn tripped(&self) -> TrippedGovernor {
         self.certificate.tripped
