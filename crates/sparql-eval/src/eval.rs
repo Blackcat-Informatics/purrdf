@@ -4555,12 +4555,11 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         mut target: DeliveryTarget,
         truncation: &Truncation<I>,
     ) -> Result<bool, EvalError> {
-        let mut certificate = truncation.certificate().clone();
+        let mut spine = truncation.certificate().spine();
         let mut proven = true;
         while let DeliveryTarget::Parent(parent) | DeliveryTarget::ApplicationRight(parent) = target
         {
-            proven &=
-                certificate.spine().class() == crate::governor::soundness::SpineClass::Certain;
+            proven &= spine.class() == crate::governor::soundness::SpineClass::Certain;
             let right = matches!(target, DeliveryTarget::ApplicationRight(_));
             let position = self.frame_mut(parent)?.position.clone();
             let stream = self.stream_mut(parent)?;
@@ -4574,7 +4573,10 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                 _ => usize::from(right),
             };
             target = stream.target;
-            certificate.cross(ordinal, position.pattern());
+            spine = spine.ascend(crate::governor::soundness::child_edge(
+                position.pattern(),
+                ordinal,
+            ));
         }
         Ok(false)
     }

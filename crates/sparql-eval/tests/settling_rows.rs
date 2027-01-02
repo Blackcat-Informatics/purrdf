@@ -421,12 +421,18 @@ fn a_union_certifies_no_row_that_a_limit_took_from_a_partial_arm() {
             let outcome = run(&*dataset, &query, &governors);
             completed |= outcome.is_complete();
             if let Some(found) = certified_prefix(&outcome) {
-                assert!(all.starts_with(found), "{query} {after}: {found:?}");
+                assert!(
+                    all.starts_with(found),
+                    "a certified prefix is a prefix of the answer"
+                );
                 most = most.max(found.len());
             }
         }
-        assert!(completed, "{query}: the stops cover the evaluation");
-        assert!(most >= whole_arm, "{query}: {most}");
+        assert!(completed, "the stops cover the evaluation");
+        assert!(
+            most >= whole_arm,
+            "a certified prefix keeps the rows of the whole arm"
+        );
     }
 }
 
@@ -458,7 +464,10 @@ fn a_path_cut_short_certifies_no_row_after_a_missing_one() {
             ] {
                 let outcome = run(&*dataset, &query, &governors);
                 if let Some(prefix) = certified_prefix(&outcome) {
-                    assert!(whole.starts_with(prefix), "{query} at {after}: {prefix:?}");
+                    assert!(
+                        whole.starts_with(prefix),
+                        "a certified prefix is a prefix of the answer"
+                    );
                 } else if let GovernedOutcome::BudgetExhausted(exhausted) = &outcome
                     && let PartialAnswers::Certain(answers) = &exhausted.partial
                     && let SparqlResult::Solutions { rows, .. } = answers.result()
