@@ -4544,14 +4544,37 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         }
     }
 
-    fn reaches_consumed_union(&mut self, mut target: DeliveryTarget) -> Result<bool, EvalError> {
+    /// Whether a consumed `UNION` above `target` would pass on rows of `truncation` that do
+    /// not survive the operators below that `UNION`.
+    ///
+    /// A `UNION` answers for the rows it passed on, also where its arm ends with no bound.
+    /// The rows of a partial order, for example, prove nothing once a `LIMIT` chose among
+    /// them, so they must not reach it.
+    fn union_takes_unproven_rows(
+        &mut self,
+        mut target: DeliveryTarget,
+        truncation: &Truncation<I>,
+    ) -> Result<bool, EvalError> {
+        let mut certificate = truncation.certificate().clone();
+        let mut proven = true;
         while let DeliveryTarget::Parent(parent) | DeliveryTarget::ApplicationRight(parent) = target
         {
+            proven &=
+                certificate.spine().class() == crate::governor::soundness::SpineClass::Certain;
+            let right = matches!(target, DeliveryTarget::ApplicationRight(_));
+            let position = self.frame_mut(parent)?.position.clone();
             let stream = self.stream_mut(parent)?;
-            if stream.consumed && matches!(stream.kind, StreamKind::Union { .. }) {
-                return Ok(true);
-            }
+            let ordinal = match stream.kind {
+                StreamKind::Union { ordinal, .. } => {
+                    if stream.consumed && !proven {
+                        return Ok(true);
+                    }
+                    ordinal
+                }
+                _ => usize::from(right),
+            };
             target = stream.target;
+            certificate.cross(ordinal, position.pattern());
         }
         Ok(false)
     }
@@ -4798,11 +4821,12 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         .as_ref()
                         .expect("materialized producer boundary")
                         .delivery;
-                    let upper_at_union = matches!(
-                        &evaluated,
-                        Evaluated::Truncated(truncation)
-                            if truncation.bound() == crate::governor::soundness::SpineClass::Possible
-                    ) && self.reaches_consumed_union(target)?;
+                    let unproven = match &evaluated {
+                        Evaluated::Truncated(truncation) => {
+                            self.union_takes_unproven_rows(target, truncation)?
+                        }
+                        Evaluated::Complete(_) => false,
+                    };
                     let boundary = self
                         .active
                         .as_mut()
@@ -4810,7 +4834,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     let ordinal = boundary.delivery_ordinal;
                     let seq = evaluated.rows();
                     if stopped
-                        || upper_at_union
+                        || unproven
                         || matches!(boundary.delivery, DeliveryTarget::None)
                         || (ordinal != 0 && (boundary.delivery_whole || ordinal >= seq.rows.len()))
                     {
@@ -4899,10 +4923,17 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                     StreamKind::Project { .. }
                                         | StreamKind::Slice { .. }
                                         | StreamKind::Union { .. }
+                                        | StreamKind::Graph(_)
+                                        | StreamKind::Filter { .. }
+                                        | StreamKind::Extend
+                                        | StreamKind::Dedup(_)
+                                        | StreamKind::BinaryLeft { .. }
                                 );
-                            // A pure wrapper maps its source's already licensed
-                            // unit, including a certified partial. Polling here
-                            // would add a stop coordinate absent from its native body.
+                            // An operator that maps the first rows of its source to its own
+                            // first rows takes an already licensed unit, including the
+                            // rows that the source found before a trip. Its row loop makes
+                            // its own charges. Polling here would add a stop coordinate
+                            // absent from its native body.
                             if !committed_delivery
                                 && (ctx.expression_barrier.observed().is_some()
                                     || ctx.stop_check().is_some())
@@ -5362,16 +5393,19 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         {
                             Some(rows)
                         }
-                        Ok(evaluated) => {
-                            let mut lift = consumer
-                                .lift
-                                .take()
-                                .expect("retained delivery lift")
-                                .attach(node.pattern());
-                            let rows = lift.absorb(0, evaluated);
-                            consumer.lift = Some(lift.detach());
-                            rows
-                        }
+                        Ok(evaluated) => match consumer.lift.take() {
+                            Some(lift) => {
+                                let mut lift = lift.attach(node.pattern());
+                                let rows = lift.absorb(0, evaluated);
+                                consumer.lift = Some(lift.detach());
+                                rows
+                            }
+                            // A `GRAPH` and a contextual `GROUP` keep their lift in their own
+                            // sequence. A consumer above refused this block, so none of its
+                            // rows were passed on. The producer stops, and the sequence
+                            // absorbs the certificate that the producer ends with.
+                            None => None,
+                        },
                     };
                     if let Some(rows) = rows {
                         let target = consumer.target;
@@ -5393,6 +5427,9 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     } else {
                         consumer.busy = false;
                         consumer.stopped = true;
+                        if let Some(graph) = state.graph_restore.take() {
+                            ctx.active_graph = graph;
+                        }
                         DeliveryEvent::Acknowledged {
                             position,
                             resume: state.resume,
@@ -8843,8 +8880,24 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         .as_mut()
                         .expect("contextual GROUP boundary")
                         .delivery = state.target;
-                    let sequence = sequence.take().expect("completed contextual GROUP owner");
-                    let done = sequence.finish(node, aggregates, completed?, runner.ctx);
+                    let done = match sequence.take() {
+                        Some(sequence) => sequence.finish(node, aggregates, completed?, runner.ctx),
+                        // A refusal in the row loop released the partial groups with the
+                        // sequence. They bound nothing, so the group gives no rows.
+                        None => match runner.ctx.stop_check() {
+                            Some(tripped) => {
+                                drop(completed?);
+                                syntactic_schema_admitted(node, &runner.ctx.growth).map(|schema| {
+                                    Evaluated::Truncated(Truncation::barred_at(
+                                        node, tripped, schema,
+                                    ))
+                                })
+                            }
+                            None => Err(EvalError::internal(
+                                "contextual GROUP lost its sequence without a trip",
+                            )),
+                        },
+                    };
                     completed =
                         finish_ordinary_active(&mut runner.state.active, runner.ctx, node, done);
                     continue;
@@ -9576,7 +9629,10 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                 }
                             };
                         }
+                        // The rows of a join over a partial operand are not its first rows. They
+                        // leave it with their certificate, as a whole bag does.
                         if matches!(kind, OrdinaryBinary::Join)
+                            && !lift.is_truncated()
                             && runner.ctx.bgp_cursor_sources.is_some()
                             && runner.state.active.as_ref().is_some_and(|boundary| {
                                 boundary.awaiting_delivery() && boundary.physical.is_none()
@@ -10978,6 +11034,11 @@ fn eval_settling_rows<D: DatasetView + Sync>(
         source,
         GraphPattern::Apply { .. } | GraphPattern::LeftJoin { .. } | GraphPattern::Minus { .. }
     ) {
+        return Ok(None);
+    }
+    // Rows that are passed on hold a source and a frame for each operator beside the answer.
+    // A live-byte limit that admits the whole pattern would refuse them.
+    if ctx.growth.has_live_limit() {
         return Ok(None);
     }
     // An undecided row settles nothing, and its evidence belongs to the whole answer.
@@ -12764,6 +12825,115 @@ mod tests {
             drop(pending);
             let reused = eval_evaluated(&GraphPattern::empty_bgp(), &mut context).unwrap();
             assert_eq!(reused.rows().rows.len(), 1);
+        }
+    }
+
+    /// A live-byte limit that refuses storage while a `GRAPH` or a contextual `GROUP` takes a
+    /// block ends the evaluation with a certificate. Both keep their child's certificate
+    /// outside the stream frame, and the refusal releases the partial groups of a `GROUP`.
+    #[test]
+    fn a_live_refusal_inside_a_delivered_block_truncates_a_graph_and_a_contextual_group() {
+        struct Host;
+        impl purrdf_core::WorkspaceReservation for Host {
+            type Error = std::convert::Infallible;
+            fn resize(&mut self, _: u64) -> Result<(), Self::Error> {
+                Ok(())
+            }
+        }
+        let mut builder = RdfDatasetBuilder::new();
+        let predicate = builder.intern_iri("http://example.org/p").unwrap();
+        let graph = builder.intern_iri("http://example.org/g").unwrap();
+        for index in 0..40 {
+            let value = builder
+                .intern_iri(&format!("http://example.org/{index}"))
+                .unwrap();
+            builder
+                .push_quad(value, predicate, value, Some(graph))
+                .unwrap();
+        }
+        let dataset = builder.freeze().unwrap();
+        let parse = |text: &str| {
+            let query = purrdf_sparql_algebra::SparqlParser::new()
+                .parse_query(text)
+                .unwrap();
+            query_pattern(&query).clone()
+        };
+        let scan = "GRAPH <http://example.org/g> { ?s ?p ?o }";
+        let named = parse(&format!("SELECT * {{ {scan} }}"));
+        let variable = parse("SELECT * { GRAPH ?g { ?s ?p ?o } }");
+        let GraphPattern::ProjectStar { inner, .. } = &named else {
+            panic!("a star projection over the scan");
+        };
+        let subject = Variable::new("s");
+        let group = GraphPattern::Apply {
+            left: Child::new(GraphPattern::empty_bgp()),
+            right: Child::new(GraphPattern::Group {
+                inner: inner.clone(),
+                variables: vec![subject.clone()],
+                aggregates: vec![(
+                    Variable::new("n"),
+                    purrdf_sparql_algebra::AggregateExpression::new(
+                        purrdf_sparql_algebra::AggregateFunction::Count,
+                        vec![purrdf_sparql_algebra::Expression::Variable(subject.clone())],
+                        Vec::new(),
+                        Vec::new(),
+                        false,
+                    )
+                    .unwrap(),
+                )],
+            }),
+            policy: Box::new(purrdf_sparql_algebra::algebra::ApplicationPolicy {
+                dataset_required: false,
+                row_pipeline: false,
+                reduced_adjacent: false,
+                group_domain: Some(Box::new([subject])),
+                inputs: Vec::new(),
+                optional: None,
+            }),
+        };
+        for pattern in [&named, &variable, &group] {
+            let run = |limit: u64| {
+                let workspace = crate::workspace::QueryWorkspace::owned_with_live_limit(
+                    Box::new(Host),
+                    0,
+                    Some(limit),
+                )
+                .unwrap();
+                let governors = crate::QueryGovernors::UNBOUNDED.with_max_live_bytes(limit);
+                let state = GovernorState::with_workspace(&governors, workspace.capability());
+                let mut ctx = EvalCtx::new(dataset.as_ref()).with_governors(Arc::new(state));
+                ctx.growth = workspace.capability();
+                ctx.bgp_cursor_sources = Some(crate::bgp::BgpSourceFactory::for_view());
+                ctx.cursor_delivery = CursorDelivery::Growing;
+                let mut delivered = 0;
+                let mut consume = |rows: &SolutionSeq<_>, _: &mut EvalCtx<'_, _>| {
+                    delivered += rows.rows.len();
+                    Ok(std::ops::ControlFlow::Continue(()))
+                };
+                let evaluated =
+                    eval_yielding(pattern, &mut RowConsumer::of_answer(&mut consume), &mut ctx);
+                match evaluated {
+                    Ok(Evaluated::Complete(_)) => Some(delivered),
+                    // Storage that the evaluation itself needs is refused as an error.
+                    Ok(Evaluated::Truncated(_)) | Err(EvalError::WorkspaceStopped) => None,
+                    Err(error) => panic!("{limit}: {error:?}"),
+                }
+            };
+            let first = crate::workspace::QueryWorkspace::<std::convert::Infallible>::
+                control_bytes_with_live(true)
+                .unwrap();
+            let (mut refused, mut completed) = (0, None);
+            for limit in (first..200_000).step_by(128) {
+                match run(limit) {
+                    None => refused += 1,
+                    Some(delivered) => {
+                        completed = Some(delivered);
+                        break;
+                    }
+                }
+            }
+            assert!(refused > 0, "a small limit is refused");
+            assert_eq!(completed, Some(40), "a sufficient limit gives every row");
         }
     }
 

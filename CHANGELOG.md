@@ -172,7 +172,9 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `FILTER`, `BIND` and `UNION`, the cost of a query that its first rows settle no longer
   follows the size of the dataset, apart from the index that the first probe with a bound
   predicate or object builds. A query that no row settles, such as an `ASK` whose `FILTER`
-  rejects every row, still reads the whole pattern. Answers and row order are unchanged.
+  rejects every row, still reads the whole pattern, and so does any query under a live-byte
+  ceiling, which the streamed path would exceed before the whole pattern does. Answers and
+  row order are unchanged.
   Rows are read and filtered in blocks: an error in the block that settles the answer, or in
   an earlier one, is raised, and an error in a later block is not met. Such a query uses less
   fuel, both metered and under a ceiling. The governor profile version is 31; remeasure

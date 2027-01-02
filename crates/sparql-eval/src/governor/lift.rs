@@ -122,8 +122,8 @@ use purrdf_sparql_algebra::GraphPattern;
 #[cfg(test)]
 use crate::governor::soundness::PrefixFidelity;
 use crate::governor::soundness::{
-    ChildEdge, ChildEdges, OrderCertainty, SpineClass, SpineContext, child_edges_admitted,
-    pattern_label,
+    ChildEdge, ChildEdges, OrderCertainty, SpineClass, SpineContext, child_edge,
+    child_edges_admitted, pattern_label,
 };
 use crate::solution::{SolutionSeq, VarSchema};
 
@@ -245,6 +245,12 @@ impl Certificate {
         if self.spine().class() == SpineClass::Unknown && before != SpineClass::Unknown {
             self.barrier = Some(NonMonotoneBarrier::at(parent));
         }
+    }
+
+    /// Cross the edge to the `ordinal`-th child of `parent` upwards, for a caller that asks
+    /// what the rows would prove above `parent` before it passes them on.
+    pub(crate) fn cross(&mut self, ordinal: usize, parent: &GraphPattern) {
+        self.ascend(child_edge(parent, ordinal), parent);
     }
 
     /// Collapse an upper bound whose rows had to be removed at the answer cap.
@@ -459,6 +465,11 @@ impl<I: ViewTermId> Truncation<I> {
     /// resumption for deterministic ceilings; it does not make wall time reproducible.
     pub(crate) fn is_positional_prefix(&self) -> bool {
         self.certificate.spine().admits_cap_pushdown()
+    }
+
+    /// What the rows prove, and how the truncation got here.
+    pub(crate) const fn certificate(&self) -> &Certificate {
+        &self.certificate
     }
 
     /// The governor that stopped the execution.

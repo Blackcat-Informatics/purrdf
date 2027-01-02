@@ -873,6 +873,26 @@ pub(crate) fn child_edges(pattern: &GraphPattern) -> ChildEdges {
         .expect("resident child-edge classification")
 }
 
+/// The edge to the operand of `pattern` at `ordinal`, read without storage. Operands come
+/// before the patterns inside expressions, so the ordinal is that of [`ChildEdges::at`], and
+/// an ordinal past the last operand answers [`ChildEdge::OPAQUE`] in the same way.
+pub(crate) fn child_edge(pattern: &GraphPattern, ordinal: usize) -> ChildEdge {
+    let mut position = 0;
+    let mut found = ChildEdge::OPAQUE;
+    visit_pattern_parts(pattern, &mut |part| match part {
+        PatternPart::Child(_, edge) if position == ordinal => {
+            found = edge;
+            true
+        }
+        PatternPart::Child(..) => {
+            position += 1;
+            false
+        }
+        PatternPart::Expression(_) => false,
+    });
+    found
+}
+
 /// Keep the original four inline edge slots and admit actual heap growth before
 /// the same fallible SmallVec replacement. Child classification is unchanged.
 pub(crate) fn child_edges_admitted(

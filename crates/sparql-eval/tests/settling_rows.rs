@@ -375,6 +375,125 @@ impl StopSignal for StopAfter {
     }
 }
 
+/// The rows that an ended query certifies as the first ones of its answer, or `None` where it
+/// certifies no rows or completes.
+fn certified_prefix(outcome: &GovernedOutcome) -> Option<&Vec<Vec<Option<TermValue>>>> {
+    let GovernedOutcome::BudgetExhausted(exhausted) = outcome else {
+        return None;
+    };
+    match &exhausted.partial {
+        PartialAnswers::Certain(answers) if answers.is_positional_prefix() => {
+            match answers.result() {
+                SparqlResult::Solutions { rows, .. } => Some(rows),
+                other => panic!("{other:?}"),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A `LIMIT` over part of an order, or over a join with part of an operand, takes rows that
+/// are not the first ones of the answer. A `UNION` above it does not certify them as such,
+/// and still certifies the rows of an arm that ended before the stop.
+#[test]
+fn a_union_certifies_no_row_that_a_limit_took_from_a_partial_arm() {
+    let dataset = dataset(40);
+    let order = "{ SELECT ?s { ?s <http://example.org/value> ?o } ORDER BY DESC(?s) LIMIT 1 }";
+    let join = "{ SELECT ?s ?n { ?s <http://example.org/value> ?o . \
+        ?o <http://example.org/name>? ?n } LIMIT 20 }";
+    let none = "{ ?s <http://example.org/none> ?o }";
+    let names = "{ ?s <http://example.org/name> ?o }";
+    for (query, whole_arm) in [
+        (format!("SELECT * {{ {order} UNION {none} }} LIMIT 10"), 0),
+        (format!("SELECT * {{ {join} UNION {none} }} LIMIT 1000"), 0),
+        (
+            format!("SELECT * {{ {names} UNION {order} }} LIMIT 1000"),
+            10,
+        ),
+    ] {
+        let all = rows(&*dataset, &query);
+        let (mut most, mut completed) = (0, false);
+        for after in 0..400 {
+            let governors = QueryGovernors::UNBOUNDED.with_stop_signal(Arc::new(StopAfter {
+                after,
+                polls: AtomicUsize::new(0),
+            }));
+            let outcome = run(&*dataset, &query, &governors);
+            completed |= outcome.is_complete();
+            if let Some(found) = certified_prefix(&outcome) {
+                assert!(all.starts_with(found), "{query} {after}: {found:?}");
+                most = most.max(found.len());
+            }
+        }
+        assert!(completed, "{query}: the stops cover the evaluation");
+        assert!(most >= whole_arm, "{query}: {most}");
+    }
+}
+
+/// A closing `LIMIT` needs no higher live-byte ceiling than its whole pattern does, and a
+/// lower ceiling ends the query without a row that is not one of the first.
+#[test]
+fn a_closing_limit_does_not_raise_the_live_byte_ceiling() {
+    let dataset = dataset(300);
+    for pattern in [
+        "?s ?p ?o",
+        "?s ?p ?o FILTER(isIRI(?s))",
+        "GRAPH <http://example.org/graph> { ?s ?p ?o }",
+        "GRAPH ?g { ?s ?p ?o }",
+    ] {
+        let limited = format!("SELECT * {{ {pattern} }} LIMIT 1000");
+        let whole = format!("SELECT * {{ {pattern} }}");
+        let all = rows(&*dataset, &whole);
+        let mut completed = false;
+        for ceiling in (10_000..400_000).step_by(3000) {
+            let governors = QueryGovernors::UNBOUNDED.with_max_live_bytes(ceiling);
+            let needed = run(&*dataset, &whole, &governors).is_complete();
+            let outcome = run(&*dataset, &limited, &governors);
+            assert!(outcome.is_complete() || !needed, "{limited} {ceiling}");
+            if let Some(found) = certified_prefix(&outcome) {
+                assert!(all.starts_with(found), "{limited} {ceiling}: {found:?}");
+            }
+            completed |= needed;
+        }
+        assert!(completed, "{whole}: the ceilings reach a complete answer");
+    }
+}
+
+/// A stop keeps every row that was found below a `GRAPH`, also those of a block that was not
+/// full. Below a `FILTER` or a `BIND` it keeps at least the rows that a whole evaluation of
+/// the pattern has passed through either at the same poll.
+#[test]
+fn a_stop_keeps_the_rows_found_below_a_graph_and_a_filter() {
+    let dataset = dataset(300);
+    let stopped = |query: &str, after: usize| {
+        let governors = QueryGovernors::UNBOUNDED.with_stop_signal(Arc::new(StopAfter {
+            after,
+            polls: AtomicUsize::new(0),
+        }));
+        let outcome = run(&*dataset, query, &governors);
+        certified_prefix(&outcome).expect(query).clone()
+    };
+    let graph = "SELECT * { GRAPH <http://example.org/graph> { ?s ?p ?o } } LIMIT 1000";
+    let all = rows(&*dataset, graph);
+    // Eight polls come before the first row, and each row takes one.
+    for after in [50, 70, 100] {
+        assert_eq!(stopped(graph, after), all[..after - 8], "{after}");
+    }
+    for operator in ["FILTER(isIRI(?s))", "BIND(STR(?o) AS ?z)"] {
+        let whole = format!("SELECT * {{ ?s ?p ?o {operator} }}");
+        let all = rows(&*dataset, &whole);
+        for after in [100, 400, 500] {
+            let found = stopped(&format!("{whole} LIMIT 1000"), after);
+            assert!(all.starts_with(&found), "{operator} {after}");
+            let least = stopped(&whole, after).len();
+            assert!(
+                !found.is_empty() && found.len() >= least,
+                "{operator} {after}"
+            );
+        }
+    }
+}
+
 /// Queries over the whole dataset that no row settles.
 const UNSETTLED: [&str; 4] = [
     "ASK { ?s ?p ?o FILTER(isLiteral(?s)) }",
