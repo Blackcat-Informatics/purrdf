@@ -105,19 +105,56 @@ impl SegmentedStackSnapshot {
         limits: SegmentedReadLimits,
     ) -> Result<SegmentedStackQuery<'_>, SegmentedError> {
         let operation = SegmentedOperation::new(limits)?;
-        self.query_with_operation(operation)
+        self.query_with_operation(operation, &[])
     }
 
+    /// Open beside queries of the same operation, whose page fences serve any
+    /// source that they have in common.
     fn query_with_operation(
         &self,
         operation: SegmentedOperation,
+        beside: &[&SegmentedStackQuery<'_>],
     ) -> Result<SegmentedStackQuery<'_>, SegmentedError> {
         let mut storage = QueryStorage::new(&operation)?;
         let mut sessions = Vec::new();
         storage.run(|memory| memory.reserve(&mut sessions, self.layers.len()))?;
+        let mut lent_storage = QueryStorage::new(&operation)?;
+        let mut lent = HashTable::new();
+        let opened = || beside.iter().flat_map(|query| &query.sessions);
+        lent_storage.run(|memory| {
+            reserve_table_with_memory(
+                &mut lent,
+                opened().count() + self.layers.len(),
+                |(snapshot, _)| hash_of(snapshot),
+                memory,
+            )
+        })?;
+        let lend = |lent: &mut HashTable<_>, session: &SegmentedSession| {
+            if let Some((snapshot, fences)) = session.lendable_fences() {
+                let hash = hash_of(&snapshot);
+                if lent.find(hash, |(key, _)| *key == snapshot).is_none() {
+                    let fences = fences
+                        .try_clone()
+                        .map_err(SegmentedError::SharedOwnership)?;
+                    lent.insert_unique(hash, (snapshot, fences), |(key, _)| hash_of(key));
+                }
+            }
+            Ok::<_, SegmentedError>(())
+        };
+        opened().try_for_each(|session| lend(&mut lent, session))?;
         for layer in self.layers.iter() {
-            sessions.push(operation.open(Arc::clone(&layer.provider), &layer.receipt)?);
+            let snapshot = layer.receipt.snapshot();
+            let session = operation.open_beside(
+                Arc::clone(&layer.provider),
+                &layer.receipt,
+                lent.find(hash_of(&snapshot), |(key, _)| *key == snapshot)
+                    .map(|(_, fences)| fences),
+            )?;
+            lend(&mut lent, &session)?;
+            sessions.push(session);
         }
+        drop(lent);
+        drop(lent_storage);
         let identities = Identities {
             representatives: Vec::new(),
             values: HashTable::new(),

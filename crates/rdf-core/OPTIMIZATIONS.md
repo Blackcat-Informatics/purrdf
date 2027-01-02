@@ -124,6 +124,30 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   or by object reads the whole view. The default is `true`, as the default
   `quads_for_pattern` filters every quad. A view with an index, or one that skips pages or
   blocks, answers `false`. `UnionDatasetView` and the ledger view keep the default.
+- **Segmented term lookup.** A segmented image of format version 10 holds a hash index
+  from terms to identifiers and one fence for each page of that index and of the
+  dictionary. `SegmentedSession::open` reads the fences, not the index. A lookup of an IRI
+  by value in a new session then reads one index page and one dictionary page, at 2,001
+  terms and at 2,000,001, whatever the terms have in common. An absent IRI reads one page,
+  and so does `resolve` of an identifier. A blank node costs the same as an IRI. A literal
+  reads up to four pages, because its datatype is looked up first. A triple term reads up
+  to two pages plus the cost of its components: eight for three IRIs, ten where the object
+  is a literal.
+  Intern the components of a triple term together, and they share dictionary pages.
+  These counts assume that each encoded key fits one dictionary page. A wider key lies on
+  overflow pages, and confirming it or resolving its identifier reads all of them besides:
+  `ceil(key bytes / (block bytes - 5))` pages.
+  The trade-off is the cost of opening, which follows the page count. Opening 2,000,001
+  terms on 4096-byte pages of 32 terms reads 582,688 bytes, because every fence is loaded
+  then, where version 9 reads 4,640. The session holds 604,148 live bytes at that size and
+  33,652 at 2,001 terms, where version 9 takes about 25,000 at each size. More terms on a
+  dictionary page mean fewer fences.
+  A session that serves one lookup in a large image pays for all of its fences, so keep a
+  session open across lookups.
+  Versions 7 to 9 have no hash index and no fences. Their lookup by value binary-searches a
+  sorted reverse index, so its page count grows with the dictionary. At 2,000,001 terms on
+  4096-byte pages of 32 terms, version 9 reads up to 28 pages by value and 1 by identifier
+  for short IRIs, and up to 340 and 17 for long ones.
 - **Segmented visibility.** A physical row cannot match a removal if one of
   its terms is missing from the removal dictionary. The lookup skips the
   remaining columns on that carrier, and the same holds for every other source

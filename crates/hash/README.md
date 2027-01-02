@@ -697,6 +697,7 @@ source on every run.
 | `b"purrdf-segmented-node-v1\0"` | `SEGMENTED_NODE_DOMAIN` | `crates/rdf-core/src/ir/segmented/mod.rs` |
 | `b"purrdf-segmented-requests-v2\0"` | `SEGMENTED_REQUESTS_DOMAIN` | `crates/rdf-core/src/ir/segmented/mod.rs` |
 | `b"purrdf-segmented-snapshot-v1\0"` | `SEGMENTED_SNAPSHOT_DOMAIN` | `crates/rdf-core/src/ir/segmented/mod.rs` |
+| `b"purrdf-segmented-term-index/v1"` | `SEGMENTED_TERM_INDEX_DOMAIN` | `crates/rdf-core/src/ir/segmented/mod.rs` |
 | `b"purrdf-shapes/class-membership-edges/v1"` | `(inline)` | `crates/shapes/src/class_membership.rs` |
 | `b"purrdf-shapes/class-membership-snapshot/v2"` | `(inline)` | `crates/shapes/src/class_membership.rs` |
 | `b"purrdf-shapes/data-view-snapshot/v1"` | `(inline)` | `crates/shapes/src/data_view.rs` |

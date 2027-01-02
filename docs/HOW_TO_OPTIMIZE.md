@@ -55,7 +55,13 @@ where an entry says so. The per-package pages name the exact entry points.
   terms and allocate nothing. Pack construction shares the dictionary’s term ids
   across sections. Canonical labelling shares incidence rows and moves only
   touched members during refinement. A fold of a single triple with leaf
-  components needs no traversal allocation for a small answer. Segmented
+  components needs no traversal allocation for a small answer. A term lookup in a
+  segmented image of format version 10 reads one page of a hash index and one dictionary
+  page for an IRI, and more for a literal or a triple term, whose parts are looked up first.
+  A key wider than a dictionary page adds its overflow pages. Versions 7 to 9 have no hash
+  index. Their lookup by value binary-searches a sorted reverse index, so its page count
+  grows with the dictionary: at 2,000,001 terms on 4096-byte pages of 32 terms, version 9
+  reads up to 28 pages for short IRIs and 340 for long ones. Segmented
   visibility checks stop translating a row as soon as one of its terms is
   absent from the removal dictionary, and a stack query remembers term addresses
   and reifier declarations for each source. Composite views allocate traversal

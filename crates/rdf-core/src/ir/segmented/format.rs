@@ -12,21 +12,30 @@ use super::{
     SegmentedSnapshot,
 };
 
-/// The written format version: source checkpoints hold canonical Merkle nodes.
+/// Profile whose source checkpoints hold canonical Merkle nodes.
 pub(super) const VERSION: u32 = 8;
 /// Profile with a canonical statement posting stream in the source address space.
 pub(super) const INDEXED_VERSION: u32 = 9;
+/// The written profile: a hash index maps terms to identifiers, and a fence
+/// section bounds each page of the dictionary and of that index.
+pub(super) const FENCED_VERSION: u32 = 10;
 /// The readable earlier version, whose source checkpoints are additive sums.
 pub(super) const ADDITIVE_VERSION: u32 = 7;
 
-const fn magic(version: u32) -> &'static [u8; 8] {
+/// The leading bytes of an image. The version field follows them directly.
+pub(super) const fn magic(version: u32) -> &'static [u8] {
     match version {
         ADDITIVE_VERSION => b"PURRSEG7",
         INDEXED_VERSION => b"PURRSEG9",
+        FENCED_VERSION => b"PURRSEG10",
         _ => b"PURRSEG8",
     }
 }
-pub(super) const HEADER_BYTES: usize = 456;
+/// Header bytes that follow the magic in every version.
+pub(super) const HEADER_BYTES: usize = 448;
+const STREAM_BYTES: usize = 24;
+// The smallest block holds the longest header: both later sections included.
+const _: () = assert!(magic(FENCED_VERSION).len() + HEADER_BYTES + 2 * STREAM_BYTES <= 512);
 pub(super) const RECORD_HEADER: usize = 13;
 const COMPRESSED_RECORDS: u32 = 1 << 31;
 pub(super) const SUMMARY_BYTES: usize = 104;
@@ -43,6 +52,46 @@ pub(super) const SOURCE_CHECKPOINTS: u8 = 11;
 pub(super) const SPANNED_DICTIONARY: u8 = 12;
 pub(super) const OVERFLOW: u8 = 13;
 pub(super) const STATEMENT_POSTINGS: u8 = 15;
+pub(super) const INDEX_FENCES: u8 = 16;
+pub(super) const DICTIONARY_FENCES: u8 = 17;
+pub(super) const TERM_INDEX: u8 = 18;
+/// Width of a page fence: a term digest or an identifier.
+pub(super) const FENCE_BYTES: usize = 8;
+
+/// Split the fence section: the greatest digest up to the end of each index
+/// page, then the first identifier of each dictionary page. Each part starts a
+/// block.
+pub(super) fn fence_sections(
+    first: u64,
+    index_pages: u64,
+    dictionary_pages: u64,
+    block_bytes: u32,
+) -> Result<[Stream; 2], SegmentedError> {
+    let per_block = (u64::from(block_bytes) - 9) / FENCE_BYTES as u64;
+    let index = Stream {
+        first,
+        blocks: index_pages.div_ceil(per_block),
+        rows: index_pages,
+    };
+    let dictionary = Stream {
+        first: first
+            .checked_add(index.blocks)
+            .ok_or(SegmentedError::AddressExhausted)?,
+        blocks: dictionary_pages.div_ceil(per_block),
+        rows: dictionary_pages,
+    };
+    Ok([index, dictionary])
+}
+
+/// The one header descriptor that covers both parts of the fence section.
+pub(super) fn fence_stream([index, dictionary]: [Stream; 2]) -> Result<Stream, SegmentedError> {
+    let add = |a: u64, b| a.checked_add(b).ok_or(SegmentedError::AddressExhausted);
+    Ok(Stream {
+        first: index.first,
+        blocks: add(index.blocks, dictionary.blocks)?,
+        rows: add(index.rows, dictionary.rows)?,
+    })
+}
 
 pub(super) const fn statistics_kind(section: super::super::statistics::StatisticsSection) -> u8 {
     6 + section.index() as u8
@@ -81,6 +130,7 @@ pub(super) struct Header {
     pub first_term_index: u64,
     pub max_owned_term_bytes: u64,
     pub dictionary: Stream,
+    /// Identifiers in term order, or the term index where fences exist.
     pub reverse: Stream,
     pub streams: [Stream; 3],
     pub graphs: Stream,
@@ -91,6 +141,7 @@ pub(super) struct Header {
     pub source_checkpoints: Stream,
     pub overflow: Stream,
     pub statement_postings: Option<Stream>,
+    pub fences: Option<Stream>,
     pub flags: u8,
     pub source_union: purrdf_hash::multiset::Multiset256,
 }
@@ -104,19 +155,9 @@ impl Header {
         }
     }
 
-    pub(super) fn encode(self) -> Vec<u8> {
-        let mut out =
-            Vec::with_capacity(HEADER_BYTES + 24 * usize::from(self.statement_postings.is_some()));
-        out.extend_from_slice(magic(self.version));
-        out.extend_from_slice(&self.version.to_le_bytes());
-        out.extend_from_slice(&self.block_bytes.to_le_bytes());
-        out.extend_from_slice(&self.records_per_block.to_le_bytes());
-        out.push(self.flags);
-        out.extend_from_slice(&[0; 3]);
-        out.extend_from_slice(&self.terms.to_le_bytes());
-        out.extend_from_slice(&self.first_term_index.to_le_bytes());
-        out.extend_from_slice(&self.max_owned_term_bytes.to_le_bytes());
-        for stream in [
+    /// The sections that every version stores, in address order.
+    const fn common_sections(self) -> [Stream; 15] {
+        [
             self.dictionary,
             self.reverse,
             self.streams[0],
@@ -132,14 +173,60 @@ impl Header {
             self.effective_directory,
             self.source_checkpoints,
             self.overflow,
-        ] {
+        ]
+    }
+
+    /// Every stored section in address order.
+    pub(super) fn sections(self) -> impl Iterator<Item = Stream> {
+        self.common_sections()
+            .into_iter()
+            .chain(self.statement_postings)
+            .chain(self.fences)
+    }
+
+    /// The header block and every section block.
+    pub(super) fn block_count(self) -> Result<u64, SegmentedError> {
+        self.sections().try_fold(1_u64, |count, stream| {
+            count
+                .checked_add(stream.blocks)
+                .ok_or(SegmentedError::AddressExhausted)
+        })
+    }
+
+    /// The two parts of the fence section, or `None` in a version without one.
+    pub(super) fn fence_sections(self) -> Result<Option<[Stream; 2]>, SegmentedError> {
+        self.fences
+            .map(|stream| {
+                fence_sections(
+                    stream.first,
+                    self.reverse.blocks,
+                    self.dictionary.blocks,
+                    self.block_bytes,
+                )
+            })
+            .transpose()
+    }
+
+    pub(super) fn encode(self) -> Vec<u8> {
+        let magic = magic(self.version);
+        let mut out = Vec::with_capacity(magic.len() + HEADER_BYTES + 2 * STREAM_BYTES);
+        out.extend_from_slice(magic);
+        out.extend_from_slice(&self.version.to_le_bytes());
+        out.extend_from_slice(&self.block_bytes.to_le_bytes());
+        out.extend_from_slice(&self.records_per_block.to_le_bytes());
+        out.push(self.flags);
+        out.extend_from_slice(&[0; 3]);
+        out.extend_from_slice(&self.terms.to_le_bytes());
+        out.extend_from_slice(&self.first_term_index.to_le_bytes());
+        out.extend_from_slice(&self.max_owned_term_bytes.to_le_bytes());
+        for stream in self.common_sections() {
             for value in [stream.first, stream.blocks, stream.rows] {
                 out.extend_from_slice(&value.to_le_bytes());
             }
         }
         out.extend_from_slice(&self.source_union.population().to_le_bytes());
         out.extend_from_slice(self.source_union.sum());
-        if let Some(stream) = self.statement_postings {
+        for stream in self.statement_postings.into_iter().chain(self.fences) {
             for value in [stream.first, stream.blocks, stream.rows] {
                 out.extend_from_slice(&value.to_le_bytes());
             }
@@ -148,19 +235,16 @@ impl Header {
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, SegmentedError> {
-        let version = match read_u32_le(bytes, 8) {
-            Some(version @ (ADDITIVE_VERSION | VERSION | INDEXED_VERSION))
-                if bytes.get(..8) == Some(magic(version).as_slice()) =>
-            {
-                version
-            }
-            _ => {
-                return Err(SegmentedError::Corrupt(
-                    "unsupported segmented format/profile; regenerate the image from RDF input",
-                ));
-            }
-        };
-        let mut input = Reader::at(bytes, 12);
+        let version = [ADDITIVE_VERSION, VERSION, INDEXED_VERSION, FENCED_VERSION]
+            .into_iter()
+            .find(|&version| {
+                let magic = magic(version);
+                bytes.starts_with(magic) && read_u32_le(bytes, magic.len()) == Some(version)
+            })
+            .ok_or(SegmentedError::Corrupt(
+                "unsupported segmented format/profile; regenerate the image from RDF input",
+            ))?;
+        let mut input = Reader::at(bytes, magic(version).len() + 4);
         let block_bytes = input.u32()?;
         let records_per_block = input.u32()?;
         let flags = input.byte()?;
@@ -196,15 +280,20 @@ impl Header {
             .take(32)?
             .try_into()
             .map_err(|_| SegmentedError::Corrupt("truncated source sum"))?;
-        let statement_postings = if version == INDEXED_VERSION {
-            Some(Stream {
-                first: input.u64()?,
-                blocks: input.u64()?,
-                rows: input.u64()?,
-            })
-        } else {
-            None
+        let mut later_section = |present: bool| {
+            present
+                .then(|| {
+                    Ok::<_, SegmentedError>(Stream {
+                        first: input.u64()?,
+                        blocks: input.u64()?,
+                        rows: input.u64()?,
+                    })
+                })
+                .transpose()
         };
+        let statement_postings =
+            later_section(matches!(version, INDEXED_VERSION | FENCED_VERSION))?;
+        let fences = later_section(version == FENCED_VERSION)?;
         let header = Self {
             version,
             block_bytes,
@@ -224,6 +313,7 @@ impl Header {
             source_checkpoints: streams[13],
             overflow: streams[14],
             statement_postings,
+            fences,
             source_union: purrdf_hash::multiset::Multiset256::from_parts(
                 source_sum,
                 source_population,
@@ -244,7 +334,11 @@ impl Header {
             ));
         }
         let expected = terms.div_ceil(u64::from(records_per_block));
-        let reverse_expected = terms.div_ceil((u64::from(block_bytes) - 9) / 8);
+        let reverse_expected = if version == FENCED_VERSION {
+            super::term_index::pages(terms, block_bytes)?
+        } else {
+            terms.div_ceil((u64::from(block_bytes) - 9) / 8)
+        };
         if header.dictionary.blocks < expected
             || header.dictionary.blocks > terms
             || header.reverse.blocks != reverse_expected
@@ -310,31 +404,17 @@ impl Header {
                 ));
             }
         }
+        if let Some(sections) = header.fence_sections()?
+            && header.fences != Some(fence_stream(sections)?)
+        {
+            return Err(SegmentedError::Corrupt("fence block count mismatch"));
+        }
         Ok(header)
     }
 
     pub(super) fn validate_addresses(self, count: u64) -> Result<(), SegmentedError> {
         let mut next = 1_u64;
-        for stream in [
-            self.dictionary,
-            self.reverse,
-            self.streams[0],
-            self.streams[1],
-            self.streams[2],
-            self.graphs,
-            self.summaries,
-            self.value_ranges,
-            self.statistics[0],
-            self.statistics[1],
-            self.statistics[2],
-            self.statistics[3],
-            self.effective_directory,
-            self.source_checkpoints,
-            self.overflow,
-        ]
-        .into_iter()
-        .chain(self.statement_postings)
-        {
+        for stream in self.sections() {
             if stream.first != next || (stream.blocks == 0) != (stream.rows == 0) {
                 return Err(SegmentedError::Corrupt("non-contiguous block directory"));
             }

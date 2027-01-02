@@ -22,7 +22,7 @@ use `u64`. Convert to `usize` only after a bounded local span has been admitted.
 bytes. Decode and call `SegmentedSession::attach` before using the compact ID;
 IDs from another generation must never be reinterpreted.
 
-## Segmented representation v1
+## Segmented representation
 
 `SegmentedBuilder` is a bounded resident constructor, not an external ingestion
 engine. It uses the ordinary validated RDF interner. IDs returned by
@@ -30,12 +30,16 @@ engine. It uses the ordinary validated RDF interner. IDs returned by
 first ordinal exercises dictionaries above 32-bit and JavaScript's exact Number
 range without growing local arrays to that ordinal.
 
-The `PURRSEG1` version-one header occupies the start of one fixed-width block.
-Seven contiguous streams contain a forward dictionary, a sorted reverse index,
-three disjoint RDF row streams, named-graph declarations, and quad-block pruning
-summaries. Header ordinals/counts/addresses are little-endian `u64`. Local record
+The writer emits format version 10 (`PURRSEG10`). Versions 7, 8 and 9 still certify
+and open. The header occupies the start of one fixed-width block.
+Contiguous streams contain a forward dictionary, a hash index of its terms,
+three disjoint RDF row streams, named-graph declarations, quad-block pruning
+summaries, statistics, the source directory, statement postings and page fences.
+The [layout document](../../docs/design/purrdf-segmented-query-storage.md)
+describes them. Header ordinals/counts/addresses are little-endian `u64`. Local record
 lengths and counts are checked `u32`. Dictionary records use prefix/suffix front
-coding and stable global IDs; reverse records retain those same IDs. Rows carry
+coding and stable global IDs. A term index slot holds one of those IDs beside a
+keyed 64-bit digest of the complete term key. Rows carry
 four `u64` IDs, with zero denoting the default graph. Summary records cover one
 quad block exactly and state its row count and bounds on all four axes. Graph
 blocks include declaration-only empty graphs.
@@ -48,10 +52,10 @@ part of one immutable representation identity. This identity is distinct from
 canonical RDF identity, and from an eager pack/columnar projection's ID authority.
 
 Full certification checks every block: dense stable IDs, canonical packing,
-forward/reverse correspondence and strict ordering, dictionary/reference and RDF
+dictionary/index correspondence and exact slot placement, dictionary/reference and RDF
 role closure, nesting limits, disjoint unique row partitions, graph declaration
 closure, truthful counts/fences/pruning summaries and expanded owned-term costs.
-The v1 cost law charges 144 fixed bytes per expanded node plus its payload and
+The cost law charges 144 fixed bytes per expanded node plus its payload and
 referenced children. That allowance covers the supported 32-bit and 64-bit
 owned layouts; it does not depend on the certifier's pointer width.
 Only successful certification returns `SegmentedReceipt`. Recomputing a hash
@@ -67,12 +71,20 @@ construction/certification phase, outside the selective reader's live ceiling.
 
 An immutable `SegmentedProvider` fills exactly one caller-owned bounded range.
 The portable kernel performs no filesystem, network, clock, or signing-key I/O.
-Opening reads the authenticated header and its tree proof; it does not decode
-the whole dictionary or index. Each subsequently admitted block is authenticated
+Opening reads the authenticated header with its tree proof and, in version 10, the
+page fences: one fixed-width record for each dictionary page and each index
+page. It reads no page of the dictionary or index. The fences stay charged to the
+live-byte ceiling for the life of the session. Each subsequently admitted block is authenticated
 against the same certification root. Subject probes binary-search provider-backed
-summary blocks, and reverse lookup binary-searches provider-backed term fences.
-The reader allocates neither a whole block directory nor a global translation
-array. Metadata and dictionary blocks share a sparse bounded cache.
+summary blocks. In version 10, a lookup by value searches the fences in memory, reads
+one index page, and confirms the complete key on the dictionary page that the matching
+slot names. A slot that names another term is corruption. A lookup by identifier there
+reads one dictionary page. A key that does not fit one dictionary page lies on overflow
+pages, and both lookups also read all of them: `ceil(key bytes / (block bytes - 5))`
+pages. An image before version 10 has no fences, and its lookups binary-search
+provider-backed blocks, so their page counts grow with the dictionary. The reader
+allocates no global translation array. Metadata and dictionary blocks share a sparse
+bounded cache.
 
 A receipt's fixed 104-byte encoding can be restored only through an explicit
 `SegmentedReceiptAuthority`. The host authenticates the exact certificate from

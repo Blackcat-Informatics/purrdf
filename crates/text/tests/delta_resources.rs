@@ -186,22 +186,31 @@ fn fixed_batch_preparation_clone_and_complete_update_have_bounded_allocation_gro
 
             let window = CurrentThreadWindow::open();
             let source = next.query(limits()).unwrap();
+            // Opening reads the header and the page fences of the image, which
+            // follow its page count. The update itself reads single pages.
+            let opening = source.operation_status();
+            let (opening_reads, opening_bytes) = (
+                opening.evidence().request_count(),
+                opening.evidence().io_bytes(),
+            );
+            drop(opening);
             let updated = index.clone().with_delta(&source, &*added, &*empty).unwrap();
             let status = source.operation_status();
             assert!(status.error().is_none());
-            let reads = status.evidence().request_count();
-            let bytes = status.evidence().io_bytes();
+            let reads = status.evidence().request_count() - opening_reads;
+            let bytes = status.evidence().io_bytes() - opening_bytes;
             let (payload_reads, proof_reads) = status.evidence().with_requests(|requests| {
-                requests
-                    .iter()
-                    .fold((0_usize, 0_usize), |(payload, proof), request| {
+                requests[opening_reads..].iter().fold(
+                    (0_usize, 0_usize),
+                    |(payload, proof), request| {
                         assert!(request.completed());
                         match request.bytes() {
                             4096 => (payload + 1, proof),
                             32 => (payload, proof + 1),
                             bytes => panic!("unexpected encoded read width {bytes}"),
                         }
-                    })
+                    },
+                )
             });
             assert_eq!(reads, payload_reads + proof_reads);
             assert!(proof_reads <= payload_reads * proof_levels);
@@ -259,10 +268,8 @@ fn fixed_batch_preparation_clone_and_complete_update_have_bounded_allocation_gro
         assert!(last.4.requested_bytes < first.4.requested_bytes * 8);
         assert!(last.4.retained_bytes < first.4.retained_bytes * 8);
         assert!(last.4.peak_working_bytes < first.4.peak_working_bytes * 8);
-        // The exact ledger also counts each hash on the certified proof path.
-        // Bound payload growth separately; all proof requests remain counted
-        // and checked against the actual certified tree depth above.
-        assert!(last.8 < first.8 * 8);
-        assert!(last.6 < first.6 * 8);
+        // All proof requests of the update are counted and checked against the
+        // certified tree depth above. Only opening follows the page count.
+        assert_eq!(last.8, first.8, "update reads depend on retained corpus");
     }
 }

@@ -3,6 +3,8 @@
 
 //! Bounded resident fixture construction and complete untrusted-image validation.
 
+#[cfg(test)]
+mod fence_tests;
 mod statement_validation;
 
 use super::super::statistics::{LocalStatistics, StatisticsMergeError, StatisticsSection};
@@ -13,6 +15,7 @@ use std::sync::Arc;
 use crate::{GlobalTermId, QuadIds, RdfDataset, RdfDatasetBuilder, TermId, TermRef, TermValue};
 
 use super::format::{self, Header, Reader, Stream};
+use super::term_index::{self, KeyDigest};
 use super::{
     SegmentedBytes, SegmentedError, SegmentedReadLimits, SegmentedReceipt, SegmentedSession,
 };
@@ -240,6 +243,19 @@ impl SegmentedBuilder {
     }
 }
 
+#[cfg(test)]
+impl SegmentedBuilder {
+    /// Seal as an earlier profile, whose reader learns its routing bounds.
+    pub(super) fn seal_profile(self, version: u32) -> Result<SegmentedImage, SegmentedError> {
+        let dataset = self.builder.freeze().unwrap();
+        let bytes = dataset
+            .with_prepared_statistics(&mut Memory::new(&mut Resident), |statistics, _| {
+                encode_prepared_dataset(&dataset, statistics, self.limits, version)
+            })?;
+        SegmentedImage::certify(bytes)
+    }
+}
+
 fn construction_storage_error(cause: StorageError) -> SegmentedError {
     match cause {
         StorageError::Capacity(error)
@@ -342,29 +358,7 @@ impl SegmentedImage {
         }
         let block_bytes =
             usize::try_from(header.block_bytes).map_err(|_| SegmentedError::AddressExhausted)?;
-        let count = [
-            header.dictionary,
-            header.reverse,
-            header.streams[0],
-            header.streams[1],
-            header.streams[2],
-            header.graphs,
-            header.summaries,
-            header.value_ranges,
-            header.statistics[0],
-            header.statistics[1],
-            header.statistics[2],
-            header.statistics[3],
-            header.effective_directory,
-            header.source_checkpoints,
-            header.overflow,
-        ]
-        .into_iter()
-        .chain(header.statement_postings)
-        .try_fold(1_u64, |n, stream| {
-            n.checked_add(stream.blocks)
-                .ok_or(SegmentedError::AddressExhausted)
-        })?;
+        let count = header.block_count()?;
         header.validate_addresses(count)?;
         let leaves = count
             .checked_next_power_of_two()
@@ -510,7 +504,7 @@ fn encode_dataset(
 ) -> Result<Vec<u8>, SegmentedError> {
     let mut resident = Resident;
     dataset.with_prepared_statistics(&mut Memory::new(&mut resident), |statistics, _| {
-        encode_prepared_dataset(dataset, statistics, limits, format::INDEXED_VERSION)
+        encode_prepared_dataset(dataset, statistics, limits, format::FENCED_VERSION)
     })
 }
 
@@ -689,11 +683,7 @@ fn encode_prepared_dataset(
         &statistics,
         version,
     )?;
-    let last = planned.statement_postings.unwrap_or(planned.overflow);
-    let count = last
-        .first
-        .checked_add(last.blocks)
-        .ok_or(SegmentedError::AddressExhausted)?;
+    let count = planned.block_count()?;
     let leaves = count
         .checked_next_power_of_two()
         .ok_or(SegmentedError::AddressExhausted)?;
@@ -712,30 +702,12 @@ fn encode_prepared_dataset(
     memory.reserve(&mut bytes, capacity)?;
     bytes.resize(capacity, 0);
     let (data, tree) = bytes.split_at_mut(data_size);
-    let sections = [
-        planned.dictionary,
-        planned.reverse,
-        planned.streams[0],
-        planned.streams[1],
-        planned.streams[2],
-        planned.graphs,
-        planned.summaries,
-        planned.value_ranges,
-        planned.statistics[0],
-        planned.statistics[1],
-        planned.statistics[2],
-        planned.statistics[3],
-        planned.effective_directory,
-        planned.source_checkpoints,
-        planned.overflow,
-        planned.statement_postings.unwrap_or_default(),
-    ];
-    let sections = &sections[..sections.len() - usize::from(planned.statement_postings.is_none())];
+    let sections = memory.collect(planned.sections())?;
     let mut output = ImagePages {
         data: Some(data),
         block_bytes,
         next: 1,
-        sections: Some(sections),
+        sections: Some(&sections),
         claimed: 0,
         auxiliary: Some((planned.summaries, planned.value_ranges)),
         overflow: Some(planned.overflow),
@@ -846,33 +818,12 @@ fn emit_image(
         block_bytes,
         &mut overflow_blocks,
     )?;
+    let reverse = if version == format::FENCED_VERSION {
+        append_term_index(blocks, dataset, limits)?
+    } else {
+        append_sorted_identifiers(blocks, dataset, limits, term_data)?
+    };
     if blocks.data.is_some() {
-        purrdf_lex::walk::try_sort_unstable_by(&mut term_data.records, |left, right| {
-            let left = term_encoding(dataset, left.0, limits.first_term_index)?;
-            let right = term_encoding(dataset, right.0, limits.first_term_index)?;
-            let order =
-                format::compare_key_parts(left.parts().into_iter(), right.parts().into_iter()).1;
-            Ok::<_, SegmentedError>(order)
-        })?;
-    }
-    let reverse = append_fixed(
-        blocks,
-        term_data.records.len(),
-        format::REVERSE,
-        8,
-        block_bytes,
-        |range, _, payload| {
-            for ((id, _), bytes) in term_data.records[range]
-                .iter()
-                .zip(payload.as_chunks_mut::<8>().0)
-            {
-                *bytes = format::id_bytes(map_id(*id, limits.first_term_index));
-            }
-            Ok(())
-        },
-    )?;
-    if blocks.data.is_some() {
-        term_data.pages = Vec::new();
         term_data.records = Vec::new();
     }
     let mut summaries = 0;
@@ -961,8 +912,11 @@ fn emit_image(
         usize::try_from(overflow_rows).map_err(|_| SegmentedError::AddressExhausted)?,
         usize::try_from(overflow_blocks).map_err(|_| SegmentedError::AddressExhausted)?,
     )?;
-    let statement_postings = (version == format::INDEXED_VERSION)
+    let statement_postings = matches!(version, format::INDEXED_VERSION | format::FENCED_VERSION)
         .then(|| append_statement_postings(dataset, limits.first_term_index, blocks))
+        .transpose()?;
+    let fences = (version == format::FENCED_VERSION)
+        .then(|| append_fences(blocks, reverse, dictionary, &term_data.pages, limits))
         .transpose()?;
     let caps = dataset.capabilities();
     let flags = u8::from(caps.quoted_triples)
@@ -986,9 +940,169 @@ fn emit_image(
         source_checkpoints,
         overflow,
         statement_postings,
+        fences,
         flags,
         source_union: source_statistics.source_union(),
     })
+}
+
+/// The identifiers of every term in the order of their complete keys.
+fn append_sorted_identifiers(
+    blocks: &mut ImagePages<'_>,
+    dataset: &RdfDataset,
+    limits: SegmentedBuildLimits,
+    term_data: &mut PreparedDictionary,
+) -> Result<Stream, SegmentedError> {
+    let first = limits.first_term_index;
+    if blocks.data.is_some() {
+        purrdf_lex::walk::try_sort_unstable_by(&mut term_data.records, |left, right| {
+            let left = term_encoding(dataset, left.0, first)?;
+            let right = term_encoding(dataset, right.0, first)?;
+            let order =
+                format::compare_key_parts(left.parts().into_iter(), right.parts().into_iter()).1;
+            Ok::<_, SegmentedError>(order)
+        })?;
+    }
+    let block_bytes = blocks.block_bytes;
+    append_fixed(
+        blocks,
+        term_data.records.len(),
+        format::REVERSE,
+        8,
+        block_bytes,
+        |range, _, payload| {
+            for (&(local, _), bytes) in term_data.records[range]
+                .iter()
+                .zip(payload.as_chunks_mut::<8>().0)
+            {
+                *bytes = format::id_bytes(map_id(local, first));
+            }
+            Ok(())
+        },
+    )
+}
+
+/// The index entries of `count` terms in table order: digest, then ordinal.
+fn index_entries<'a>(
+    count: usize,
+    key: impl Fn(u32) -> Result<format::TermEncoding<'a>, SegmentedError>,
+    memory: &mut Memory<'_, Resident>,
+) -> Result<Vec<(u64, u32)>, SegmentedError> {
+    let mut entries = Vec::new();
+    memory.reserve(&mut entries, count)?;
+    for ordinal in 0..u32::try_from(count).map_err(|_| SegmentedError::AddressExhausted)? {
+        entries.push((KeyDigest::of(key(ordinal)?.parts()), ordinal));
+    }
+    entries.sort_unstable();
+    Ok(entries)
+}
+
+fn append_term_index(
+    blocks: &mut ImagePages<'_>,
+    dataset: &RdfDataset,
+    limits: SegmentedBuildLimits,
+) -> Result<Stream, SegmentedError> {
+    let count = dataset.term_count();
+    let terms = u64::try_from(count).map_err(|_| SegmentedError::AddressExhausted)?;
+    let pages = term_index::pages(terms, limits.block_bytes)?;
+    let stream = blocks.claim(
+        count,
+        usize::try_from(pages).map_err(|_| SegmentedError::AddressExhausted)?,
+    )?;
+    if blocks.data.is_none() {
+        return Ok(stream);
+    }
+    let local = |ordinal| TermId::from_index(ordinal).map_err(StorageError::from);
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    let entries = index_entries(
+        count,
+        |ordinal| term_encoding(dataset, local(ordinal)?, limits.first_term_index),
+        &mut memory,
+    )?;
+    let per_page = term_index::slots_per_page(limits.block_bytes);
+    for page in 0..pages {
+        fixed_header(
+            blocks.section_page(stream, page)?,
+            format::TERM_INDEX,
+            usize::try_from(per_page).map_err(|_| SegmentedError::AddressExhausted)?,
+            term_index::SLOT_BYTES,
+        )?;
+    }
+    let mut placement = term_index::Placement::new(terms, limits.block_bytes)?;
+    for &(digest, ordinal) in &entries {
+        let position = placement.place(digest);
+        let at = usize::try_from(position % per_page)
+            .map_err(|_| SegmentedError::AddressExhausted)?
+            * term_index::SLOT_BYTES
+            + 9;
+        let id = map_id(local(ordinal)?, limits.first_term_index);
+        blocks.section_page(stream, position / per_page)?[at..at + term_index::SLOT_BYTES]
+            .copy_from_slice(&term_index::encode(digest, id));
+    }
+    memory.release_vec(entries)?;
+    Ok(stream)
+}
+
+/// Record the greatest digest up to the end of each written index page, then the
+/// first identifier of each planned dictionary page.
+fn append_fences(
+    blocks: &mut ImagePages<'_>,
+    index: Stream,
+    dictionary: Stream,
+    pages: &[DictionaryPage],
+    limits: SegmentedBuildLimits,
+) -> Result<Stream, SegmentedError> {
+    let [index_fences, dictionary_fences] = format::fence_sections(
+        u64::try_from(blocks.next).map_err(|_| SegmentedError::AddressExhausted)?,
+        index.blocks,
+        dictionary.blocks,
+        limits.block_bytes,
+    )?;
+    let planned = format::fence_stream([index_fences, dictionary_fences])?;
+    let stream = blocks.claim(
+        usize::try_from(planned.rows).map_err(|_| SegmentedError::AddressExhausted)?,
+        usize::try_from(planned.blocks).map_err(|_| SegmentedError::AddressExhausted)?,
+    )?;
+    if blocks.data.is_none() {
+        return Ok(stream);
+    }
+    let mut greatest = 0_u64;
+    for page in 0..index.blocks {
+        for slot in blocks.section_page(index, page)?[9..]
+            .as_chunks::<{ term_index::SLOT_BYTES }>()
+            .0
+        {
+            if let Some((digest, _)) = term_index::decode(slot)? {
+                greatest = digest;
+            }
+        }
+        blocks.put_record(
+            index_fences,
+            page,
+            format::INDEX_FENCES,
+            &greatest.to_le_bytes(),
+        )?;
+    }
+    let mut first = limits.first_term_index;
+    for (page, plan) in pages.iter().enumerate() {
+        let id = GlobalTermId::checked_from_index(first).ok_or(SegmentedError::AddressExhausted)?;
+        blocks.put_record(
+            dictionary_fences,
+            u64::try_from(page).map_err(|_| SegmentedError::AddressExhausted)?,
+            format::DICTIONARY_FENCES,
+            &format::id_bytes(id),
+        )?;
+        let used = match *plan {
+            DictionaryPage::Inline { used, .. } => used,
+            DictionaryPage::Overflow(_) => 1,
+        };
+        first = u64::try_from(used)
+            .ok()
+            .and_then(|used| first.checked_add(used))
+            .ok_or(SegmentedError::AddressExhausted)?;
+    }
+    Ok(stream)
 }
 
 fn append_statement_postings(
@@ -1722,11 +1836,26 @@ impl DictionaryReplay<'_, '_> {
     }
 }
 
+const FENCE_ERRORS: [&str; 3] = [
+    "fence block packing is false",
+    "fence disagrees with its page",
+    "fences omit or invent pages",
+];
+
 fn replay_dictionary(
     bytes: &[u8],
     header: &Header,
     replay: &mut DictionaryReplay<'_, '_>,
 ) -> Result<(), SegmentedError> {
+    let mut fences = header.fence_sections()?.map(|[_, stream]| {
+        FixedStreamProof::<{ format::FENCE_BYTES }>::new(
+            bytes,
+            header,
+            stream,
+            format::DICTIONARY_FENCES,
+            FENCE_ERRORS,
+        )
+    });
     let mut scratch = Vec::new();
     let mut inflater = None;
     let (mut overflow_blocks, mut overflow_rows) = (0, 0);
@@ -1737,6 +1866,11 @@ fn replay_dictionary(
                 "forward dictionary block packing is false",
             ));
         }
+        let first = header
+            .first_term_index
+            .checked_add(replay.local_ids.len() as u64)
+            .and_then(GlobalTermId::checked_from_index)
+            .ok_or(SegmentedError::AddressExhausted)?;
         let decoded = header.dictionary_decode_bound(encoded[0]);
         if encoded[0] == format::SPANNED_DICTIONARY {
             let (id, span) = format::overflow_descriptor(encoded, header.overflow)?;
@@ -1767,6 +1901,13 @@ fn replay_dictionary(
             }
             page.finish()?;
         }
+        // The replay admitted this page's identifiers as dense from `first`.
+        if let Some(fences) = &mut fences {
+            fences.check(format::id_bytes(first))?;
+        }
+    }
+    if let Some(fences) = fences {
+        fences.finish()?;
     }
     if overflow_blocks != header.overflow.blocks || overflow_rows != header.overflow.rows {
         return Err(SegmentedError::Corrupt("incomplete overflow coverage"));
@@ -1840,6 +1981,81 @@ fn validate_reverse(
     Ok(())
 }
 
+/// Rebuild the whole table from the dictionary and compare every slot, empty ones
+/// included, then every fence.
+fn validate_term_index(
+    bytes: &[u8],
+    header: &Header,
+    index_fences: Stream,
+    replay: &DictionaryReplay<'_, '_>,
+) -> Result<(), SegmentedError> {
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    let entries = index_entries(
+        replay.local_ids.len(),
+        |ordinal| replay.wire_encoding(ordinal as usize, replay.local_ids[ordinal as usize]),
+        &mut memory,
+    )?;
+    let mut placement = term_index::Placement::new(header.terms, header.block_bytes)?;
+    let mut expected = entries
+        .iter()
+        .map(|&(digest, ordinal)| {
+            header
+                .first_term_index
+                .checked_add(u64::from(ordinal))
+                .and_then(GlobalTermId::checked_from_index)
+                .map(|id| (placement.place(digest), digest, id))
+                .ok_or(SegmentedError::AddressExhausted)
+        })
+        .peekable();
+    let mut fences = FixedStreamProof::<{ format::FENCE_BYTES }>::new(
+        bytes,
+        header,
+        index_fences,
+        format::INDEX_FENCES,
+        FENCE_ERRORS,
+    );
+    let mut position = 0_u64;
+    let mut greatest = 0_u64;
+    for slot in header.reverse.first..header.reverse.first + header.reverse.blocks {
+        let slots = fixed_records(
+            block(bytes, header, slot)?,
+            format::TERM_INDEX,
+            term_index::SLOT_BYTES,
+        )?
+        .as_chunks::<{ term_index::SLOT_BYTES }>()
+        .0;
+        if slots.len() as u64 != term_index::slots_per_page(header.block_bytes) {
+            return Err(SegmentedError::Corrupt("term index page packing is false"));
+        }
+        for stored in slots {
+            let entry = expected
+                .next_if(|entry| !matches!(entry, Ok((place, ..)) if *place != position))
+                .transpose()?;
+            let rebuilt = entry.map_or([0; term_index::SLOT_BYTES], |(_, digest, id)| {
+                greatest = digest;
+                term_index::encode(digest, id)
+            });
+            if *stored != rebuilt {
+                return Err(SegmentedError::Corrupt(
+                    "term index slot disagrees with the dictionary",
+                ));
+            }
+            position += 1;
+        }
+        fences.check(greatest.to_le_bytes())?;
+    }
+    fences.finish()?;
+    if expected.next().is_some() {
+        return Err(SegmentedError::Corrupt(
+            "term index omits dictionary values",
+        ));
+    }
+    drop(expected);
+    memory.release_vec(entries)?;
+    Ok(())
+}
+
 fn validate_content(bytes: &[u8], header: &Header) -> Result<(), SegmentedError> {
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
@@ -1856,7 +2072,10 @@ fn validate_content(bytes: &[u8], header: &Header) -> Result<(), SegmentedError>
         max_footprint: 0,
     };
     replay_dictionary(bytes, header, &mut replay)?;
-    validate_reverse(bytes, header, &replay)?;
+    match header.fence_sections()? {
+        Some([index_fences, _]) => validate_term_index(bytes, header, index_fences, &replay)?,
+        None => validate_reverse(bytes, header, &replay)?,
+    }
     let DictionaryReplay {
         mut builder,
         local_ids,
@@ -2597,6 +2816,10 @@ mod certification_tests {
     }
 
     fn image() -> SegmentedImage {
+        image_profile(format::FENCED_VERSION)
+    }
+
+    fn image_profile(version: u32) -> SegmentedImage {
         let limits = SegmentedBuildLimits::new(100, 20_000, 100, 512, 4).unwrap();
         let mut builder = SegmentedBuilder::new(limits).unwrap();
         let values = (0..13)
@@ -2624,7 +2847,7 @@ mod certification_tests {
                 .unwrap();
         }
         builder.declare_named_graph(ids[12]).unwrap();
-        builder.seal().unwrap()
+        builder.seal_profile(version).unwrap()
     }
 
     #[test]
@@ -2892,7 +3115,7 @@ mod certification_tests {
                 })
                 .unwrap();
             // The two IRIs agree across several pages. Only the last byte
-            // distinguishes them in the authenticated reverse index.
+            // distinguishes them in the authenticated term index.
             let (_, span) = format::overflow_descriptor(
                 block(image.bytes(), &header, descriptor).unwrap(),
                 header.overflow,
@@ -2909,7 +3132,7 @@ mod certification_tests {
             rehash(&mut bytes, image.receipt());
             assert_eq!(
                 SegmentedImage::certify(bytes).unwrap_err(),
-                SegmentedError::Corrupt("reverse index is not globally strictly ordered")
+                SegmentedError::Corrupt("term index slot disagrees with the dictionary")
             );
             for (slot, offset) in [
                 (descriptor, 5),
@@ -2980,7 +3203,7 @@ mod certification_tests {
 
         let image = directory_image(1025);
         let header = Header::decode(image.bytes()).unwrap();
-        assert_eq!(header.version, format::INDEXED_VERSION);
+        assert_eq!(header.version, format::FENCED_VERSION);
         let count = header.effective_directory.rows;
         let compact = header.effective_directory.blocks + header.source_checkpoints.blocks;
         let previous = count.div_ceil((u64::from(header.block_bytes) - 9) / 88);
@@ -3084,16 +3307,17 @@ mod certification_tests {
         let image = image();
         assert_eq!(
             Header::decode(image.bytes()).unwrap().version,
-            format::INDEXED_VERSION
+            format::FENCED_VERSION
         );
+        let magic = format::magic(format::FENCED_VERSION).len();
         let refusal = SegmentedError::Corrupt(
             "unsupported segmented format/profile; regenerate the image from RDF input",
         );
         let mut older = image.bytes().to_vec();
-        crate::bytes::put_u32_le(&mut older, 8, format::ADDITIVE_VERSION).unwrap();
+        crate::bytes::put_u32_le(&mut older, magic, format::INDEXED_VERSION).unwrap();
         assert_eq!(Header::decode(&older).unwrap_err(), refusal);
         let mut renamed = image.bytes().to_vec();
-        renamed[..8].copy_from_slice(b"PURRSEG7");
+        renamed[..magic].copy_from_slice(b"PURRSEG11");
         assert_eq!(Header::decode(&renamed).unwrap_err(), refusal);
     }
 
@@ -3107,12 +3331,13 @@ mod certification_tests {
                 .population()
                 > 0
         );
+        let end = format::magic(format::FENCED_VERSION).len() + format::HEADER_BYTES;
         for population in [false, true] {
             let mut bytes = image.bytes().to_vec();
             if population {
-                bytes[format::HEADER_BYTES - 48..format::HEADER_BYTES - 32].fill(0);
+                bytes[end - 48..end - 32].fill(0);
             } else {
-                bytes[format::HEADER_BYTES - 32] ^= 1;
+                bytes[end - 32] ^= 1;
             }
             rehash(&mut bytes, image.receipt());
             assert_eq!(
@@ -3128,7 +3353,7 @@ mod certification_tests {
 
     #[test]
     fn recomputed_hashes_cannot_certify_false_reverse_identifiers() {
-        let image = image();
+        let image = image_profile(format::INDEXED_VERSION);
         let header = Header::decode(image.bytes()).unwrap();
         let first = usize::try_from(header.reverse.first).unwrap()
             * usize::try_from(header.block_bytes).unwrap()
@@ -3176,7 +3401,7 @@ mod certification_tests {
                 |_, _| {},
             )
             .unwrap();
-        let image = builder.seal().unwrap();
+        let image = builder.seal_profile(format::INDEXED_VERSION).unwrap();
         let header = Header::decode(image.bytes()).unwrap();
         let width = header.block_bytes as usize;
         let mut bytes = image.bytes().to_vec();
@@ -3258,7 +3483,8 @@ mod certification_tests {
     fn recomputed_hashes_cannot_certify_an_underpriced_owned_term() {
         let image = image();
         let mut bytes = image.bytes().to_vec();
-        bytes[40..48].copy_from_slice(&1_u64.to_le_bytes());
+        let bound = format::magic(format::FENCED_VERSION).len() + 32;
+        bytes[bound..bound + 8].copy_from_slice(&1_u64.to_le_bytes());
         rehash(&mut bytes, &image.receipt);
         assert!(matches!(
             SegmentedImage::certify(bytes),

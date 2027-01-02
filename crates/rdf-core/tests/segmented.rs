@@ -47,45 +47,6 @@ fn session(image: &SegmentedImage, cache: u32) -> SegmentedSession {
     .unwrap()
 }
 
-fn routing_growth_cannot_refuse_an_already_admitted_payload() {
-    const CEILING: u64 = 2_000_000;
-    let mut builder =
-        SegmentedBuilder::new(SegmentedBuildLimits::new(1024, 200_000, 0, 512, 1).unwrap())
-            .unwrap();
-    let values: Vec<_> = (0..512)
-        .map(|index| TermValue::iri(format!("urn:routing:{index:04}")))
-        .collect();
-    let mut ids = Vec::new();
-    builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
-    let image = builder.seal().unwrap();
-    for slots in [2, 128] {
-        let read = session(&image, slots);
-        // One-record pages reach a learned-index growth boundary after 112 reads.
-        // The request ledger already has room for the next authenticated read.
-        // A larger payload cache must not be cannibalized for optional hints.
-        for &id in &ids[..112] {
-            drop(read.resolve(id).unwrap());
-        }
-        let before = read.evidence();
-        let held = read
-            .reserve_workspace(CEILING - before.live_bytes() - 4096)
-            .unwrap();
-        let guard = read.resolve(ids[112]).unwrap();
-        assert_eq!(guard.term(), TermRef::Iri(values[112].as_iri().unwrap()));
-        drop(guard);
-        assert_eq!(read.read_error(), None);
-        assert_eq!(
-            read.evidence().bookkeeping_bytes(),
-            before.bookkeeping_bytes(),
-            "optional routing growth cannot consume the payload cache ({slots} slots)"
-        );
-        assert!(read.evidence().peak_bytes() <= CEILING);
-        drop(held);
-        assert_eq!(read.term_value(ids[113]).unwrap(), values[113]);
-        assert_eq!(read.read_error(), None);
-    }
-}
-
 fn construction_limits_grow_on_input_instead_of_reserving_their_ceilings() {
     let values = [
         TermValue::iri("https://example.org/subject"),
@@ -209,30 +170,31 @@ fn byte_packed_dictionaries_round_trip_with_sparse_high_id_reads() {
     assert_eq!(certified.bytes().as_ptr(), original_allocation);
     assert_eq!(certified.bytes(), image.bytes());
     // Read the persisted stream descriptors, not a reconstruction of their
-    // encoder: dictionary/reverse descriptors begin at bytes 48 and 72.
-    let dictionary_blocks = purrdf_core::bytes::read_u64_le(image.bytes(), 56).unwrap();
-    let reverse_first = purrdf_core::bytes::read_u64_le(image.bytes(), 72).unwrap();
-    let reverse_blocks = purrdf_core::bytes::read_u64_le(image.bytes(), 80).unwrap();
-    let terms = purrdf_core::bytes::read_u64_le(image.bytes(), 24).unwrap();
-    let block_bytes = purrdf_core::bytes::read_u32_le(image.bytes(), 12).unwrap();
-    let reverse_capacity = (block_bytes - 9) / 8;
-    assert_eq!(reverse_blocks, terms.div_ceil(u64::from(reverse_capacity)));
+    // encoder: dictionary/reverse descriptors begin at bytes 49 and 73.
+    let dictionary_blocks = purrdf_core::bytes::read_u64_le(image.bytes(), 57).unwrap();
+    let reverse_first = purrdf_core::bytes::read_u64_le(image.bytes(), 73).unwrap();
+    let reverse_blocks = purrdf_core::bytes::read_u64_le(image.bytes(), 81).unwrap();
+    let terms = purrdf_core::bytes::read_u64_le(image.bytes(), 25).unwrap();
+    let block_bytes = purrdf_core::bytes::read_u32_le(image.bytes(), 13).unwrap();
+    let reverse_capacity = (block_bytes - 9) / 16;
+    assert_eq!(
+        reverse_blocks,
+        (terms + terms.div_ceil(8)).div_ceil(u64::from(reverse_capacity))
+    );
     assert!(
         dictionary_blocks > terms.div_ceil(8),
         "the control must exercise sparse dictionary routing"
     );
     assert!(reverse_blocks < dictionary_blocks);
-    let mut count = 0_u64;
-    let mut widest = 0;
+    let mut count = 0;
     for slot in reverse_first..reverse_first + reverse_blocks {
         let offset = usize::try_from(slot * 512).unwrap();
         let population = purrdf_core::bytes::read_u32_le(image.bytes(), offset + 1).unwrap();
-        assert!((1..=reverse_capacity).contains(&population));
-        widest = widest.max(population);
-        count += u64::from(population);
+        assert_eq!(population, reverse_capacity);
+        let slots = image.bytes()[offset + 9..offset + 512].as_chunks::<16>().0;
+        count += slots.iter().filter(|slot| **slot != [0; 16]).count();
     }
     assert_eq!(count, 80);
-    assert!(widest > 1);
     let read = session(&certified, 2);
     let opened = read.evidence();
     opened.with_requests(|requests| {
@@ -357,7 +319,7 @@ fn oversized_encoded_terms_keep_fixed_pages_and_round_trip() {
         builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
         let image = builder.seal().unwrap();
         assert_eq!(
-            purrdf_core::bytes::read_u32_le(image.bytes(), 12),
+            purrdf_core::bytes::read_u32_le(image.bytes(), 13),
             Some(block_bytes)
         );
         let read = session(&image, 2);
@@ -386,12 +348,13 @@ fn small_reverse_lookups_do_not_materialize_oversized_candidates() {
     assert_eq!(read.term_id_by_value(&values[3]).unwrap(), Some(ids[3]));
     assert_eq!(read.term_value(ids[0]).unwrap(), values[0]);
     assert!(read.evidence().peak_bytes() <= 32_000);
-    let before = read.evidence().request_count();
+    let before = read.evidence().io_bytes();
     assert!(matches!(
         read.resolve(ids[2]),
         Err(SegmentedError::Residency { .. } | SegmentedError::PinnedBlocks)
     ));
-    assert_eq!(read.evidence().request_count(), before);
+    // The refusal reads the block that states the length, and no payload after it.
+    assert!(read.evidence().io_bytes() - before < 2 * 1024);
     assert!(read.read_error().is_some());
 }
 
@@ -422,13 +385,16 @@ fn reverse_identifiers_resolve_the_single_stored_term_even_with_one_cache_slot()
             .count(),
         1
     );
-    let reverse_first = purrdf_core::bytes::read_u64_le(image.bytes(), 72).unwrap();
-    let reverse_blocks = purrdf_core::bytes::read_u64_le(image.bytes(), 80).unwrap();
+    let reverse_first = purrdf_core::bytes::read_u64_le(image.bytes(), 73).unwrap();
+    let reverse_blocks = purrdf_core::bytes::read_u64_le(image.bytes(), 81).unwrap();
     for slot in reverse_first..reverse_first + reverse_blocks {
         let start = usize::try_from(slot * 1024).unwrap();
         let bytes = &image.bytes()[start..start + 1024];
         let records = purrdf_core::bytes::read_u32_le(bytes, 1).unwrap();
-        assert_eq!(purrdf_core::bytes::read_u32_le(bytes, 5), Some(records * 8));
+        assert_eq!(
+            purrdf_core::bytes::read_u32_le(bytes, 5),
+            Some(records * 16)
+        );
         assert!(
             !bytes
                 .windows(marker.len())
@@ -478,6 +444,15 @@ fn indexed_reopen_preserves_high_ids_and_bidirectional_batches() {
                 .count(),
             1,
             "opening reads the authenticated header, not dictionary/index blocks"
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.bytes() > 32)
+                .map(purrdf_core::SegmentedRequest::bytes)
+                .collect::<Vec<_>>(),
+            [1024, 2048],
+            "the page fences follow in one contiguous range"
         );
     });
     let mut resolved = 0;
@@ -820,7 +795,7 @@ fn compressed_archival_literals_preserve_rdf12_values_and_admitted_workspace() {
         );
     }
     drop(small);
-    // The five dictionary blocks and packed reverse block fit this warm cache
+    // The five dictionary blocks and two term index blocks fit this warm cache
     // under the original two-MB physical and ten-MB cumulative I/O ceilings.
     let read = session(&certified, 8);
     let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
@@ -1084,7 +1059,9 @@ fn persisted_certification_reopens_only_with_retained_authority() {
 fn certification_receipt_bytes_are_frozen() {
     let v8 = SegmentedImage::certify(include_bytes!("goldens/segmented_v8_receipt.bin").to_vec())
         .expect("the frozen version 8 image remains readable");
-    let (v9, _) = build(
+    let v9 = SegmentedImage::certify(include_bytes!("goldens/segmented_v9_receipt.bin").to_vec())
+        .expect("the frozen version 9 image remains readable");
+    let (v10, _) = build(
         &[
             TermValue::iri("http://example.org/receipt"),
             TermValue::iri("http://example.org/layer"),
@@ -1092,10 +1069,15 @@ fn certification_receipt_bytes_are_frozen() {
         0,
     );
     for (image, magic, expected) in [
-        (v8, b"PURRSEG8", CERTIFICATION_RECEIPT_V8_GOLDEN),
-        (v9, b"PURRSEG9", CERTIFICATION_RECEIPT_V9_GOLDEN),
+        (
+            v8,
+            b"PURRSEG8\x08".as_slice(),
+            CERTIFICATION_RECEIPT_V8_GOLDEN,
+        ),
+        (v9, b"PURRSEG9\x09", CERTIFICATION_RECEIPT_V9_GOLDEN),
+        (v10, b"PURRSEG10\x0a", CERTIFICATION_RECEIPT_V10_GOLDEN),
     ] {
-        assert_eq!(&image.bytes()[..8], magic);
+        assert!(image.bytes().starts_with(magic));
         let receipt = image.receipt();
         assert_eq!(purrdf_hash::hex::encode(&receipt.encode()), expected);
         let identity =
@@ -1115,6 +1097,13 @@ const CERTIFICATION_RECEIPT_V9_GOLDEN: &str = concat!(
     "50555252435254314eac4a9aafb81c26668689ba69fcaa5a674a6768a06ff606",
     "08434120bf82d779bc0cc7b1ebd7c54ea76ec08f92e76c4935deb39b48c749a5",
     "11357ed0d13cf44f000400000b00000000000000100000000000000000300000",
+    "0000000001000000",
+);
+
+const CERTIFICATION_RECEIPT_V10_GOLDEN: &str = concat!(
+    "50555252435254313be397ec8e57f2bfe6eb758d59ce42a02afcbac6d2e50779",
+    "574493f51dfa05c990d84415d6aa1fae8703fa1cd7011cbf7ca93c7247f85815",
+    "f6dd0e55e950d315000400000d00000000000000100000000000000000380000",
     "0000000001000000",
 );
 
@@ -1429,7 +1418,6 @@ purrdf_testkit::harness_main!(
     compression_candidates_do_not_allocate_record_count_physical_blocks,
     compressed_archival_literals_preserve_rdf12_values_and_admitted_workspace,
     reverse_identifiers_resolve_the_single_stored_term_even_with_one_cache_slot,
-    routing_growth_cannot_refuse_an_already_admitted_payload,
     construction_limits_grow_on_input_instead_of_reserving_their_ceilings,
     demand_growth_keeps_typed_construction_limits_and_failed_ingress_atomic,
     byte_packed_dictionaries_round_trip_with_sparse_high_id_reads,
