@@ -11606,7 +11606,14 @@ fn install_answer_cap_pushdown<D: DatasetView + Sync>(
         }
         // One row settles `ASK`, unless rows can carry evidence: an undecided row does
         // not settle it, so the first decided one can come later.
-        (Query::Ask { pattern, .. }, _) if !ctx.may_have_evidence() && !reads_no_data(pattern) => 1,
+        // A view without cursor reads takes the whole evaluation, so it gets no cap.
+        (Query::Ask { pattern, .. }, _)
+            if !ctx.may_have_evidence()
+                && !reads_no_data(pattern)
+                && crate::bgp::BgpSourceFactory::<D>::of_view().is_some() =>
+        {
+            1
+        }
         // No root cap: semantic slices install their local pushdown only if reached.
         _ => return Ok(()),
     };
