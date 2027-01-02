@@ -32,7 +32,7 @@
 #                       false: the job still has copies; --census and --count
 #                       report them. A job with no copies left must be enforced.
 #
-# [[job.capacity_proof]][[job.capacity_proof]][[job.capacity_proof]][[job.capacity_proof]] is available only to logical-capacity-panic. Each row
+# [[job.capacity_proof]] is available only to logical-capacity-panic. Each row
 # pins one unique sink (file, enclosing symbol, literal-preserving sink hash), a
 # reviewed reconstruction class, and file=source-hash authority records including
 # its consumer. `constructors` pins the complete shipping core constructor-reference

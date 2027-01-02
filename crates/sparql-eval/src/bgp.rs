@@ -855,6 +855,7 @@ pub(crate) fn start_bgp_cursor<'a, D: DatasetView + Sync>(
                     ledger: AdmittedVec::new(&ctx.growth),
                     produced: 0,
                     drivers: 0,
+                    resumed: None,
                     charged_each: fuel_ceiling,
                     cell_ceiling,
                     ended: false,
@@ -938,6 +939,9 @@ struct IndexedBgpCursor<'a, I: ViewTermId, P> {
     remaining: crate::AdmittedVecIntoIter<RetainedRow<I>>,
     current: Option<RetainedRow<I>>,
     source: Option<CandidateRows<'a, I>>,
+    /// The lookup of the current driving row where a full block left it, with the number of
+    /// candidates read from it.
+    resumed: Option<(ExpansionSource<I, P>, usize)>,
     expansion: Option<Expansion<I>>,
     ledger: AdmittedVec<crate::governor::ItemCharge>,
     produced: usize,
@@ -1009,7 +1013,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
     ) -> Result<BgpCursorPoll<I>, EvalError> {
         let wanted = ctx.cursor_block_rows(self.produced);
         let mut rows = AdmittedVec::new(&ctx.growth);
-        while rows.len() < wanted && self.advance(&mut rows, ctx, factory)? {}
+        while rows.len() < wanted && self.advance(&mut rows, wanted, ctx, factory)? {}
         if rows.is_empty() {
             return Ok(BgpCursorPoll::Complete {
                 header: self.program.empty(&ctx.growth)?,
@@ -1021,10 +1025,12 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
             .map(BgpCursorPoll::Row)
     }
 
-    /// Add the next rows to `rows`, or return `false` after the last one.
+    /// Add the next rows to `rows`, up to `wanted` in all, or return `false` after the last
+    /// one.
     fn advance<'d: 'a, D: DatasetView<Id = I, ProbePlan = P> + Sync>(
         &mut self,
         rows: &mut AdmittedVec<RetainedRow<I>>,
+        wanted: usize,
         ctx: &mut EvalCtx<'d, D>,
         factory: BgpSourceFactory<D>,
     ) -> Result<bool, EvalError> {
@@ -1074,20 +1080,22 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
                 self.expansion = Some(Expansion::new(&input, ctx)?);
             }
             if self.source.is_none() {
-                let source = self
-                    .expansion
-                    .as_mut()
-                    .expect("one driving expansion")
-                    .source(&input, ctx);
-                let Some(source) = source else {
+                let resumed = self.resumed.take().or_else(|| {
+                    self.expansion
+                        .as_mut()
+                        .expect("one driving expansion")
+                        .source(&input, ctx)
+                        .map(|source| (source, 0))
+                });
+                let Some((source, already_read)) = resumed else {
                     self.end_driver()?;
                     continue;
                 };
-                // After the first driving rows, a block that grows takes everything one
-                // driving row has, which needs no source that outlives this call. The first
-                // ones are read candidate by candidate, since one of them can have most of
-                // the rows.
-                if self.drivers > STREAMED_DRIVERS
+                // After the first driving rows, a block that grows takes what one driving row
+                // has until the block is full, which needs no source that outlives this call.
+                // A driving row that fills the block is read from a retained source after it.
+                if already_read == 0
+                    && self.drivers > STREAMED_DRIVERS
                     && ctx.cursor_blocks_grow()
                     && let &ExpansionSource::Ordinary {
                         plan,
@@ -1103,10 +1111,12 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
                             .probe_plan(s.is_some(), p.is_some(), o.is_some(), graph)
                     });
                     let mut stopped = false;
+                    let mut read = 0_usize;
                     for quad in ctx
                         .dataset
                         .quads_for_pattern_with_plan(&plan, s, p, o, graph)
                     {
+                        read += 1;
                         let step = expansion.candidate(&input, quad, ctx)?;
                         match admit_step(
                             step,
@@ -1124,6 +1134,10 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
                                     .ok_or(EvalError::WorkspaceBoundOverflow)?;
                                 rows.push(row)?;
                                 if self.produced >= ceiling {
+                                    break;
+                                }
+                                if rows.len() >= wanted {
+                                    self.resumed = Some((source, read));
                                     break;
                                 }
                             }
@@ -1153,7 +1167,11 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
                 } else {
                     None
                 };
-                self.source = Some((factory.open)(ctx, source, range)?);
+                let mut opened = (factory.open)(ctx, source, range)?;
+                for _ in 0..already_read {
+                    opened.next().transpose()?;
+                }
+                self.source = Some(opened);
             }
             let range = self.stage.range.clone();
             let read = range.as_ref().map(|range| range.begin_read(ctx));
@@ -1203,6 +1221,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> IndexedBgpCursor<'a, I, P> {
 
     fn end_driver(&mut self) -> Result<(), EvalError> {
         self.source = None;
+        self.resumed = None;
         if let Some(error) = self
             .stage
             .range

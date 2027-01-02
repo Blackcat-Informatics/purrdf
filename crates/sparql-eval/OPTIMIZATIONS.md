@@ -191,11 +191,13 @@ contract; this file covers cost.
 - **Answers that the first rows settle.** `ASK` stops at its first solution. A `SELECT` that
   ends in a `LIMIT` stops at its last row, where the pattern needs no order, grouping or
   duplicate check. `FILTER`, `BIND`, `UNION` and the last expansion of a basic graph pattern
-  pass rows on as they are found. Each block is as long as all the earlier ones, so the first
-  row costs one row, and a search without a result costs about what the whole evaluation
-  does. Measured on 400,000 triples, in millions of user instructions: `ASK { ?s ?p ?o }` 0.1,
-  from 311; with `FILTER(isIRI(?s))` 0.1, from 1,429; with a filter that no row passes
-  1,378, from 1,293. Earlier patterns of a join, an `OPTIONAL` and a negation are still
+  pass rows on as they are found. Each block is at most as long as all the earlier ones, so
+  the first row costs one row, and a search without a result costs about what the whole
+  evaluation does. A driving row of a join that fills a block is looked up again for the next
+  one, past the candidates already read. An error in the block that settles the answer is
+  raised, and one in a later block is not met. Measured on 400,000 triples, in millions of
+  user instructions: `ASK { ?s ?p ?o }` 0.1, from 311; with `FILTER(isIRI(?s))` 0.1, from 1,429; with a filter that no row passes
+  1,166, from 1,293. Earlier patterns of a join, an `OPTIONAL` and a negation are still
   evaluated in full. So is a query that collects evidence, and one over a view that does not
   override `DatasetView::with_cursor_reads`. Counters, ceilings and stop signals do not
   change where a query stops: its metered fuel is the smallest ceiling under which it

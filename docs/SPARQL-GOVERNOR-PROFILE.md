@@ -3,9 +3,9 @@
 
 # `purrdf-sparql-governors` — SPARQL Execution Governor Profile
 
-English | [简体中文（profile v30）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
+English | [简体中文（profile v31）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
 
-**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 30
+**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 31
 
 Every value in this document is readable from the library rather than only from
 here — `purrdf_sparql_eval::GOVERNOR_PROFILE_ID`, `GOVERNOR_PROFILE_VERSION`,
@@ -591,7 +591,7 @@ next and produce an intermittent, essentially undiscoverable bug.
 | Constant | Value / how to read it |
 |---|---|
 | `GOVERNOR_PROFILE_ID` | `purrdf-sparql-governors` |
-| `GOVERNOR_PROFILE_VERSION` | `30` |
+| `GOVERNOR_PROFILE_VERSION` | `31` |
 | `GOVERNOR_PROFILE_DIGEST` | derived — see below |
 | `STOP_POLL_FUEL` | `4093` |
 
@@ -608,7 +608,7 @@ no entry encodes two ways and no two distinct schedules encode alike. A consumer
 therefore recompute it from this document alone:
 
 ```sh
-{ printf 'purrdf-sparql-governors\n30\n'
+{ printf 'purrdf-sparql-governors\n31\n'
   printf '%s\t1\n' algebra-node-entry committed-output-row bgp-candidate-quad \
     path-frontier-expansion row-expression-evaluation user-function-invocation \
     remote-request-issued remote-row-ingested update-mutated-quad \
@@ -617,7 +617,7 @@ therefore recompute it from this document alone:
     exists-probe-answered exists-definition-answered \
     exists-inner-solutions-consumed property-function-work native-function-work
 } | sha256sum
-# 7f043957900d54a120889a137066033212e6edf592d296a752b7cdd04d078b8a
+# a113e6e53c612781ff3e127ec228ec8a18a11cbb2f34175684620c1426c9e9a7
 ```
 
 PurRDF derives this identity with `purrdf_hash::sha2::Sha256`. The digest
@@ -772,6 +772,7 @@ increment it. That restraint is what makes the number worth pinning.
 | **28** | The charge schedule is unchanged. A property path between two variables whose endpoint a join, `OPTIONAL` or `MINUS` binds starts its walk at the bound nodes instead of every node of the active scope, so it charges path frontier expansions for those nodes alone. Fuel and its cut points move for such queries even when the answer is unchanged; remeasure fuel ceilings for queries that join a path. |
 | **29** | The charge schedule is unchanged. A property path whose endpoint a join, `OPTIONAL` or `MINUS` binds is walked from the bound nodes, and that walk is charged for its own edges and lookups. Under a live-byte ceiling no path is walked back from a bound object. A view whose lookups each read every quad (`DatasetView::lookup_reads_every_quad`) finds the bound starts of a zero-length step in one read, which charges each quad. Fuel and its cut points move for such queries even when the answer is unchanged; remeasure fuel ceilings for queries that join a path or take a zero-length step. |
 | **30** | The charge schedule is unchanged. Triple patterns joined to a property path with one fixed end can be looked up at the nodes the path reaches, so they charge those lookups alone instead of every row they match in the active graph. Fuel, its cut points and the sequence of rows without `ORDER BY` move for such queries; remeasure fuel ceilings for queries that join triple patterns to a path. |
+| **31** | The charge schedule is unchanged. An `ASK` stops at its first solution, and a `SELECT` that ends in a `LIMIT` stops at its last row where the pattern needs no order, grouping or duplicate check. Such a query charges the candidates and rows it reads instead of those of the whole pattern. Under a fuel ceiling each candidate is charged as it is read, and the stop signal is polled at other points. Fuel, intermediate cells and their cut points move for such queries even when the answer is unchanged; remeasure fuel and cell ceilings for `ASK` and `LIMIT` queries. |
 
 Version **15** keeps the charge schedule unchanged. Evidence-bearing
 `EXISTS`/`NOT EXISTS` evaluates the original body, retaining every alternative
@@ -789,7 +790,7 @@ ceilings and stop cut points.
 A version bump is not a drop-in upgrade, and the list is short because each item is
 a thing a pinned number can silently stop meaning:
 
-1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `30` — the version
+1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `31` — the version
    this section describes, and the one every other step below re-verifies against —
    then **re-read `GOVERNOR_PROFILE_DIGEST`** and confirm it matches the schedule you
    intend to price against. If the digest moved but the version did not, the build is
@@ -832,7 +833,7 @@ them at no extra cost.
 | Field | Source |
 |---|---|
 | profile id | `purrdf_sparql_eval::GOVERNOR_PROFILE_ID` → `purrdf-sparql-governors` |
-| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `30` |
+| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `31` |
 | profile digest | `purrdf_sparql_eval::GOVERNOR_PROFILE_DIGEST` (§10) |
 | stop-poll interval | `purrdf_sparql_eval::STOP_POLL_FUEL` → `4093` |
 | corpus digest | `purrdf_sparql_eval::GOVERNOR_CORPUS_DIGEST` (§11.1) |

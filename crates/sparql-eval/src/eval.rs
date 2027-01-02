@@ -628,6 +628,12 @@ impl CursorDelivery {
         matches!(self, Self::CommitUnits)
     }
 
+    /// Whether the rows of a block stay part of the answer when a governor ends the
+    /// evaluation that filled it.
+    fn keeps_found_rows(self) -> bool {
+        matches!(self, Self::Growing | Self::CommitUnits)
+    }
+
     /// How rows leave an evaluation as they are found: in committed units where a stop
     /// signal or a caller's ceiling can end it, and one block at a time otherwise.
     fn for_rows<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> Self {
@@ -4885,7 +4891,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         DeliveryTarget::Parent(target)
                         | DeliveryTarget::ApplicationRight(target) => {
                             let consumer = self.stream_mut(target)?;
-                            let committed_delivery = ctx.cursor_delivery.requires_commit_units()
+                            let committed_delivery = ctx.cursor_delivery.keeps_found_rows()
                                 && consumer.consumed
                                 && !application_right
                                 && matches!(
@@ -5841,6 +5847,15 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                 length,
             } => {
                 if *length == Some(0) {
+                    // An `ASK` or a closing `LIMIT` raises the errors of a pattern that gives
+                    // no row, as the whole evaluation does.
+                    if ctx.cursor_blocks_grow() {
+                        self.active
+                            .as_mut()
+                            .expect("empty slice boundary")
+                            .delivery_whole = true;
+                        return Ok(None);
+                    }
                     let lift = crate::governor::lift::Lift::at_admitted(node, &ctx.growth)?;
                     let empty = SolutionSeq::empty(syntactic_schema_admitted(inner, &ctx.growth)?);
                     self.active.as_mut().expect("empty slice boundary").delivery =
@@ -8868,6 +8883,14 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                             truncation.rows().schema.clone(),
                         ));
                     }
+                    // No arm starts after a truncated one, so the rows that the union passed
+                    // on are its first rows where those of the truncated arm are.
+                    let committed_prefix = state.consumed
+                        && matches!(state.kind, StreamKind::Union { .. })
+                        && matches!(
+                            &child,
+                            Evaluated::Truncated(truncation) if truncation.is_positional_prefix()
+                        );
                     let Some(rows) = lift.absorb(ordinal, child) else {
                         if matches!(state.kind, StreamKind::Union { .. }) {
                             if state.consumed && state.output_count != 0 {
@@ -9052,10 +9075,16 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         }
                         _ => {}
                     }
-                    if !matches!(
-                        state.kind,
-                        StreamKind::Union { .. } | StreamKind::Application(_)
-                    ) && let Some(tripped) = pending.ctx.expression_barrier.observed()
+                    // A projection and a slice have no expression that a trip can cut. What
+                    // their child lost is in its certificate, and the rows that they passed
+                    // on stay certified.
+                    let no_expression = match state.kind {
+                        StreamKind::Union { .. } | StreamKind::Application(_) => true,
+                        StreamKind::Project { .. } | StreamKind::Slice { .. } => state.consumed,
+                        _ => false,
+                    };
+                    if !no_expression
+                        && let Some(tripped) = pending.ctx.expression_barrier.observed()
                     {
                         return Ok(Some(Evaluated::Truncated(Truncation::barred_at(
                             node,
@@ -9068,9 +9097,15 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         crate::AdmittedVec::new(&pending.ctx.growth),
                     );
                     if state.consumed {
-                        Ok(Some(lift.finish(SolutionSeq::empty(
-                            syntactic_schema_admitted(node, &pending.ctx.growth)?,
-                        ))))
+                        let empty = SolutionSeq::empty(syntactic_schema_admitted(
+                            node,
+                            &pending.ctx.growth,
+                        )?);
+                        Ok(Some(if committed_prefix {
+                            lift.committed_prefix(empty)
+                        } else {
+                            lift.finish(empty)
+                        }))
                     } else {
                         crate::binop::concat_union(
                             blocks,
@@ -10822,6 +10857,8 @@ type YieldFunction<'a, D> = dyn for<'d> FnMut(
 pub(crate) struct RowConsumer<'a, D: DatasetView + Sync> {
     function: &'a mut YieldFunction<'a, D>,
     stopped: bool,
+    /// Whether the consumer takes the rows of a block that a governor ended.
+    keeps_found_rows: bool,
 }
 
 impl<'a, D: DatasetView + Sync> RowConsumer<'a, D> {
@@ -10829,6 +10866,16 @@ impl<'a, D: DatasetView + Sync> RowConsumer<'a, D> {
         Self {
             function,
             stopped: false,
+            keeps_found_rows: false,
+        }
+    }
+
+    /// A consumer whose rows are the answer: it takes those found before a governor ended
+    /// the evaluation. The certificate of the evaluation says what they prove.
+    fn of_answer(function: &'a mut YieldFunction<'a, D>) -> Self {
+        Self {
+            keeps_found_rows: true,
+            ..Self::new(function)
         }
     }
 }
@@ -10845,7 +10892,9 @@ impl<D: DatasetView + Sync> RowConsumer<'_, D> {
         if self.stopped {
             return Ok(());
         }
-        if ctx.expression_barrier.observed().is_some() || ctx.stop_check().is_some() {
+        if !self.keeps_found_rows
+            && (ctx.expression_barrier.observed().is_some() || ctx.stop_check().is_some())
+        {
             self.stopped = true;
             return Ok(());
         }
@@ -10953,7 +11002,7 @@ fn eval_settling_rows<D: DatasetView + Sync>(
         blocks.push(rows.clone())?;
         Ok(std::ops::ControlFlow::Continue(()))
     };
-    let evaluated = eval_yielding(pattern, &mut RowConsumer::new(&mut consume), ctx);
+    let evaluated = eval_yielding(pattern, &mut RowConsumer::of_answer(&mut consume), ctx);
     ctx.cursor_delivery = delivery;
     ctx.bgp_cursor_sources = previous;
     let evaluated = evaluated?;

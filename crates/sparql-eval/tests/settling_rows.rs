@@ -18,7 +18,8 @@ use purrdf_core::{
     TrippedGovernor,
 };
 use purrdf_sparql_eval::{
-    GovernedOutcome, NativeSparqlEngine, QueryGovernors, QueryOptions, StopCause, StopSignal,
+    GovernedOutcome, NativeSparqlEngine, PartialAnswers, QueryGovernors, QueryOptions, StopCause,
+    StopSignal,
 };
 
 /// `count` subjects, one in three in a named graph, each with one of ten objects, and a link
@@ -215,7 +216,7 @@ fn the_work_of_a_settled_query_does_not_follow_the_dataset() {
 const LATE_ERROR: &str = "{ ?s ?p ?o FILTER(IF(?s = <http://example.org/s299>, \
     <http://example.org/undefined>(?s), ?s = <http://example.org/s1>)) }";
 
-/// Rows after the one that settles the answer are not read: an error in one is not met.
+/// Blocks after the one that settles the answer are not read: an error in one is not met.
 #[test]
 fn rows_after_the_settling_one_are_not_read() {
     let dataset = dataset(300);
@@ -236,6 +237,129 @@ fn rows_after_the_settling_one_are_not_read() {
         matches!(&first, SparqlResult::Solutions { rows, .. } if rows.len() == 1),
         "{first:?}"
     );
+}
+
+/// A driving row with many matches does not add to the work of a query that its first match
+/// settles, wherever the driving row comes.
+#[test]
+fn the_work_of_a_settled_join_does_not_follow_the_fan_out() {
+    let fuel = |position: usize, fan_out: usize, query: &str| {
+        let mut builder = RdfDatasetBuilder::new();
+        let iri = |builder: &mut RdfDatasetBuilder, name: &str| {
+            builder
+                .intern_iri(&format!("http://example.org/{name}"))
+                .expect("an IRI")
+        };
+        let (kind, hub, link) = (
+            iri(&mut builder, "kind"),
+            iri(&mut builder, "Hub"),
+            iri(&mut builder, "link"),
+        );
+        for index in 0..100 {
+            let subject = iri(&mut builder, &format!("h{index}"));
+            builder
+                .push_quad(subject, kind, hub, None)
+                .expect("a triple");
+            let (name, count) = if index == position {
+                ("large", fan_out)
+            } else {
+                ("small", 1)
+            };
+            for target in 0..count {
+                let object = iri(&mut builder, &format!("{name}{index}-{target}"));
+                builder
+                    .push_quad(subject, link, object, None)
+                    .expect("a triple");
+            }
+        }
+        let dataset = builder.freeze().expect("a dataset");
+        let outcome = run(&*dataset, query, &QueryGovernors::METERED);
+        assert!(outcome.is_complete(), "{query}");
+        outcome.evidence().consumed_in(ResourceDimension::Fuel)
+    };
+    let body = "{ ?h <http://example.org/kind> <http://example.org/Hub> . \
+        ?h <http://example.org/link> ?x FILTER(CONTAINS(STR(?x), \"large\")) }";
+    for query in [
+        format!("ASK {body}"),
+        format!("SELECT * {body} LIMIT 1"),
+        format!("SELECT * {body} LIMIT 200"),
+    ] {
+        for position in [10, 70] {
+            assert_eq!(
+                fuel(position, 1000, &query),
+                fuel(position, 8000, &query),
+                "{query} {position}"
+            );
+        }
+    }
+}
+
+/// Rows found before a ceiling ends the query are in its partial answer.
+#[test]
+fn a_ceiling_keeps_the_rows_that_were_found() {
+    let dataset = dataset(300);
+    let found = |query: &str, governors: &QueryGovernors| match run(&*dataset, query, governors) {
+        GovernedOutcome::BudgetExhausted(outcome) => match outcome.partial {
+            PartialAnswers::Certain(answers) => match answers.result() {
+                SparqlResult::Solutions { rows, .. } => rows.clone(),
+                SparqlResult::Boolean(true) => vec![Vec::new()],
+                other => panic!("{query}: {other:?}"),
+            },
+            _ => Vec::new(),
+        },
+        other @ GovernedOutcome::Complete { .. } => panic!("{query}: {other:?}"),
+    };
+    let all = rows(&*dataset, "SELECT * WHERE { ?s ?p ?o }");
+    let query = "SELECT * WHERE { ?s ?p ?o } LIMIT 1000";
+    for fuel in [60, 100, 250] {
+        let rows = found(query, &QueryGovernors::UNBOUNDED.with_fuel(fuel));
+        assert!(rows.len() as u64 + 10 > fuel, "{} of {fuel}", rows.len());
+        assert_eq!(rows, all[..rows.len()], "{fuel}");
+    }
+    let union = "SELECT * WHERE { { ?s ?p ?o } UNION { ?a ?b ?c FILTER(isIRI(?a)) } } LIMIT 1000";
+    // The first arm has 310 rows of six cells. The ceilings trip in it, and in the next arm.
+    for (cells, kept) in [(1500, 250), (1860, 310), (1900, 316)] {
+        let governors = QueryGovernors::UNBOUNDED.with_max_intermediate_cells(cells);
+        assert_eq!(found(union, &governors).len(), kept, "{cells}");
+    }
+    let path = "ASK { ?s <http://example.org/value>* ?n }";
+    let GovernedOutcome::Complete { evidence, .. } = run(&*dataset, path, &QueryGovernors::METERED)
+    else {
+        panic!("{path} has no ceiling");
+    };
+    let fuel = evidence.consumed_in(ResourceDimension::Fuel) - 1;
+    let governors = QueryGovernors::UNBOUNDED.with_fuel(fuel);
+    assert_eq!(found(path, &governors).len(), 1, "{path}");
+}
+
+/// A `LIMIT 0` inside the pattern gives no row, and raises the errors of its own pattern.
+#[test]
+fn a_nested_limit_of_no_rows_raises_its_errors() {
+    let dataset = dataset(300);
+    let engine = NativeSparqlEngine::new();
+    let failing = "{ SELECT * { ?s ?p ?o FILTER(<http://example.org/undefined>(?s)) } LIMIT 0 }";
+    let valid = "{ SELECT * { ?s ?p ?o } LIMIT 0 }";
+    for (form, found) in [
+        ("ASK { BODY }", false),
+        ("ASK { BODY UNION { ?s ?p ?o } }", true),
+        ("SELECT * { BODY } LIMIT 5", false),
+    ] {
+        let run = |body: &str| {
+            let request = SparqlRequest {
+                query: &form.replace("BODY", body),
+                base_iri: None,
+                substitutions: &[],
+            };
+            engine.query(&dataset, request)
+        };
+        let error = run(failing).expect_err(form);
+        assert_eq!(error.code, "native-sparql-custom-function", "{form}");
+        match run(valid).expect(form) {
+            SparqlResult::Boolean(answer) => assert_eq!(answer, found, "{form}"),
+            SparqlResult::Solutions { rows, .. } => assert_eq!(!rows.is_empty(), found, "{form}"),
+            other @ SparqlResult::Graph(_) => panic!("{form}: {other:?}"),
+        }
+    }
 }
 
 /// Fires at its poll number `after`, and stays fired.

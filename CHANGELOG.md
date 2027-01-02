@@ -166,13 +166,17 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
-- `ASK` stops at the first solution, and a closing `LIMIT` over a pattern that needs no
-  order stops at its last row. Their cost no longer follows the size of the dataset for a
-  basic graph pattern of one triple pattern, also below `FILTER`, `BIND` and `UNION`, apart
-  from the index that the first probe with a bound predicate or object builds. Answers and
-  row order are unchanged. An error that only a later row raises is no longer met. Such a
-  query uses less fuel, both metered and under a ceiling, and an `ASK` that a ceiling ends
-  after its first solution reports that solution.
+- `ASK` stops at the first solution, and a closing `LIMIT` stops at its last row, where the
+  pattern needs no order, grouping or duplicate check and has no `OPTIONAL` or `MINUS` as
+  its outermost operator. For a basic graph pattern of one triple pattern, also below
+  `FILTER`, `BIND` and `UNION`, the cost of a query that its first rows settle no longer
+  follows the size of the dataset, apart from the index that the first probe with a bound
+  predicate or object builds. A query that no row settles, such as an `ASK` whose `FILTER`
+  rejects every row, still reads the whole pattern. Answers and row order are unchanged.
+  Rows are read and filtered in blocks: an error in the block that settles the answer, or in
+  an earlier one, is raised, and an error in a later block is not met. Such a query uses less
+  fuel, both metered and under a ceiling. The governor profile version is 31; remeasure
+  ceilings for `ASK` and `LIMIT` queries.
 - An `RdfDataset` counts the quads of each graph when it is frozen. With all quads in one
   graph it builds two lazy orders in place of five.
 - The minimum supported Rust version is 1.101, up from 1.98. The resolved dependency
