@@ -955,22 +955,18 @@ impl SegmentedOperation {
         provider: Arc<dyn SegmentedProvider>,
         receipt: &SegmentedReceipt,
     ) -> Result<SegmentedSession, SegmentedError> {
-        self.open_beside(provider, receipt, [])
+        self.open_beside(provider, receipt, None)
     }
 
-    /// Open one source beside sessions of this same operation. A session of the
-    /// same snapshot lends its authenticated fences, so they are read once.
-    pub(super) fn open_beside<'a>(
+    /// Open one source with the authenticated fences that a session of this same
+    /// operation and the same snapshot lends, or read them where none does.
+    pub(super) fn open_beside(
         &self,
         provider: Arc<dyn SegmentedProvider>,
         receipt: &SegmentedReceipt,
-        opened: impl IntoIterator<Item = &'a SegmentedSession>,
+        lent: Option<&Shared<fences::PageFences>>,
     ) -> Result<SegmentedSession, SegmentedError> {
         let mut session = self.open_header(provider, receipt)?;
-        let lent = opened
-            .into_iter()
-            .filter(|other| other.receipt.snapshot == receipt.snapshot)
-            .find_map(|other| other.fences.as_ref());
         session.fences = match lent {
             Some(fences) => fences
                 .try_clone()
@@ -1162,9 +1158,11 @@ impl SegmentedSession {
     ///
     /// # Caller invariant
     /// The receipt must come from a certification of this image. Open checks the
-    /// header and fences only; it does not recompute the hash tree. A caller that
-    /// opens bytes it has not certified can receive a false absence for a stored
-    /// term, and no wrong identifier.
+    /// header and fences only; it does not recompute the hash tree. An identifier
+    /// that a lookup by value returns always names a record whose stored key equals
+    /// the requested key. Bytes that nothing certified can still bind a value to
+    /// another identifier than the original image does, or report a stored term
+    /// absent.
     pub fn open(
         provider: Arc<dyn SegmentedProvider>,
         receipt: &SegmentedReceipt,
@@ -1179,6 +1177,16 @@ impl SegmentedSession {
     fn fail<T>(&self, error: SegmentedError) -> Result<T, SegmentedError> {
         latch_error(&self.state, error)
     }
+
+    /// The fences this session can lend to another of the same snapshot.
+    pub(super) fn lendable_fences(
+        &self,
+    ) -> Option<(SegmentedSnapshot, &Shared<fences::PageFences>)> {
+        self.fences
+            .as_ref()
+            .map(|fences| (self.receipt.snapshot, fences))
+    }
+
     pub(super) fn source_union(
         &self,
     ) -> Result<purrdf_hash::multiset::Multiset256, SegmentedError> {

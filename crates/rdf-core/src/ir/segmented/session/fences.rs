@@ -19,7 +19,7 @@ const REQUEST_BYTES: usize = 1 << 20;
 /// The authenticated blocks of the fence section. Records are read in place:
 /// one per index page and one per dictionary page, never one per term.
 #[derive(Debug)]
-pub(super) struct PageFences {
+pub(in crate::ir::segmented) struct PageFences {
     blocks: Vec<u8>,
     block_bytes: usize,
     index: Stream,

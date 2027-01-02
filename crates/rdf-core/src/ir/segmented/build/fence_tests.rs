@@ -134,26 +134,30 @@ fn every_profile_gives_the_same_identifier_for_every_term() {
     }
 }
 
+/// Pages that `read` requests in a new session of `image`, without the opening.
+fn pages(image: &SegmentedImage, read: &dyn Fn(&SegmentedSession)) -> usize {
+    let session = image.open_session(LIMITS).unwrap();
+    let opened = session.evidence().request_count();
+    read(&session);
+    session.evidence().with_requests(|requests| {
+        requests[opened..]
+            .iter()
+            .filter(|request| request.bytes() == image.receipt().block_bytes)
+            .count()
+    })
+}
+
 /// INVARIANT: a cold lookup of a term that fits a page reads at most two pages,
 /// whatever its length and whatever text other terms share with it. An absent
-/// term reads one, and so does an identifier.
+/// term reads one, or none where its digest is above every stored one. An
+/// identifier reads one.
 #[test]
 fn a_cold_lookup_reads_at_most_two_pages() {
     let values = names();
     let image = SegmentedImage::certify(encode(&dataset(&values), format::FENCED_VERSION)).unwrap();
     let header = Header::decode(image.bytes()).unwrap();
     assert!(header.reverse.blocks > 8 && header.dictionary.blocks > 8);
-    let pages = |read: &dyn Fn(&SegmentedSession)| {
-        let session = image.open_session(LIMITS).unwrap();
-        let opened = session.evidence().request_count();
-        read(&session);
-        session.evidence().with_requests(|requests| {
-            requests[opened..]
-                .iter()
-                .filter(|request| request.bytes() == header.block_bytes)
-                .count()
-        })
-    };
+    let mut most_missed = 0;
     for value in &values {
         let absent = TermValue::iri(format!("{}~", value.as_iri().unwrap()));
         let id = image
@@ -165,11 +169,95 @@ fn a_cold_lookup_reads_at_most_two_pages() {
         let found = |session: &SegmentedSession| {
             assert_eq!(session.term_id_by_value(value).unwrap(), Some(id));
         };
-        assert!(pages(&found) <= 2);
-        assert!(
-            pages(&|session| assert!(session.term_id_by_value(&absent).unwrap().is_none())) <= 2
+        assert!(pages(&image, &found) <= 2);
+        let missed = |session: &SegmentedSession| {
+            assert_eq!(session.term_id_by_value(&absent).unwrap(), None);
+        };
+        most_missed = pages(&image, &missed).max(most_missed);
+        assert_eq!(
+            pages(&image, &|session| drop(session.term_value(id).unwrap())),
+            1
         );
-        assert_eq!(pages(&|session| drop(session.term_value(id).unwrap())), 1);
+    }
+    assert_eq!(most_missed, 1);
+}
+
+/// INVARIANT: a lookup pays two pages for a term and the bound of each part that
+/// its key names, and no more. The parts of each triple term lie on pages apart,
+/// so the greatest count of every kind is its documented bound.
+#[test]
+fn each_kind_of_term_meets_its_page_bound() {
+    const EACH: usize = 24;
+    let parts = names();
+    let datatype = "http://example.org/datatype";
+    let blank = |index, end: &str| TermValue::Blank {
+        label: format!("b{index}{end}"),
+        scope: BlankScope(1),
+    };
+    let typed = |index, end: &str| TermValue::typed_literal(format!("t{index}{end}"), datatype);
+    let triple_of = |index: usize, end: &str, object: TermValue| {
+        let (s, p) = (&parts[index], &parts[index + 130]);
+        // The absent neighbour exchanges subject and predicate.
+        if end.is_empty() {
+            triple(s, p, &object)
+        } else {
+            triple(p, s, &object)
+        }
+    };
+    type Kind<'a> = (&'a dyn Fn(usize, &str) -> TermValue, [usize; 3]);
+    // Pages by value, by value when absent, and by identifier for the full value.
+    let kinds: [Kind<'_>; 6] = [
+        (&blank, [2, 1, 1]),
+        (
+            &|index, end| TermValue::simple_literal(format!("p{index}{end}")),
+            [4, 3, 2],
+        ),
+        (&typed, [4, 3, 2]),
+        (
+            &|index, end| TermValue::lang_literal(format!("l{index}{end}"), "en"),
+            [4, 3, 2],
+        ),
+        (
+            &|index, end| triple_of(index, end, parts[index + 260].clone()),
+            [8, 7, 4],
+        ),
+        (
+            &|index, end| triple_of(index, end, typed(index, "")),
+            [10, 9, 5],
+        ),
+    ];
+    let mut stored = parts.clone();
+    stored.push(TermValue::iri(datatype));
+    for (value, _) in &kinds {
+        stored.extend((0..EACH).map(|index| value(index, "")));
+    }
+    let image = SegmentedImage::certify(encode(&dataset(&stored), format::FENCED_VERSION)).unwrap();
+    for (kind, (value, bounds)) in kinds.iter().enumerate() {
+        let mut greatest = [0; 3];
+        for index in 0..EACH {
+            let (present, absent) = (value(index, ""), value(index, "~"));
+            let id = image
+                .open_session(LIMITS)
+                .unwrap()
+                .term_id_by_value(&present)
+                .unwrap()
+                .unwrap();
+            let counts = [
+                pages(&image, &|session| {
+                    assert_eq!(session.term_id_by_value(&present).unwrap(), Some(id));
+                }),
+                pages(&image, &|session| {
+                    assert_eq!(session.term_id_by_value(&absent).unwrap(), None);
+                }),
+                pages(&image, &|session| {
+                    assert_eq!(session.term_value(id).unwrap(), present);
+                }),
+            ];
+            for (greatest, count) in greatest.iter_mut().zip(counts) {
+                *greatest = count.max(*greatest);
+            }
+        }
+        assert_eq!(greatest, *bounds, "kind {kind}");
     }
 }
 

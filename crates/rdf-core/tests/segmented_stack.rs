@@ -40,12 +40,27 @@ impl SegmentedProvider for Drift {
     }
 }
 
+/// Reads of the two sections that opening may touch.
+#[derive(Debug, Default)]
+struct ProbeReads {
+    headers: AtomicUsize,
+    fences: AtomicUsize,
+}
+
+impl ProbeReads {
+    /// Header reads, then fence reads.
+    fn counts(&self) -> [usize; 2] {
+        [&self.headers, &self.fences].map(|count| count.load(Ordering::Relaxed))
+    }
+}
+
+/// Counts header and fence reads and refuses every other block read.
 #[derive(Debug)]
 struct HeaderProbe {
     bytes: SegmentedBytes,
     /// First byte of the page fences, the last section of the block data.
     fences: u64,
-    headers: Arc<AtomicUsize>,
+    reads: Arc<ProbeReads>,
 }
 
 impl SegmentedProvider for HeaderProbe {
@@ -58,9 +73,10 @@ impl SegmentedProvider for HeaderProbe {
     fn read_at(&self, position: u64, output: &mut [u8]) -> Result<(), SegmentedError> {
         if position == 0 {
             assert_eq!(output.len(), 512, "the header is one fixed read");
-            self.headers.fetch_add(1, Ordering::Relaxed);
+            self.reads.headers.fetch_add(1, Ordering::Relaxed);
         } else if position == self.fences {
             assert_eq!(output.len() % 512, 0, "fences are whole blocks");
+            self.reads.fences.fetch_add(1, Ordering::Relaxed);
         } else {
             assert_eq!(
                 output.len(),
@@ -72,7 +88,7 @@ impl SegmentedProvider for HeaderProbe {
     }
 }
 
-fn layer(index: usize, terms: usize, headers: &Arc<AtomicUsize>) -> Arc<SegmentedLayer> {
+fn layer(index: usize, terms: usize, reads: &Arc<ProbeReads>) -> Arc<SegmentedLayer> {
     let values: Vec<_> = (0..terms)
         .map(|term| TermValue::iri(format!("urn:source:{index}:term:{term}")))
         .collect();
@@ -93,7 +109,7 @@ fn layer(index: usize, terms: usize, headers: &Arc<AtomicUsize>) -> Arc<Segmente
                 bytes: image.provider(),
                 // The fence descriptor is the last field of the header.
                 fences: purrdf_core::bytes::read_u64_le(image.bytes(), 481).unwrap() * 512,
-                headers: Arc::clone(headers),
+                reads: Arc::clone(reads),
             }),
             image.receipt().clone(),
             metadata,
@@ -653,10 +669,10 @@ fn empty_certified_streams_do_not_probe_dictionary_for_bound_head_row() {
     use purrdf_core::{
         DatasetView, FallibleDatasetView, GraphMatch, SegmentedResidentHead, ViewOperationStatus,
     };
-    let headers = Arc::new(AtomicUsize::new(0));
-    // This provider rejects every non-header read, despite its nonempty
-    // dictionary and historical removal carrier.
-    let sealed = layer(0, 10, &headers);
+    let reads = Arc::new(ProbeReads::default());
+    // This provider rejects every read of a dictionary, index or row block, despite
+    // its nonempty dictionary and historical removal carrier.
+    let sealed = layer(0, 10, &reads);
     let mut stack = SegmentedStack::default();
     stack.publish(vec![sealed], limits()).unwrap();
     let row = statement("urn:head-only", "urn:object", None);
@@ -688,7 +704,7 @@ fn empty_certified_streams_do_not_probe_dictionary_for_bound_head_row() {
     };
     assert_eq!(after.request_count(), before.request_count());
     assert_eq!(after.io_bytes(), before.io_bytes());
-    assert_eq!(headers.load(Ordering::Relaxed), 2);
+    assert_eq!(reads.counts(), [2, 1]);
 }
 
 fn persisted_purge_rewrites_only_affected_source_and_releases_old_pins_last() {
@@ -1361,23 +1377,23 @@ fn fallible_evidence_pins_complete_publication_and_immutable_request_prefix() {
 }
 
 fn thousand_distinct_sources_open_only_headers_under_one_request_budget() {
-    let headers = Arc::new(AtomicUsize::new(0));
-    let layers = (0..1000).map(|index| layer(index, 1, &headers)).collect();
+    let reads = Arc::new(ProbeReads::default());
+    let layers = (0..1000).map(|index| layer(index, 1, &reads)).collect();
     let mut stack = SegmentedStack::default();
     stack.publish(layers, limits()).unwrap();
-    assert_eq!(headers.load(Ordering::Relaxed), 1000);
+    assert_eq!(reads.counts(), [1000, 0], "publication reads headers alone");
     let snapshot = stack.snapshot().unwrap();
     assert_eq!(
-        headers.load(Ordering::Relaxed),
-        1000,
+        reads.counts(),
+        [1000, 0],
         "snapshot performs no block reads"
     );
     assert_eq!(snapshot.layers().len(), 1000);
     snapshot.validate(limits()).unwrap();
-    assert_eq!(headers.load(Ordering::Relaxed), 2000);
+    assert_eq!(reads.counts(), [2000, 0], "validation reads headers alone");
     let query = snapshot.query(limits()).unwrap();
     assert_eq!(query.touched_terms(), 0);
-    assert_eq!(headers.load(Ordering::Relaxed), 3000);
+    assert_eq!(reads.counts(), [3000, 1000]);
     query.check_ready().unwrap();
     drop(query);
     assert!(matches!(
@@ -1404,16 +1420,16 @@ fn thousand_distinct_sources_open_only_headers_under_one_request_budget() {
 fn tenfold_historical_dictionary_and_removals_do_not_grow_snapshot_allocation() {
     let mut measurements = Vec::new();
     for terms in [10, 100] {
-        let headers = Arc::new(AtomicUsize::new(0));
-        let layers = (0..4).map(|index| layer(index, terms, &headers)).collect();
+        let reads = Arc::new(ProbeReads::default());
+        let layers = (0..4).map(|index| layer(index, terms, &reads)).collect();
         let mut stack = SegmentedStack::default();
         stack.publish(layers, limits()).unwrap();
         let original = stack.snapshot().unwrap();
-        let reads = headers.load(Ordering::Relaxed);
+        let before = reads.counts();
         let window = CurrentThreadWindow::open();
         let snapshot = stack.snapshot().unwrap();
         let measured = window.close();
-        assert_eq!(headers.load(Ordering::Relaxed), reads);
+        assert_eq!(reads.counts(), before);
         for (old, new) in original.layers().iter().zip(snapshot.layers()) {
             assert!(Arc::ptr_eq(old, new));
             assert!(Arc::ptr_eq(

@@ -1626,33 +1626,22 @@ pub(crate) fn bounded_shapes_keep_original_owners() {
         );
     }
     // Admit the source's own control first; only the query's additional owner
-    // is denied. Session open requires a cache slot and the header's complete
-    // Merkle proof; zero capacities refuse the source before reaching the query.
-    let header_capacity = image
-        .receipt()
-        .block_count()
-        .next_power_of_two()
-        .trailing_zeros()
-        + 1;
+    // is denied. Session open requires a cache slot and a ledger entry for each
+    // request of the header, the page fences and their Merkle proofs; zero
+    // capacities refuse the source before reaching the query.
+    let opening = image
+        .open_session(SegmentedReadLimits::new(CEILING, 1, 16_384, 20_000_000, 1))
+        .unwrap()
+        .evidence()
+        .request_count();
+    let opening = u32::try_from(opening).unwrap();
     let source_control = image
-        .open_session(SegmentedReadLimits::new(
-            CEILING,
-            1,
-            header_capacity,
-            20_000_000,
-            1,
-        ))
+        .open_session(SegmentedReadLimits::new(CEILING, 1, opening, 20_000_000, 1))
         .unwrap();
     let control = source_control.evidence().peak_bytes();
     drop(source_control);
     let denied = image
-        .open_session(SegmentedReadLimits::new(
-            control,
-            1,
-            header_capacity,
-            20_000_000,
-            1,
-        ))
+        .open_session(SegmentedReadLimits::new(control, 1, opening, 20_000_000, 1))
         .unwrap();
     let header_requests = denied.evidence().request_count();
     let failure = engine(false).query_fallible_view(

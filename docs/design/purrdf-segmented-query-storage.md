@@ -145,8 +145,8 @@ and an I/O ceiling that admit its fences.
 A lookup by value finds the one index page that can hold its digest in the index
 fences, reads that page through the block cache, and confirms the complete key on
 the dictionary page that the matching slot names. An absent term ends at the index
-page. A lookup by identifier finds its dictionary page in the dictionary fences and
-reads that page.
+page, or reads no page where its digest is above the last index fence. A lookup by
+identifier finds its dictionary page in the dictionary fences and reads that page.
 
 | Terms | Pages by value | Pages by value, absent | Pages by identifier | Opening: bytes read | Live bytes |
 |---:|---:|---:|---:|---:|---:|
@@ -172,9 +172,11 @@ The bound of two pages holds for IRIs and blank nodes. The key of a literal hold
 identifier of its datatype, and the key of a triple term holds the identifiers of its
 components. A lookup by value finds those identifiers first, and each of them costs a
 lookup of its own. The bound for a literal is therefore four pages. The bound for a
-triple term is two pages plus the bounds of its three components. An absent term
-whose parts are all present reads one page less. A page that several steps need is
-read once, so a triple term whose components share dictionary pages reads fewer.
+triple term is two pages plus the bounds of its three components. A page that
+several steps need is read once while it stays in the block cache, so a triple term
+whose components share dictionary pages reads fewer. An absent term whose parts are
+all present ends at the index page. It reads one page less than a present one only
+where the page that confirms the present one is not already cached.
 
 | Kind of term | Pages by value | Pages by value, absent | `term_value` | `resolve` |
 |---|---:|---:|---:|---:|
@@ -197,7 +199,7 @@ run of equal digests that crosses an index page needs the next one. The lookup
 distinguishes such terms by their complete keys.
 
 Certification computes every digest again from the dictionary and rebuilds the
-table. It refuses an image in which any slot, empty ones included, differs, in
+term index table. It refuses an image in which any slot, empty ones included, differs, in
 which a fence disagrees with its page, or in which a section omits or adds a page.
 A lookup authenticates each page against the certified root. It then checks that
 the digests of the index page ascend from the preceding fence to its own, and that
