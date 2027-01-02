@@ -11406,9 +11406,7 @@ fn dispatch_node<D: DatasetView + Sync>(
             subject,
             path,
             object,
-        } => Ok(Evaluated::Complete(crate::path::eval_path(
-            subject, path, object, ctx,
-        )?)),
+        } => crate::path::eval_path(subject, path, object, ctx),
         GraphPattern::Values {
             variables,
             bindings,

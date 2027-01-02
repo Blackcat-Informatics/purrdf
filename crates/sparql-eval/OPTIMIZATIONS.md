@@ -199,7 +199,7 @@ contract; this file covers cost.
   user instructions: `ASK { ?s ?p ?o }` 0.1, from 311; with `FILTER(isIRI(?s))` 0.1, from 1,429; with a filter that no row passes
   1,166, from 1,293. Earlier patterns of a join, an `OPTIONAL` and a negation are still
   evaluated in full. So is a query that collects evidence, one over a view that does not
-  override `DatasetView::with_cursor_reads`, and any query under a live-byte ceiling,
+  override `DatasetView::with_cursor_reads`, and any `SELECT` under a live-byte ceiling,
   because passing rows on holds more live bytes than the whole evaluation. Counters, other
   ceilings and stop signals do not change where a query stops: its metered fuel is the smallest ceiling under which it
   completes. Under a fuel ceiling each candidate is charged as it is read.

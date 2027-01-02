@@ -2117,7 +2117,8 @@ pub const GOVERNOR_PROFILE_ID: &str = "purrdf-sparql-governors";
 /// duplicate check. Such a query charges the candidates and rows it reads in place of those of
 /// the whole pattern, charges each candidate as it is read under a fuel ceiling, and polls the
 /// stop signal at other points. Fuel, cells and their cut points move for such queries even
-/// when the answer is unchanged. With a live-byte limit both read the whole pattern.
+/// when the answer is unchanged. With a live-byte limit such a `SELECT` reads the whole
+/// pattern; an `ASK` with that limit is refused with a configuration error, as before.
 pub const GOVERNOR_PROFILE_VERSION: u32 = 31;
 
 /// The charge schedule, as data rather than as scattered literals.

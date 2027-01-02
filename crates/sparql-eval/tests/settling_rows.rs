@@ -430,6 +430,51 @@ fn a_union_certifies_no_row_that_a_limit_took_from_a_partial_arm() {
     }
 }
 
+/// A property path that a stop cuts short inside its node scan, or inside a step that sorts
+/// what it finds, can miss rows between the ones it has. It still certifies those as rows of
+/// the answer, and neither it nor an operator above it certifies them as the first ones.
+#[test]
+fn a_path_cut_short_certifies_no_row_after_a_missing_one() {
+    let dataset = dataset(40);
+    let name = "<http://example.org/name>";
+    let mut kept = 0;
+    for pattern in [
+        format!("{{ ?s {name}? ?s }}"),
+        format!("{{ ?s {name}* ?n }}"),
+        format!("{{ ?s !{name} ?n }}"),
+        format!("{{ {{ ?s {name}? ?s }} UNION {{ ?s <http://example.org/none> ?o }} }} LIMIT 10"),
+        format!("{{ GRAPH <http://example.org/graph> {{ ?s {name}? ?s }} }}"),
+    ] {
+        let query = format!("SELECT * {pattern}");
+        let whole = rows(&*dataset, &query);
+        for after in 0..120 {
+            let signal = StopAfter {
+                after,
+                polls: AtomicUsize::new(0),
+            };
+            for governors in [
+                QueryGovernors::UNBOUNDED.with_stop_signal(Arc::new(signal)),
+                QueryGovernors::UNBOUNDED.with_fuel(after as u64),
+            ] {
+                let outcome = run(&*dataset, &query, &governors);
+                if let Some(prefix) = certified_prefix(&outcome) {
+                    assert!(whole.starts_with(prefix), "{query} at {after}: {prefix:?}");
+                } else if let GovernedOutcome::BudgetExhausted(exhausted) = &outcome
+                    && let PartialAnswers::Certain(answers) = &exhausted.partial
+                    && let SparqlResult::Solutions { rows, .. } = answers.result()
+                {
+                    assert!(
+                        rows.iter().all(|row| whole.contains(row)),
+                        "{query} at {after}"
+                    );
+                    kept += rows.len();
+                }
+            }
+        }
+    }
+    assert!(kept > 0, "the rows found before a stop are kept");
+}
+
 /// A closing `LIMIT` needs no higher live-byte ceiling than its whole pattern does, and a
 /// lower ceiling ends the query without a row that is not one of the first.
 #[test]

@@ -11,6 +11,7 @@ use super::{
     UNIVERSE_LOOKUPS, ViewTermId, bag_reach, in_node_universe, node_universe, path_schema, reach,
     resolve_end, visible_var,
 };
+use crate::governor::lift::{Evaluated, Truncation};
 
 enum Pair<I: ViewTermId> {
     Existing(I, I, Option<crate::RowEvidence>),
@@ -68,9 +69,36 @@ const BACKWARD_WORK_DIVISOR: u64 = 8;
 
 trait PairSource<I: ViewTermId>: Send {
     fn next(&mut self) -> Result<Option<Pair<I>>, EvalError>;
+
+    /// Whether a pair that [`next`](Self::next) returned can have missing pairs before it.
+    fn has_gaps(&self) -> bool;
 }
 
 impl<D: DatasetView + Sync> PathCtx<'_, D> {
+    /// Whether a walk that a governor cuts short yields the first pairs of the complete one.
+    ///
+    /// Each step collects its nodes in identifier order. Only a predicate step in one graph
+    /// of a view with a certified probe order also reads them in that order. Repetition
+    /// yields the nodes of several steps together, and a step of length zero still yields
+    /// its node after the stop.
+    fn yields_as_read(&self) -> bool {
+        use super::{GraphScope, PathOp};
+
+        matches!(self.scope, GraphScope::One(_))
+            && self.dataset.certifies_probe_order()
+            && !self.program.has_repetition()
+            && !self
+                .program
+                .ops
+                .iter()
+                .any(|op| matches!(op, PathOp::Negated(_) | PathOp::Wildcard(_)))
+    }
+
+    /// Whether a governor has stopped this execution where that leaves gaps in a walk.
+    fn leaves_gaps(&self) -> bool {
+        self.tripped() && !self.yields_as_read()
+    }
+
     fn excludes_bound_pair(&self, from: D::Id, to: D::Id) -> Result<bool, EvalError> {
         use super::{GraphScope, PathOp};
 
@@ -103,6 +131,19 @@ struct Pairs<'d, D: DatasetView + Sync> {
     start: Option<D::Id>,
     reached: Option<PathBag<D::Id>>,
     position: usize,
+    gaps: Gaps,
+}
+
+/// Whether the pairs of a path can miss some between them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gaps {
+    /// No governor has cut short a walk that leaves gaps.
+    Absent,
+    /// A governor cut short the node scan or a walk that does not yield its nodes as it
+    /// reads them ([`PathCtx::yields_as_read`]), and no pair has followed.
+    Ahead,
+    /// A pair followed such a cut.
+    Present,
 }
 
 fn expire_completed_root<D: DatasetView + Sync>(ctx: &PathCtx<'_, D>, node: D::Id, forward: bool) {
@@ -441,6 +482,9 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
                             Some(pairs) => Starts::Pairs(pairs),
                             None => starts(&self.ctx, &universe.bounds)?,
                         };
+                        if self.ctx.leaves_gaps() {
+                            self.gaps = Gaps::Ahead;
+                        }
                     }
                     if let Starts::Pairs(pairs) = &universe.starts {
                         let Some(&(subject, object)) = pairs.get(universe.index) else {
@@ -465,6 +509,9 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
             self.start = Some(node);
             self.position = 0;
             self.reached = Some(self.reach(node, forward)?);
+            if self.gaps == Gaps::Absent && self.ctx.leaves_gaps() {
+                self.gaps = Gaps::Ahead;
+            }
             self.ctx.storage.check()?;
         }
     }
@@ -473,9 +520,17 @@ impl<D: DatasetView + Sync> Pairs<'_, D> {
 impl<D: DatasetView + Sync> PairSource<D::Id> for Pairs<'_, D> {
     fn next(&mut self) -> Result<Option<Pair<D::Id>>, EvalError> {
         let dataset = self.ctx.dataset;
-        dataset
+        let pair = dataset
             .checked_read(|_| self.next_inner())
-            .map_err(|error| self.ctx.workspace.source_error(error))?
+            .map_err(|error| self.ctx.workspace.source_error(error))??;
+        if self.gaps == Gaps::Ahead && pair.is_some() {
+            self.gaps = Gaps::Present;
+        }
+        Ok(pair)
+    }
+
+    fn has_gaps(&self) -> bool {
+        self.gaps == Gaps::Present
     }
 }
 
@@ -485,6 +540,7 @@ pub(crate) struct PathRows<'d, I: ViewTermId> {
     subject_column: Option<usize>,
     object_column: Option<usize>,
     produced: usize,
+    has_gaps: bool,
     semantic_ceiling: Option<usize>,
     cell_ceiling: Option<usize>,
 }
@@ -571,6 +627,7 @@ impl<'d, I: ViewTermId> PathRows<'d, I> {
                 start: None,
                 reached: None,
                 position: 0,
+                gaps: Gaps::Absent,
             },
             &ctx.growth,
         )?
@@ -582,6 +639,7 @@ impl<'d, I: ViewTermId> PathRows<'d, I> {
             subject_column,
             object_column,
             produced: 0,
+            has_gaps: false,
             semantic_ceiling: ctx.row_ceiling(),
             cell_ceiling,
         })
@@ -595,17 +653,35 @@ impl<'d, I: ViewTermId> PathRows<'d, I> {
         self.produced
     }
 
+    /// `rows` as the outcome of this path, once it has ended. Rows that a governor left
+    /// gaps between are some of the path's rows and not its first ones; any other outcome
+    /// is for the node that holds the path to certify.
+    pub(crate) fn outcome<D: DatasetView<Id = I> + Sync>(
+        &self,
+        rows: SolutionSeq<I>,
+        ctx: &EvalCtx<'_, D>,
+    ) -> Evaluated<I> {
+        match ctx.governor_state().and_then(|state| state.tripped()) {
+            Some(tripped) if self.has_gaps => {
+                Evaluated::Truncated(Truncation::bag_only_origin(rows, tripped))
+            }
+            _ => Evaluated::Complete(rows),
+        }
+    }
+
     pub(crate) fn next<D: DatasetView<Id = I> + Sync>(
         &mut self,
         ctx: &mut EvalCtx<'_, D>,
     ) -> Result<Option<crate::solution::RetainedRow<I>>, EvalError> {
-        let Some(pair) = self
-            .source
-            .as_mut()
-            .map(|source| source.next())
-            .transpose()?
-            .flatten()
-        else {
+        let pair = match &mut self.source {
+            Some(source) => {
+                let pair = source.next()?;
+                self.has_gaps = source.has_gaps();
+                pair
+            }
+            None => None,
+        };
+        let Some(pair) = pair else {
             self.stop();
             return Ok(None);
         };
@@ -666,14 +742,15 @@ pub(crate) fn eval_path<D: DatasetView + Sync>(
     path: &PropertyPathExpression,
     object: &TermPattern,
     ctx: &mut EvalCtx<'_, D>,
-) -> Result<SolutionSeq<D::Id>, EvalError> {
+) -> Result<Evaluated<D::Id>, EvalError> {
     let mut source = PathRows::new(subject, path, object, ctx)?;
     let mut rows = crate::solution::RowsBuilder::new(&ctx.growth);
     while let Some(row) = source.next(ctx)? {
         rows.push_row(row)?;
     }
-    Ok(SolutionSeq {
-        schema: source.schema,
+    let rows = SolutionSeq {
+        schema: source.schema.clone(),
         rows: rows.finish()?,
-    })
+    };
+    Ok(source.outcome(rows, ctx))
 }

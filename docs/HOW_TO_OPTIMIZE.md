@@ -73,8 +73,8 @@ where an entry says so. The per-package pages name the exact entry points.
 - **Answers that the first rows settle.** `ASK` stops at its first solution, and a
   closing `LIMIT` stops at its last row, where the pattern needs no order, grouping or
   duplicate check. The answer and the row order are unchanged. Such a query uses less
-  fuel and can leave an error in a later block of rows unmet. Under a live-byte ceiling
-  the whole pattern is evaluated, as before; governor profile version 31 records it ([details](../crates/sparql-eval/OPTIMIZATIONS.md)).
+  fuel and can leave an error in a later block of rows unmet. A `SELECT` under a
+  live-byte ceiling evaluates the whole pattern, as before; governor profile version 31 records it ([details](../crates/sparql-eval/OPTIMIZATIONS.md)).
 - **Planning without counting.** With no caller ceiling, joins over a layered
   segmented stack are ordered from header statistics less resident removals.
   A bound subject, a predicate and object pair without a tracked frequency and

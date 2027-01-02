@@ -172,13 +172,15 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   `FILTER`, `BIND` and `UNION`, the cost of a query that its first rows settle no longer
   follows the size of the dataset, apart from the index that the first probe with a bound
   predicate or object builds. A query that no row settles, such as an `ASK` whose `FILTER`
-  rejects every row, still reads the whole pattern, and so does any query under a live-byte
-  ceiling, which the streamed path would exceed before the whole pattern does. Answers and
-  row order are unchanged.
+  rejects every row, still reads the whole pattern, and so does any `SELECT` under a
+  live-byte ceiling, which the streamed path would exceed before the whole pattern does.
+  Answers and row order are unchanged.
   Rows are read and filtered in blocks: an error in the block that settles the answer, or in
   an earlier one, is raised, and an error in a later block is not met. Such a query uses less
-  fuel, both metered and under a ceiling. The governor profile version is 31; remeasure
-  ceilings for `ASK` and `LIMIT` queries.
+  fuel, both metered and under a ceiling. A property path that a stop or ceiling ends between
+  nodes certifies no positional prefix, so a `LIMIT` over such a cut can report an unknown
+  answer where the earlier certificate named a prefix that was not one. The governor profile
+  version is 31; remeasure ceilings for `ASK` and `LIMIT` queries.
 - An `RdfDataset` counts the quads of each graph when it is frozen. With all quads in one
   graph it builds two lazy orders in place of five.
 - The minimum supported Rust version is 1.101, up from 1.98. The resolved dependency

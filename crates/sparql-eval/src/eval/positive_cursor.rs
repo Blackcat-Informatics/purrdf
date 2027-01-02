@@ -333,13 +333,16 @@ impl<'a, 'i, I: ViewTermId, P: Copy + Send + Sync> State<'a, 'i, I, P> {
                         return Ok(PositivePoll::Rows(rows));
                     }
                     BgpCursorPoll::Complete { header, produced } => {
-                        self.producer = None;
+                        let source = self.producer.take();
                         if let Some(boundary) = &mut self.active {
                             boundary.streamed_output = Some(produced);
                         }
                         Ok(match self.producer_lift.take() {
                             Some(lift) => lift.attach(node).finish(header),
-                            None => Evaluated::Complete(header),
+                            None => match source {
+                                Some(Producer::Path(path)) => path.outcome(header, ctx),
+                                _ => Evaluated::Complete(header),
+                            },
                         })
                     }
                 }
