@@ -57,7 +57,8 @@ where an entry says so. The per-package pages name the exact entry points.
   touched members during refinement. A fold of a single triple with leaf
   components needs no traversal allocation for a small answer. A term lookup in a
   segmented image reads one page of a hash index and one dictionary page for an IRI, and
-  more for a literal or a triple term, whose parts are looked up first. Segmented
+  more for a literal or a triple term, whose parts are looked up first. A key wider than a
+  dictionary page adds its overflow pages. Segmented
   visibility checks stop translating a row as soon as one of its terms is
   absent from the removal dictionary, and a stack query remembers term addresses
   and reifier declarations for each source. Composite views allocate traversal

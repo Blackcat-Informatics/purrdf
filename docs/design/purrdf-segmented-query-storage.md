@@ -178,6 +178,9 @@ whose components share dictionary pages reads fewer. An absent term whose parts 
 all present ends at the index page. It reads one page less than a present one only
 where the page that confirms the present one is not already cached.
 
+The table assumes that each encoded key, that of a datatype or a component
+included, fits one dictionary page.
+
 | Kind of term | Pages by value | Pages by value, absent | `term_value` | `resolve` |
 |---|---:|---:|---:|---:|
 | IRI | 2 | 1 | 1 | 1 |
@@ -193,8 +196,12 @@ and it is the same at 2,001 and at 200,001 terms. `resolve` reads the one
 dictionary page of the identifier. `term_value` also reads the pages of the datatype
 and of the components, because it returns the complete value.
 
-Two cases exceed these bounds. A term that is larger than a page is confirmed on its
-overflow pages. Two terms with equal digests need the dictionary page of both, and a
+Two cases exceed these bounds. A key that does not fit one dictionary page lies on
+overflow pages, and its dictionary page holds only their descriptor. A lookup by
+value that confirms such a key, and `resolve` or `term_value` of its identifier,
+read all `ceil(key bytes / (block bytes - 5))` of them. A lookup by value does not
+keep them in the block cache, so each confirmation reads them again. An absent
+term that reaches no matching digest reads none for its own key. Two terms with equal digests need the dictionary page of both, and a
 run of equal digests that crosses an index page needs the next one. The lookup
 distinguishes such terms by their complete keys.
 

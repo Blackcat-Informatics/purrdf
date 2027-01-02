@@ -79,7 +79,9 @@ against the same certification root. Subject probes binary-search provider-backe
 summary blocks. A lookup by value searches the fences in memory, reads one index
 page, and confirms the complete key on the dictionary page that the matching slot
 names. A slot that names another term is corruption. A lookup by identifier reads
-one dictionary page. An image before version 10 has no fences, and its lookups binary-search
+one dictionary page. A key that does not fit one dictionary page lies on overflow
+pages, and both lookups also read all of them:
+`ceil(key bytes / (block bytes - 5))` pages. An image before version 10 has no fences, and its lookups binary-search
 provider-backed blocks. The reader allocates no global translation array. Metadata and dictionary blocks share a sparse bounded cache.
 
 A receipt's fixed 104-byte encoding can be restored only through an explicit

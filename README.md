@@ -271,7 +271,9 @@ no filesystem or network I/O. See the [storage contract](./crates/rdf-core/STORA
 and [4.0 migration guide](./docs/MIGRATION-4.0.md) for the exact boundaries and
 stored-artifact rebuild requirements. `SegmentedBuilder` writes segmented image
 format version 10 (`PURRSEG10`) with indexes for reifier and annotation lookups and
-a hash index that finds an IRI in at most two page reads. Version 7, 8 and 9 images still
+a hash index that finds an IRI whose key fits one dictionary page in at most two page reads. A wider
+key also costs its overflow pages, `ceil(key bytes / (block bytes - 5))` of them, both to find
+and to resolve. Version 7, 8 and 9 images still
 certify and open.
 
 Rust's `explain_query_fallible_view` measures the operational view directly and

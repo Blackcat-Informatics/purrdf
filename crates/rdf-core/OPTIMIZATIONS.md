@@ -133,6 +133,9 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   four pages, because its datatype is looked up first. A triple term reads up to two pages
   plus the cost of its components: eight for three IRIs, ten where the object is a literal.
   Intern the components of a triple term together, and they share dictionary pages.
+  These counts assume that each encoded key fits one dictionary page. A wider key lies on
+  overflow pages, and confirming it or resolving its identifier reads all of them besides:
+  `ceil(key bytes / (block bytes - 5))` pages.
   The trade-off is the cost of opening, which follows the page count. Opening 2,000,001
   terms on 4096-byte pages of 32 terms reads 582,688 bytes, because every fence is loaded
   then, where version 9 reads 4,640. The session holds 604,148 live bytes at that size and

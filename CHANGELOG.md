@@ -169,10 +169,12 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 - `SegmentedBuilder` writes format version `10` (`PURRSEG10`). A hash index over complete
   term keys replaces the sorted reverse index, and the image stores one fence for each page
   of the dictionary and of that index. In a new session a lookup of an IRI or a blank node by
-  value reads at most two pages where the term fits a page, whatever the number of terms,
-  their length or the text they share. An absent one reads one page, and so does `resolve`
+  value reads at most two pages, whatever the number of terms, their length or the text they
+  share. An absent one reads one page, and so does `resolve`
   of an identifier. A literal reads at most four pages, and a triple term at most two plus
   those of its components, because the lookup finds the datatype or the components first.
+  These bounds hold where each key fits one dictionary page. A wider key also costs its
+  overflow pages, `ceil(key bytes / (block bytes - 5))` of them, to confirm or to resolve.
   `SegmentedSession::open` reads the fences and holds them under the live-byte ceiling:
   about 0.6 MB for two million terms on 4096-byte pages, where version 9 reads 4,640 bytes.
   An image takes about 6 percent more blocks. Images of versions 7, 8 and 9 certify, open and
