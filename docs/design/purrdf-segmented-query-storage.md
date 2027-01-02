@@ -142,11 +142,12 @@ one copy. Validating a publication authenticates headers alone. The cost of open
 follows the number of pages. Give a session of a large image a live-byte ceiling
 and an I/O ceiling that admit its fences.
 
-A lookup by value finds the one index page that can hold its digest in the index
-fences, reads that page through the block cache, and confirms the complete key on
-the dictionary page that the matching slot names. An absent term ends at the index
-page, or reads no page where its digest is above the last index fence. A lookup by
-identifier finds its dictionary page in the dictionary fences and reads that page.
+In version 10, a lookup by value finds the one index page that can hold its digest
+in the index fences, reads that page through the block cache, and confirms the
+complete key on the dictionary page that the matching slot names. An absent term
+ends at the index page, or reads no page where its digest is above the last index
+fence. A lookup by identifier finds its dictionary page in the dictionary fences and
+reads that page.
 
 | Terms | Pages by value | Pages by value, absent | Pages by identifier | Opening: bytes read | Live bytes |
 |---:|---:|---:|---:|---:|---:|
@@ -155,12 +156,13 @@ identifier finds its dictionary page in the dictionary fences and reads that pag
 | 200,001 | 2 | 1 | 1 | 66,560 | 88,052 |
 | 2,000,001 | 2 | 1 | 1 | 582,688 | 604,148 |
 
-These figures are for 4096-byte pages of 32 terms and one lookup of an IRI in a new
-session. The page counts are the same for short terms, for long terms of unequal
-length and for terms that share a long path; the opening columns are those of the
-short terms. At 2,000,001 terms, version 9 reads up to 28 pages for the short
-terms and 340 for the long ones by value, and 17 by identifier, and opens with 4,640
-bytes read. The image of version 10 has about 6 percent more blocks.
+These figures are for version 10 images with 4096-byte pages of 32 terms and one
+lookup of an IRI in a new session. The page counts are the same for short terms, for
+long terms of unequal length and for terms that share a long path; the opening
+columns are those of the short terms. At 2,000,001 terms, version 9 reads up to 28
+pages for the short terms and 340 for the long ones by value, and 17 by identifier,
+and opens with 4,640 bytes read. The image of version 10 has about 6 percent more
+blocks.
 
 Opening is the price of the short lookup. Opening an image of 2,000,001 terms reads
 582,688 bytes, because the session loads every fence at that time, and most of them
@@ -168,18 +170,19 @@ are dictionary fences. Version 9 reads 4,640 bytes there and pays in each lookup
 instead. The cost is paid once for each session. A session that is kept open
 recovers it over its lookups, and a session that serves one lookup does not.
 
-The bound of two pages holds for IRIs and blank nodes. The key of a literal holds the
-identifier of its datatype, and the key of a triple term holds the identifiers of its
-components. A lookup by value finds those identifiers first, and each of them costs a
-lookup of its own. The bound for a literal is therefore four pages. The bound for a
-triple term is two pages plus the bounds of its three components. A page that
-several steps need is read once while it stays in the block cache, so a triple term
-whose components share dictionary pages reads fewer. An absent term whose parts are
-all present ends at the index page. It reads one page less than a present one only
-where the page that confirms the present one is not already cached.
+In version 10 the bound of two pages holds for IRIs and blank nodes. The key of a
+literal holds the identifier of its datatype, and the key of a triple term holds the
+identifiers of its components. A lookup by value finds those identifiers first, and
+each of them costs a lookup of its own. The bound for a literal is therefore four
+pages. The bound for a triple term is two pages plus the bounds of its three
+components. A page that several steps need is read once while it stays in the block
+cache, so a triple term whose components share dictionary pages reads fewer. An
+absent term whose parts are all present ends at the index page. It reads one page
+less than a present one only where the page that confirms the present one is not
+already cached.
 
-The table assumes that each encoded key, that of a datatype or a component
-included, fits one dictionary page.
+The table is for version 10 and assumes that each encoded key, that of a datatype or
+a component included, fits one dictionary page.
 
 | Kind of term | Pages by value | Pages by value, absent | `term_value` | `resolve` |
 |---|---:|---:|---:|---:|
