@@ -106,7 +106,7 @@
 //! `crate::expr::SubstitutionSource`'s doc for how the walk enforces this — resolving each
 //! copy's source past its own enclosing window at construction time and letting only the
 //! first-minted copy per real ordinal, per window, keep the claim — and
-//! `crate::eval::EvalCtx::ledger_counts_rows` for the evaluator-side cursor that carries
+//! `crate::eval::NodeFacts::COUNTS_ROWS` for the evaluator-side cursor that carries
 //! the already-arbitrated answer through to the commit.
 //!
 //! `rows` sums every commit this node's ledger line receives (its total output, however

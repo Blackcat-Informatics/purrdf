@@ -132,6 +132,9 @@ struct Pairs<'d, D: DatasetView + Sync> {
     reached: Option<PathBag<D::Id>>,
     position: usize,
     gaps: Gaps,
+    /// Whether an operator above the path selects rows by position. Rows after a gap prove
+    /// nothing there, so the path ends before the first of them.
+    selected: bool,
 }
 
 /// Whether the pairs of a path can miss some between them.
@@ -142,7 +145,7 @@ enum Gaps {
     /// A governor cut short the node scan or a walk that does not yield its nodes as it
     /// reads them ([`PathCtx::yields_as_read`]), and no pair has followed.
     Ahead,
-    /// A pair followed such a cut.
+    /// A pair followed such a cut, where no operator above selects rows by position.
     Present,
 }
 
@@ -524,6 +527,9 @@ impl<D: DatasetView + Sync> PairSource<D::Id> for Pairs<'_, D> {
             .checked_read(|_| self.next_inner())
             .map_err(|error| self.ctx.workspace.source_error(error))??;
         if self.gaps == Gaps::Ahead && pair.is_some() {
+            if self.selected {
+                return Ok(None);
+            }
             self.gaps = Gaps::Present;
         }
         Ok(pair)
@@ -628,6 +634,7 @@ impl<'d, I: ViewTermId> PathRows<'d, I> {
                 reached: None,
                 position: 0,
                 gaps: Gaps::Absent,
+                selected: ctx.under_positional_selection(),
             },
             &ctx.growth,
         )?

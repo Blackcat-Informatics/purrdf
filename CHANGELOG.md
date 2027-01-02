@@ -177,10 +177,12 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
   Answers and row order are unchanged.
   Rows are read and filtered in blocks: an error in the block that settles the answer, or in
   an earlier one, is raised, and an error in a later block is not met. Such a query uses less
-  fuel, both metered and under a ceiling. A property path that a stop or ceiling ends between
-  nodes certifies no positional prefix, so a `LIMIT` over such a cut can report an unknown
-  answer where the earlier certificate named a prefix that was not one. The governor profile
-  version is 31; remeasure ceilings for `ASK` and `LIMIT` queries.
+  fuel, both metered and under a ceiling. Under a scratch ceiling a block of rows can reach
+  the ceiling earlier, so fewer rows can be kept. Where a stop or ceiling makes a property
+  path miss a row, the path ends before the next one if a `LIMIT` or `OFFSET` above it
+  selects by position, and the rows it gave are certified as the first ones. Elsewhere the
+  rows after the missing one are kept too, and are certified as answers but not as the first
+  ones. The governor profile version is 31; remeasure ceilings for `ASK` and `LIMIT` queries.
 - An `RdfDataset` counts the quads of each graph when it is frozen. With all quads in one
   graph it builds two lazy orders in place of five.
 - The minimum supported Rust version is 1.101, up from 1.98. The resolved dependency

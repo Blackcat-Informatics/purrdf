@@ -1056,23 +1056,9 @@ pub struct EvalCtx<'d, D: DatasetView + Sync = RdfDataset> {
     /// the operator that owns the expression — which is what makes the ledger's fuel
     /// column sum to the evidence's fuel total exactly.
     pub(crate) ledger_node: crate::plan::NodeId,
-    /// Whether the current node's own committed-output rows/cells ARE
-    /// [`Self::ledger_node`]'s true output for this evaluation, and should therefore be
-    /// added to its ledger `rows`/`cells` columns.
-    ///
-    /// `true` for every ordinary (non-substituted) plan node — a real node's own output
-    /// always is its own true output — and moves together with [`Self::ledger_node`] in
-    /// [`Self::enter_node`]/[`Self::leave_node`], staying put whenever the cursor does.
-    /// Inside a `LATERAL` right operand's per-row substituted copy it can be `false`: a
-    /// Values-Insertion wrapper's own children (the leaf's unconstrained re-scan, the
-    /// one-row `VALUES` table) still charge [`Self::ledger_node`]'s FUEL — that work
-    /// really happened and has nowhere else to go — but only the node
-    /// [`crate::expr::SubstitutionSource::counts_rows`] marks as `true` (the wrapper
-    /// itself, or a plain unwrapped copy) may add to its row/cell columns. Without this
-    /// split, `LATERAL`'s RHS `rows` becomes a composite of three different nodes'
-    /// outputs printed beside an estimate that predicts only one of them — see
-    /// [`crate::expr::SubstitutionSource`]'s doc.
-    pub(crate) ledger_counts_rows: bool,
+    /// What holds at the current node besides its ids, in one byte, because this context sits
+    /// in the frame of each nested evaluation.
+    node_facts: NodeFacts,
     /// What the relations this execution invoked attested about the indexes behind them
     /// — see [`crate::witness`] for the record and why it is a set-and-count ledger.
     ///
@@ -1139,13 +1125,57 @@ impl<D: DatasetView + Sync> core::fmt::Debug for EvalCtx<'_, D> {
     }
 }
 
+/// What holds at the node being evaluated besides its ids: one byte of independent facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NodeFacts(u8);
+
+impl NodeFacts {
+    /// Whether the current node's own committed-output rows/cells ARE
+    /// [`EvalCtx::ledger_node`]'s true output for this evaluation, and should therefore be
+    /// added to its ledger `rows`/`cells` columns.
+    ///
+    /// `true` for every ordinary (non-substituted) plan node — a real node's own output
+    /// always is its own true output — and moves together with [`EvalCtx::ledger_node`] in
+    /// [`EvalCtx::enter_node`]/[`EvalCtx::leave_node`], staying put whenever the cursor does.
+    /// Inside a `LATERAL` right operand's per-row substituted copy it can be `false`: a
+    /// Values-Insertion wrapper's own children (the leaf's unconstrained re-scan, the
+    /// one-row `VALUES` table) still charge [`EvalCtx::ledger_node`]'s FUEL — that work
+    /// really happened and has nowhere else to go — but only the node
+    /// [`crate::expr::SubstitutionSource::counts_rows`] marks as `true` (the wrapper
+    /// itself, or a plain unwrapped copy) may add to its row/cell columns. Without this
+    /// split, `LATERAL`'s RHS `rows` becomes a composite of three different nodes'
+    /// outputs printed beside an estimate that predicts only one of them — see
+    /// [`crate::expr::SubstitutionSource`]'s doc.
+    const COUNTS_ROWS: u8 = 1;
+    /// Whether an operator above the node being evaluated, or that node for its operand,
+    /// selects rows by position
+    /// ([`crate::governor::soundness::ChildEdge::selects_by_position`]). Rows that are not
+    /// the first ones prove nothing there.
+    ///
+    /// Each node adds its own edge in [`EvalCtx::enter_node`], so a substituted copy and a
+    /// slice of a subquery count like any other node, at a constant cost for each. A fork
+    /// copies it. A function body starts without it: it is another query, and like an
+    /// `EXISTS` body it passes on no rows once it is cut short.
+    const SELECTED: u8 = 2;
+    /// An ordinary plan node with no selection above it.
+    const ORDINARY: Self = Self(Self::COUNTS_ROWS);
+
+    const fn has(self, fact: u8) -> bool {
+        self.0 & fact != 0
+    }
+
+    const fn set(&mut self, fact: u8, holds: bool) {
+        self.0 = if holds { self.0 | fact } else { self.0 & !fact };
+    }
+}
+
 /// The cursors [`EvalCtx::enter_node`] saves and [`EvalCtx::leave_node`] restores: the
-/// node the installed pushdown reads its ceiling at, the ledger node, and whether the
-/// current node's committed rows count as that ledger node's.
+/// node the installed pushdown reads its ceiling at, the ledger node, and the facts of the
+/// current node.
 pub(crate) type NodeCursors = (
     Option<(crate::plan::TreeKey, crate::plan::NodeId)>,
     crate::plan::NodeId,
-    bool,
+    NodeFacts,
 );
 
 /// RAII guard returned by [`EvalCtx::enter_substituted_exists`] and the temporary
@@ -1606,7 +1636,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             cap_at: None,
             ledger: None,
             ledger_node: crate::plan::NodeId::ROOT,
-            ledger_counts_rows: true,
+            node_facts: NodeFacts::ORDINARY,
             witness: RelationWitness::default(),
             // A directly-built context is not a governed entry: it has no outcome type
             // carrying a witness, so it refuses an incomplete relation rather than
@@ -1973,7 +2003,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     ) -> Self {
         self.ledger = Some(ledger.into());
         self.ledger_node = crate::plan::NodeId::ROOT;
-        self.ledger_counts_rows = true;
+        self.node_facts.set(NodeFacts::COUNTS_ROWS, true);
         self
     }
 
@@ -2031,7 +2061,12 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     /// resolves to a node of the plan the ledger was built for — see
     /// [`Self::resolve_ledger_ordinal`].
     pub(crate) fn enter_node(&mut self, pattern: &GraphPattern) -> NodeCursors {
-        let restore = (self.cap_at, self.ledger_node, self.ledger_counts_rows);
+        let restore = (self.cap_at, self.ledger_node, self.node_facts);
+        if matches!(pattern, GraphPattern::Slice { .. })
+            && crate::governor::soundness::child_edge(pattern, 0).selects_by_position
+        {
+            self.set_under_positional_selection(true);
+        }
         self.cap_at = self
             .cap_pushdown
             .as_ref()
@@ -2040,7 +2075,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             self.resolve_ledger_ordinal(std::ptr::from_ref(pattern) as usize)
         {
             self.ledger_node = ordinal;
-            self.ledger_counts_rows = counts_rows;
+            self.node_facts.set(NodeFacts::COUNTS_ROWS, counts_rows);
         }
         restore
     }
@@ -2133,7 +2168,17 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     pub(crate) const fn leave_node(&mut self, restore: NodeCursors) {
         self.cap_at = restore.0;
         self.ledger_node = restore.1;
-        self.ledger_counts_rows = restore.2;
+        self.node_facts = restore.2;
+    }
+
+    /// Whether rows that are not the first ones prove nothing above the current node
+    /// ([`NodeFacts::SELECTED`]).
+    pub(crate) const fn under_positional_selection(&self) -> bool {
+        self.node_facts.has(NodeFacts::SELECTED)
+    }
+
+    const fn set_under_positional_selection(&mut self, selected: bool) {
+        self.node_facts.set(NodeFacts::SELECTED, selected);
     }
 
     /// Install `tree` as the tree this context evaluates: its node ids, its `EXISTS`
@@ -2779,12 +2824,12 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
         }
         // The LEDGER'S per-node cell column only takes an observation from the node
         // whose own output is the wrapped node's true output — see
-        // [`Self::ledger_counts_rows`] — but the GOVERNOR'S real ceiling still sees every
+        // [`NodeFacts::COUNTS_ROWS`] — but the GOVERNOR'S real ceiling still sees every
         // observation regardless: a Values-Insertion scaffolding node genuinely
         // materializes the bag it reports, and the ceiling that bounds peak memory must
         // not blind itself to a real allocation just because the ledger declines to
         // print it against this node.
-        if self.ledger_counts_rows
+        if self.node_facts.has(NodeFacts::COUNTS_ROWS)
             && let Some(ledger) = self.ledger.as_ref()
         {
             ledger.record_cells(self.ledger_node, cells);
@@ -2899,7 +2944,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     }
 
     /// Record `count` committed output rows against the current node's ledger line only when
-    /// [`Self::ledger_counts_rows`] says this node's own output is the ledger node's true
+    /// [`NodeFacts::COUNTS_ROWS`] says this node's own output is the ledger node's true
     /// output.
     ///
     /// The split matters for a `LATERAL` right operand's Values-Insertion scaffolding: the
@@ -2912,7 +2957,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     /// [`crate::expr::SubstitutionSource`]'s doc.
     #[inline]
     fn note_rows(&self, count: usize) {
-        if self.ledger_counts_rows
+        if self.node_facts.has(NodeFacts::COUNTS_ROWS)
             && let Some(ledger) = self.ledger.as_ref()
         {
             ledger.record_rows(self.ledger_node, count as u64);
@@ -3250,7 +3295,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             cap_at: self.cap_at,
             ledger: self.ledger.clone(),
             ledger_node: self.ledger_node,
-            ledger_counts_rows: self.ledger_counts_rows,
+            node_facts: self.node_facts,
             // EMPTY, then merged back by the join site that collected this child's rows:
             // the fork/merge pair is what keeps the record lock-free (see the field's own
             // doc and [`RelationWitness::merge`]). Cloning the parent's would double-count
@@ -3602,7 +3647,11 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
             // node a reader of the ledger can act on.
             ledger: self.ledger.clone(),
             ledger_node: self.ledger_node,
-            ledger_counts_rows: self.ledger_counts_rows,
+            node_facts: {
+                let mut facts = self.node_facts;
+                facts.set(NodeFacts::SELECTED, false);
+                facts
+            },
             // EMPTY and merged back by `crate::user_fn::eval_user_function` alongside the
             // other child state that must survive the return boundary: a function body is
             // SPARQL like any other and can invoke a relation, so its attestations belong
@@ -3924,11 +3973,24 @@ struct ApplicationStream<I: ViewTermId> {
     child_rows: usize,
     emitted: usize,
     ceiling: Option<usize>,
+    /// [`EvalCtx::under_positional_selection`] at the application, for its right operand:
+    /// the context of a left operand that is still open can have a slice of its own.
+    selected: bool,
 }
 
 struct ApplicationBody {
     target: usize,
     child: Option<crate::binop::LateralPending>,
+    /// What [`EvalCtx::under_positional_selection`] was before this body.
+    selected: Option<bool>,
+}
+
+impl ApplicationBody {
+    fn leave_selection<D: DatasetView + Sync>(&mut self, ctx: &mut EvalCtx<'_, D>) {
+        if let Some(selected) = self.selected.take() {
+            ctx.set_under_positional_selection(selected);
+        }
+    }
 }
 
 impl<D: DatasetView + Sync> ResidentAbort<D> for Box<ApplicationBody> {
@@ -3936,6 +3998,7 @@ impl<D: DatasetView + Sync> ResidentAbort<D> for Box<ApplicationBody> {
         if let Some(child) = &mut self.child {
             child.abort(ctx);
         }
+        self.leave_selection(ctx);
     }
 }
 
@@ -5687,6 +5750,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         ApplicationBody {
                             target,
                             child: None,
+                            selected: None,
                         },
                         &ctx.growth,
                         "streamed application body",
@@ -5699,6 +5763,15 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     let StreamKind::Application(application) = &mut consumer.kind else {
                         unreachable!("validated application target");
                     };
+                    let above = pending.ctx.under_positional_selection();
+                    pending
+                        .child
+                        .as_mut()
+                        .expect("armed application body")
+                        .selected = Some(above);
+                    pending
+                        .ctx
+                        .set_under_positional_selection(application.selected);
                     let drivers = application
                         .drivers
                         .as_ref()
@@ -5868,6 +5941,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         child_rows: 0,
                         emitted: 0,
                         ceiling: ctx.row_ceiling(),
+                        selected: ctx.under_positional_selection(),
                     }),
                     left.as_ref(),
                     true,
@@ -8661,6 +8735,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     .take()
                     .expect("entered application body")
                     .finish(completed, runner.ctx);
+                state.leave_selection(runner.ctx);
                 let event = (|| {
                     let GraphPattern::Apply { policy, .. } = node else {
                         return Err(EvalError::internal("application body lost its policy"));
@@ -12955,7 +13030,7 @@ mod tests {
         let mut shapes = ShapeRegistry::new();
         shapes.register("root join", Arc::new(RootJoin));
         let mut ctx = EvalCtx::new(&*dataset).with_shapes(&shapes);
-        let original = (ctx.cap_at, ctx.ledger_node, ctx.ledger_counts_rows);
+        let original = (ctx.cap_at, ctx.ledger_node, ctx.node_facts);
         for unwind in [true, false] {
             let called = std::cell::Cell::new(false);
             let mut consume = |rows: &SolutionSeq<_>, ctx: &mut EvalCtx<'_, _>| {
@@ -12984,10 +13059,7 @@ mod tests {
                 ));
             }
             assert!(ctx.cap_pushdown.is_none());
-            assert_eq!(
-                (ctx.cap_at, ctx.ledger_node, ctx.ledger_counts_rows),
-                original
-            );
+            assert_eq!((ctx.cap_at, ctx.ledger_node, ctx.node_facts), original);
             assert!(
                 ctx.evidence_search
                     .as_ref()
@@ -13080,12 +13152,12 @@ mod tests {
         let mut shapes = ShapeRegistry::new();
         shapes.register("panic in copied join", Arc::new(PanicJoin));
         let mut ctx = EvalCtx::new(&dataset).with_shapes(&shapes);
-        let original_ledger = (ctx.ledger_node, ctx.ledger_counts_rows);
+        let original_ledger = (ctx.ledger_node, ctx.node_facts);
         let error = eval(&pattern, &mut ctx).expect_err("host panic is contained");
         assert!(error.to_string().contains("physical shape"), "{error}");
         assert!(ctx.cap_pushdown.is_none());
         assert!(ctx.cap_at.is_none());
-        assert_eq!((ctx.ledger_node, ctx.ledger_counts_rows), original_ledger);
+        assert_eq!((ctx.ledger_node, ctx.node_facts), original_ledger);
         assert!(ctx.correlated_node_maps.last().is_none());
         assert!(ctx.deferred_exists.is_none());
         assert!(ctx.active_copied_pattern.is_none());

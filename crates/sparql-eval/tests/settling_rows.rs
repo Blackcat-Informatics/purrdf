@@ -93,7 +93,7 @@ fn run<D: DatasetView<ReadError = Infallible> + Sync>(
 fn answer<D: DatasetView<ReadError = Infallible> + Sync>(view: &D, query: &str) -> SparqlResult {
     match run(view, query, &QueryGovernors::UNBOUNDED) {
         GovernedOutcome::Complete { result, .. } => result,
-        other @ GovernedOutcome::BudgetExhausted(_) => panic!("{query}: {other:?}"),
+        GovernedOutcome::BudgetExhausted(_) => panic!("{query}: another outcome"),
     }
 }
 
@@ -103,7 +103,7 @@ fn rows<D: DatasetView<ReadError = Infallible> + Sync>(
 ) -> Vec<Vec<Option<TermValue>>> {
     match answer(view, query) {
         SparqlResult::Solutions { rows, .. } => rows,
-        other => panic!("{query}: {other:?}"),
+        _ => panic!("{query}: another outcome"),
     }
 }
 
@@ -113,7 +113,7 @@ fn agrees<D: DatasetView<ReadError = Infallible> + Sync>(view: &D) {
         let all = rows(view, &format!("SELECT * WHERE {{ {pattern} }}"));
         match answer(view, &format!("ASK {{ {pattern} }}")) {
             SparqlResult::Boolean(found) => assert_eq!(found, !all.is_empty(), "{pattern}"),
-            other => panic!("{pattern}: {other:?}"),
+            _ => panic!("{pattern}: another outcome"),
         }
         for (offset, limit) in [(0, 1), (0, 7), (3, 2), (0, 1000)] {
             let expected: Vec<_> = all.iter().skip(offset).take(limit).cloned().collect();
@@ -204,7 +204,7 @@ fn the_work_of_a_settled_query_does_not_follow_the_dataset() {
         let cells = QueryGovernors::UNBOUNDED.with_max_intermediate_cells(work[1]);
         match run(&*large, query, &cells).evidence().tripped {
             None | Some(TrippedGovernor::Refused { .. }) => {}
-            Some(other) => panic!("{query}: {other:?}"),
+            Some(_) => panic!("{query}: another governor"),
         }
     }
     let unsettled = "ASK { ?s ?p ?o FILTER(isLiteral(?s)) }";
@@ -231,12 +231,9 @@ fn rows_after_the_settling_one_are_not_read() {
     };
     run(&format!("SELECT * {LATE_ERROR}")).expect_err("the whole pattern meets the error");
     let found = run(&format!("ASK {LATE_ERROR}")).expect("an answer");
-    assert!(matches!(found, SparqlResult::Boolean(true)), "{found:?}");
+    assert!(matches!(found, SparqlResult::Boolean(true)));
     let first = run(&format!("SELECT * {LATE_ERROR} LIMIT 1")).expect("an answer");
-    assert!(
-        matches!(&first, SparqlResult::Solutions { rows, .. } if rows.len() == 1),
-        "{first:?}"
-    );
+    assert!(matches!(&first, SparqlResult::Solutions { rows, .. } if rows.len() == 1));
 }
 
 /// A driving row with many matches does not add to the work of a query that its first match
@@ -303,11 +300,11 @@ fn a_ceiling_keeps_the_rows_that_were_found() {
             PartialAnswers::Certain(answers) => match answers.result() {
                 SparqlResult::Solutions { rows, .. } => rows.clone(),
                 SparqlResult::Boolean(true) => vec![Vec::new()],
-                other => panic!("{query}: {other:?}"),
+                _ => panic!("{query}: another outcome"),
             },
             _ => Vec::new(),
         },
-        other @ GovernedOutcome::Complete { .. } => panic!("{query}: {other:?}"),
+        GovernedOutcome::Complete { .. } => panic!("{query}: another outcome"),
     };
     let all = rows(&*dataset, "SELECT * WHERE { ?s ?p ?o }");
     let query = "SELECT * WHERE { ?s ?p ?o } LIMIT 1000";
@@ -357,7 +354,7 @@ fn a_nested_limit_of_no_rows_raises_its_errors() {
         match run(valid).expect(form) {
             SparqlResult::Boolean(answer) => assert_eq!(answer, found, "{form}"),
             SparqlResult::Solutions { rows, .. } => assert_eq!(!rows.is_empty(), found, "{form}"),
-            other @ SparqlResult::Graph(_) => panic!("{form}: {other:?}"),
+            SparqlResult::Graph(_) => panic!("{form}: another outcome"),
         }
     }
 }
@@ -385,7 +382,7 @@ fn certified_prefix(outcome: &GovernedOutcome) -> Option<&Vec<Vec<Option<TermVal
         PartialAnswers::Certain(answers) if answers.is_positional_prefix() => {
             match answers.result() {
                 SparqlResult::Solutions { rows, .. } => Some(rows),
-                other => panic!("{other:?}"),
+                _ => panic!("a select gives solutions"),
             }
         }
         _ => None,
@@ -437,23 +434,78 @@ fn a_union_certifies_no_row_that_a_limit_took_from_a_partial_arm() {
 }
 
 /// A property path that a stop cuts short inside its node scan, or inside a step that sorts
-/// what it finds, can miss rows between the ones it has. It still certifies those as rows of
-/// the answer, and neither it nor an operator above it certifies them as the first ones.
+/// what it finds, can miss rows between the ones it has. Nothing certifies those as the first
+/// rows. Without a selection by position above, the path certifies them as rows of the answer.
+/// Below a `LIMIT` or an `OFFSET` it ends before them, and the first rows stay certified.
 #[test]
 fn a_path_cut_short_certifies_no_row_after_a_missing_one() {
     let dataset = dataset(40);
     let name = "<http://example.org/name>";
-    let mut kept = 0;
-    for pattern in [
-        format!("{{ ?s {name}? ?s }}"),
-        format!("{{ ?s {name}* ?n }}"),
-        format!("{{ ?s !{name} ?n }}"),
-        format!("{{ {{ ?s {name}? ?s }} UNION {{ ?s <http://example.org/none> ?o }} }} LIMIT 10"),
-        format!("{{ GRAPH <http://example.org/graph> {{ ?s {name}? ?s }} }}"),
+    let none = "{ ?s <http://example.org/none> ?o }";
+    let graph = "GRAPH <http://example.org/graph>";
+    let loops = format!("?s {name}? ?s");
+    // The nodes that an object reaches forward have later identifiers than those it reaches
+    // backward, which are read second.
+    let pairs = format!("?s ({name}|^<http://example.org/value>)* ?o");
+    let none_either_way = "<http://example.org/none>|^<http://example.org/none>";
+    let others = format!("?s !({none_either_way}) ?o");
+    let limited = |path: &str, rows: u32| format!("{{ SELECT * {{ {path} }} LIMIT {rows} }}");
+    let skipped = format!("{{ SELECT * {{ {loops} }} OFFSET 1 LIMIT 3 }}");
+    for (case, selected, pattern) in [
+        ("loops", false, format!("{{ {loops} }}")),
+        ("pairs", false, format!("{{ {pairs} }}")),
+        ("negated set", false, format!("{{ {others} }}")),
+        ("graph", false, format!("{{ {graph} {{ {loops} }} }}")),
+        ("union", false, format!("{{ {{ {loops} }} UNION {none} }}")),
+        ("root limit", true, format!("{{ {pairs} }} LIMIT 1000")),
+        (
+            "root limit, union",
+            true,
+            format!("{{ {{ {loops} }} UNION {none} }} LIMIT 10"),
+        ),
+        (
+            "root limit, whole first arm",
+            true,
+            format!("{{ {{ ?s <http://example.org/value> ?o }} UNION {{ {pairs} }} }} LIMIT 1000"),
+        ),
+        (
+            "limited arm, loops",
+            true,
+            format!("{{ {} UNION {none} }} LIMIT 3", limited(&loops, 3)),
+        ),
+        (
+            "limited arm, pairs",
+            true,
+            format!("{{ {} UNION {none} }} LIMIT 30", limited(&pairs, 30)),
+        ),
+        (
+            "limited arm, negated set",
+            true,
+            format!("{{ {} UNION {none} }} LIMIT 30", limited(&others, 30)),
+        ),
+        (
+            "limited arm, offset",
+            true,
+            format!("{{ {skipped} UNION {none} }} LIMIT 3"),
+        ),
+        (
+            "limited arm, graph",
+            true,
+            format!(
+                "{{ {graph} {{ {} UNION {none} }} }} LIMIT 3",
+                limited(&loops, 3)
+            ),
+        ),
+        (
+            "limited second arm",
+            true,
+            format!("{{ {none} UNION {} }} LIMIT 3", limited(&loops, 3)),
+        ),
     ] {
         let query = format!("SELECT * {pattern}");
         let whole = rows(&*dataset, &query);
-        for after in 0..120 {
+        let (mut kept, mut completed) = (0, false);
+        for after in 0..1000 {
             let signal = StopAfter {
                 after,
                 polls: AtomicUsize::new(0),
@@ -463,25 +515,46 @@ fn a_path_cut_short_certifies_no_row_after_a_missing_one() {
                 QueryGovernors::UNBOUNDED.with_fuel(after as u64),
             ] {
                 let outcome = run(&*dataset, &query, &governors);
+                completed |= outcome.is_complete();
                 if let Some(prefix) = certified_prefix(&outcome) {
                     assert!(
                         whole.starts_with(prefix),
-                        "a certified prefix is a prefix of the answer"
+                        "{case}: a certified prefix is a prefix of the answer"
                     );
-                } else if let GovernedOutcome::BudgetExhausted(exhausted) = &outcome
-                    && let PartialAnswers::Certain(answers) = &exhausted.partial
-                    && let SparqlResult::Solutions { rows, .. } = answers.result()
-                {
-                    assert!(
-                        rows.iter().all(|row| whole.contains(row)),
-                        "{query} at {after}"
-                    );
-                    kept += rows.len();
+                    kept += prefix.len();
+                } else if let GovernedOutcome::BudgetExhausted(exhausted) = &outcome {
+                    assert!(!selected, "{case}: the first rows stay certified");
+                    if let PartialAnswers::Certain(answers) = &exhausted.partial
+                        && let SparqlResult::Solutions { rows, .. } = answers.result()
+                    {
+                        assert!(
+                            rows.iter().all(|row| whole.contains(row)),
+                            "{case}: a certified row is in the answer"
+                        );
+                        kept += rows.len();
+                    }
                 }
             }
         }
+        assert!(completed, "{case}: the stops cover the evaluation");
+        assert!(kept > 0, "{case}: the rows found before a stop are kept");
     }
-    assert!(kept > 0, "the rows found before a stop are kept");
+    // A single start is cut inside its one walk, so only a claim about a bag keeps its rows.
+    let query = format!("SELECT * {{ <http://example.org/s0> ({name}|!{name})* ?o }}");
+    let whole = rows(&*dataset, &query);
+    let found = (0..40).any(|fuel| {
+        let outcome = run(
+            &*dataset,
+            &query,
+            &QueryGovernors::UNBOUNDED.with_fuel(fuel),
+        );
+        matches!(&outcome, GovernedOutcome::BudgetExhausted(exhausted)
+            if matches!(&exhausted.partial, PartialAnswers::Certain(answers)
+                if !answers.is_positional_prefix()
+                    && matches!(answers.result(), SparqlResult::Solutions { rows, .. }
+                        if !rows.is_empty() && rows.iter().all(|row| whole.contains(row)))))
+    });
+    assert!(found, "the rows of a walk from one start are kept");
 }
 
 /// A closing `LIMIT` needs no higher live-byte ceiling than its whole pattern does, and a
@@ -505,7 +578,7 @@ fn a_closing_limit_does_not_raise_the_live_byte_ceiling() {
             let outcome = run(&*dataset, &limited, &governors);
             assert!(outcome.is_complete() || !needed, "{limited} {ceiling}");
             if let Some(found) = certified_prefix(&outcome) {
-                assert!(all.starts_with(found), "{limited} {ceiling}: {found:?}");
+                assert!(all.starts_with(found), "{limited} {ceiling}");
             }
             completed |= needed;
         }
