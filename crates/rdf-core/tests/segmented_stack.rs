@@ -43,6 +43,8 @@ impl SegmentedProvider for Drift {
 #[derive(Debug)]
 struct HeaderProbe {
     bytes: SegmentedBytes,
+    /// First byte of the page fences, the last section of the block data.
+    fences: u64,
     headers: Arc<AtomicUsize>,
 }
 
@@ -54,9 +56,11 @@ impl SegmentedProvider for HeaderProbe {
         self.bytes.byte_len()
     }
     fn read_at(&self, position: u64, output: &mut [u8]) -> Result<(), SegmentedError> {
-        if output.len() == 512 {
-            assert_eq!(position, 0, "publication read a non-header block");
+        if position == 0 {
+            assert_eq!(output.len(), 512, "the header is one fixed read");
             self.headers.fetch_add(1, Ordering::Relaxed);
+        } else if position == self.fences {
+            assert_eq!(output.len() % 512, 0, "fences are whole blocks");
         } else {
             assert_eq!(
                 output.len(),
@@ -87,6 +91,8 @@ fn layer(index: usize, terms: usize, headers: &Arc<AtomicUsize>) -> Arc<Segmente
         SegmentedLayer::new(
             Arc::new(HeaderProbe {
                 bytes: image.provider(),
+                // The fence descriptor is the last field of the header.
+                fences: purrdf_core::bytes::read_u64_le(image.bytes(), 481).unwrap() * 512,
                 headers: Arc::clone(headers),
             }),
             image.receipt().clone(),

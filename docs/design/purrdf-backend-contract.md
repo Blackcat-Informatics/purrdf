@@ -860,8 +860,8 @@ dictionary, copy removals, or read encoded row blocks.
 
 Publishing a replacement descriptor list authenticates every successor header
 under one cumulative read operation before changing the current list. Opening a
-query also authenticates every source header, including empty sources, without
-loading their dictionaries or row tables. This route differs from decoding a
+query also authenticates every source header and its page fences, including empty
+sources, without loading their dictionaries or row tables. This route differs from decoding a
 whole-load pack: selective reads fetch authenticated blocks through the shared
 cache as needed. All sources share the same byte, cache, request and pin limits,
 admitted working storage, and first typed failure. Resident head and metadata

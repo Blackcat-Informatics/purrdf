@@ -69,6 +69,17 @@ fn surface(snapshot: &SegmentedStackSnapshot) -> BTreeSet<(u8, QuadValues)> {
     result
 }
 
+/// The same six changes in 32 times the statements. The cost of a cold lookup is
+/// constant, so what grows is the share of pages that the block cache no longer
+/// holds, and the page fences that opening reads. Both grow far less than the
+/// population and stay inside a fixed budget for each statement.
+fn assert_reads_follow_changes(count: usize, requests: [usize; 2], io: [u64; 2]) {
+    assert!(requests[1] < requests[0] * 6, "{requests:?}");
+    assert!(io[1] < io[0] * 6, "{io:?}");
+    assert!(requests[1] < 4 * count, "{requests:?}");
+    assert!(io[1] < 320 * count as u64, "{io:?}");
+}
+
 fn sealed(dataset: &RdfDataset) -> Arc<purrdf_core::SegmentedLayer> {
     sealed_where(dataset, |_| true)
 }
@@ -284,9 +295,13 @@ fn multiple_output_regrouping_and_lazy_prefix_compaction_follow_only_changed_key
         "multi-output regrouping (population, work, requests, bytes, lazy prefix): {measurements:?}"
     );
     // The largest population is 32 times the smallest. The digest walk grows with
-    // it in part, but the reads as a whole stay well below that growth.
-    assert!(measurements[2].2 < measurements[0].2 * 5);
-    assert!(measurements[2].3 < measurements[0].3 * 4);
+    // it in part, but the reads grow by less than half of that, and the largest
+    // population stays inside a fixed budget for each statement.
+    let (count, _, requests, io, _) = measurements[2];
+    assert!(requests < measurements[0].2 * 16);
+    assert!(io < measurements[0].3 * 10);
+    assert!(requests < 16 * count);
+    assert!(io < 1000 * count as u64);
 }
 
 #[test]
@@ -604,8 +619,11 @@ fn changed_sealed_replacements_and_compaction_skip_retained_physical_rows() {
     for group in measurements.as_chunks::<3>().0 {
         assert!(group[2].2.directory.ranges < group[0].2.directory.ranges * 4);
         assert!(group[2].2.directory.members < group[0].2.directory.members * 4);
-        assert!(group[2].3 < group[0].3 * 4);
-        assert!(group[2].4 < group[0].4 * 4);
+        assert_reads_follow_changes(
+            group[2].1,
+            [group[0].3, group[2].3],
+            [group[0].4, group[2].4],
+        );
     }
 }
 
@@ -713,8 +731,11 @@ fn changed_full_compaction_folds_large_layers_and_heads_without_a_source_walk() 
     eprintln!("changed full compaction work: {measurements:?}");
     for group in measurements.as_chunks::<3>().0 {
         assert!(group[2].2.directory.ranges < group[0].2.directory.ranges * 4);
-        assert!(group[2].3 < group[0].3 * 4);
-        assert!(group[2].4 < group[0].4 * 4);
+        assert_reads_follow_changes(
+            group[2].1,
+            [group[0].3, group[2].3],
+            [group[0].4, group[2].4],
+        );
     }
 }
 
@@ -812,8 +833,10 @@ fn changed_prefix_compaction_retains_a_large_suffix_and_its_next_update() {
         measurements.push((count, work, requests, io));
     }
     eprintln!("changed prefix compaction work: {measurements:?}");
-    assert!(measurements[2].2 < measurements[0].2 * 4);
-    assert!(measurements[2].3 < measurements[0].3 * 4);
+    let [small, _, large] = &measurements[..] else {
+        panic!("three populations");
+    };
+    assert_reads_follow_changes(large.0, [small.2, large.2], [small.3, large.3]);
 }
 
 #[test]

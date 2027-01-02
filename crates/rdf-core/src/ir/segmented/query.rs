@@ -105,18 +105,29 @@ impl SegmentedStackSnapshot {
         limits: SegmentedReadLimits,
     ) -> Result<SegmentedStackQuery<'_>, SegmentedError> {
         let operation = SegmentedOperation::new(limits)?;
-        self.query_with_operation(operation)
+        self.query_with_operation(operation, &[])
     }
 
+    /// Open beside queries of the same operation, whose page fences serve any
+    /// source that they have in common.
     fn query_with_operation(
         &self,
         operation: SegmentedOperation,
+        beside: &[&SegmentedStackQuery<'_>],
     ) -> Result<SegmentedStackQuery<'_>, SegmentedError> {
         let mut storage = QueryStorage::new(&operation)?;
         let mut sessions = Vec::new();
         storage.run(|memory| memory.reserve(&mut sessions, self.layers.len()))?;
         for layer in self.layers.iter() {
-            sessions.push(operation.open(Arc::clone(&layer.provider), &layer.receipt)?);
+            let session = operation.open_beside(
+                Arc::clone(&layer.provider),
+                &layer.receipt,
+                beside
+                    .iter()
+                    .flat_map(|query| &query.sessions)
+                    .chain(&sessions),
+            )?;
+            sessions.push(session);
         }
         let identities = Identities {
             representatives: Vec::new(),

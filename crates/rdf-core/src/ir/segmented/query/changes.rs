@@ -789,7 +789,7 @@ impl<'snapshot> SegmentedStackQuery<'snapshot> {
         let before = previous
             .0
             .snapshot
-            .query_with_operation(self.operation.clone())?;
+            .query_with_operation(self.operation.clone(), &[self])?;
         let mut candidates = Candidates::new(&self.operation)?;
         let mut regrouped = false;
         let compacted = if self.sessions.is_empty() {
@@ -830,7 +830,7 @@ impl<'snapshot> SegmentedStackQuery<'snapshot> {
         } else {
             let candidate_before = baseline
                 .snapshot
-                .query_with_operation(self.operation.clone())?;
+                .query_with_operation(self.operation.clone(), &[self, &before])?;
             let same_layers = baseline.snapshot.layers.len() == self.snapshot.layers.len()
                 && baseline
                     .snapshot

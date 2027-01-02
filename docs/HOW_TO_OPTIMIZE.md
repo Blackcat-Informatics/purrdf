@@ -55,7 +55,9 @@ where an entry says so. The per-package pages name the exact entry points.
   terms and allocate nothing. Pack construction shares the dictionary’s term ids
   across sections. Canonical labelling shares incidence rows and moves only
   touched members during refinement. A fold of a single triple with leaf
-  components needs no traversal allocation for a small answer. Segmented
+  components needs no traversal allocation for a small answer. A term lookup in a
+  segmented image reads one page of a hash index and one dictionary page for an IRI, and
+  more for a literal or a triple term, whose parts are looked up first. Segmented
   visibility checks stop translating a row as soon as one of its terms is
   absent from the removal dictionary, and a stack query remembers term addresses
   and reifier declarations for each source. Composite views allocate traversal

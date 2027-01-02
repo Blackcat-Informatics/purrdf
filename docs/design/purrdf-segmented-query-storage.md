@@ -21,10 +21,12 @@ compression; the remaining bits give the encoded length, with zero padding to
 the physical block boundary. The count and decoded-key-byte fields stay outside
 the compressed payload.
 
-The lexical-order reverse index stores only eight-byte identifiers into this dictionary.
-Its blocks fill their physical eight-byte identifier slots independently of the
-dictionary record-count ceiling and carry no lexical payload or decoded text
-arena. Their populations and block counts may differ from dictionary blocks.
+A second structure maps a term to its identifier. In format version 10 it is the
+[term index](#term-index-and-page-fences), a hash table. In versions 7 to 9 it is
+a reverse index that stores only eight-byte identifiers in the order of their
+terms. Its blocks fill their physical slots independently of the
+dictionary record-count ceiling. Both carry no lexical payload or decoded text
+arena. Their block counts may differ from dictionary blocks.
 An encoded key too large for an ordinary block is stored once across authenticated
 overflow pages. Its forward-dictionary page contains a single identifier and a
 span descriptor; it carries no copy of the key. Overflow pages have a five-byte
@@ -32,13 +34,14 @@ kind/length header and canonical zero padding. The physical block size remains
 the caller's choice. Full certification checks each span, its reconstructed RDF
 value and exact contiguous coverage of the overflow section.
 
-Selective term lookup uses authenticated stored ID ranges;
-opening still loads no dictionary directory or term map. Full-population
-blocks retain their direct first-probe lookup. Data profile 6 refuses older
-profiles; regenerate their images from the original RDF input.
+Selective term lookup in format version 10 is routed by the
+[term index](#term-index-and-page-fences). In versions 7 to 9 it uses
+authenticated stored ID ranges, and full-population blocks keep their direct
+first-probe lookup. Opening loads no term map in any version.
+Images before version 7 are refused; regenerate them from the original RDF input.
 
-Reverse lookup compares the referenced dictionary keys through the same admitted
-reader as forward lookup. A held reverse-index block may leave the payload cache
+Lookup by value compares the referenced dictionary keys through the same admitted
+reader as lookup by identifier. A held index block may leave the payload cache
 while its original reservation remains charged until the last internal owner
 drops. This allows a one-slot cache to read the dictionary during lookup without
 evicting an escaped lexical term guard or hiding its live bytes.
@@ -100,14 +103,114 @@ reifier and annotation probes use the subject-sorted stream. The statement-layer
 consumer can stop the traversal before another row is translated, so an
 ordinary positive LIMIT need not intern every reifier in the image.
 
+## Term index and page fences
+
+The writer emits format version 10 (`PURRSEG10`). Its magic is nine bytes, so
+every header field after it starts one byte later than in versions 7 to 9. The
+version replaces the reverse index of version 9 with a term index and adds a
+fence section. Versions 7, 8 and 9 stay readable. They certify, open and answer
+with the probe paths and page reads of their own layout.
+
+The term index is an open-addressed table of 16-byte slots with block kind 18. A
+slot holds an eight-byte digest and an eight-byte identifier, both little-endian.
+An empty slot is zero. The digest is the first eight bytes of the keyed BLAKE3 hash
+of the term's complete encoded key. The hash key is derived from the domain
+`purrdf-segmented-term-index/v1`. It is public: the digest selects candidates and
+is not a proof of identity.
+
+A table for `n` terms has room for `n + ceil(n / 8)` slots, rounded up to whole
+pages. Entries are placed in the order of digest, then identifier. The home slot of
+a digest is the high 64 bits of its product with the slot count. An entry takes its
+home slot, or the slot after its predecessor where that is later, and never a slot
+that the remaining entries need. The digests therefore ascend through the table,
+no run wraps around its end, and a dictionary has exactly one table.
+
+The fence section is the last section of the image. Its one header descriptor
+counts the records of two parts, and each part starts a block:
+
+| Part | Block kind | Eight-byte record | Records |
+|---|---:|---|---|
+| Index fences | 16 | Greatest digest in the table up to the end of an index page | One for each index page |
+| Dictionary fences | 17 | First identifier of a dictionary page | One for each dictionary page |
+
+Opening reads the fence section and no page of the index. It uses contiguous
+requests of at most 1 MiB, or one block where a block is larger. It authenticates
+the blocks against the certified root and keeps them outside the block cache,
+charged to the live-byte ceiling until the session drops. Sources that one stack
+query opens more than once, such as the earlier snapshot of a comparison, share
+one copy. Validating a publication authenticates headers alone. The cost of opening
+follows the number of pages. Give a session of a large image a live-byte ceiling
+and an I/O ceiling that admit its fences.
+
+A lookup by value finds the one index page that can hold its digest in the index
+fences, reads that page through the block cache, and confirms the complete key on
+the dictionary page that the matching slot names. An absent term ends at the index
+page. A lookup by identifier finds its dictionary page in the dictionary fences and
+reads that page.
+
+| Terms | Pages by value | Pages by value, absent | Pages by identifier | Opening: bytes read | Live bytes |
+|---:|---:|---:|---:|---:|---:|
+| 2,001 | 2 | 1 | 1 | 12,736 | 33,652 |
+| 20,001 | 2 | 1 | 1 | 17,056 | 38,132 |
+| 200,001 | 2 | 1 | 1 | 66,560 | 88,052 |
+| 2,000,001 | 2 | 1 | 1 | 582,688 | 604,148 |
+
+These figures are for 4096-byte pages of 32 terms and one lookup of an IRI in a new
+session. The page counts are the same for short terms, for long terms of unequal
+length and for terms that share a long path; the opening columns are those of the
+short terms. At 2,000,001 terms, version 9 reads up to 28 pages for the short
+terms and 340 for the long ones by value, and 17 by identifier, and opens with 4,640
+bytes read. The image of version 10 has about 6 percent more blocks.
+
+Opening is the price of the short lookup. Opening an image of 2,000,001 terms reads
+582,688 bytes, because the session loads every fence at that time, and most of them
+are dictionary fences. Version 9 reads 4,640 bytes there and pays in each lookup
+instead. The cost is paid once for each session. A session that is kept open
+recovers it over its lookups, and a session that serves one lookup does not.
+
+The bound of two pages holds for IRIs and blank nodes. The key of a literal holds the
+identifier of its datatype, and the key of a triple term holds the identifiers of its
+components. A lookup by value finds those identifiers first, and each of them costs a
+lookup of its own. The bound for a literal is therefore four pages. The bound for a
+triple term is two pages plus the bounds of its three components. An absent term
+whose parts are all present reads one page less. A page that several steps need is
+read once, so a triple term whose components share dictionary pages reads fewer.
+
+| Kind of term | Pages by value | Pages by value, absent | `term_value` | `resolve` |
+|---|---:|---:|---:|---:|
+| IRI | 2 | 1 | 1 | 1 |
+| Blank node | 2 | 1 | 1 | 1 |
+| Plain literal | 4 | 3 | 2 | 1 |
+| Typed literal | 4 | 3 | 2 | 1 |
+| Language-tagged literal | 4 | 3 | 2 | 1 |
+| Triple term of three IRIs | 8 | 7 | 4 | 1 |
+| Triple term of two IRIs and a typed literal | 10 | 9 | 5 | 1 |
+
+Each figure is the greatest number of pages that one lookup in a new session reads,
+and it is the same at 2,001 and at 200,001 terms. `resolve` reads the one
+dictionary page of the identifier. `term_value` also reads the pages of the datatype
+and of the components, because it returns the complete value.
+
+Two cases exceed these bounds. A term that is larger than a page is confirmed on its
+overflow pages. Two terms with equal digests need the dictionary page of both, and a
+run of equal digests that crosses an index page needs the next one. The lookup
+distinguishes such terms by their complete keys.
+
+Certification computes every digest again from the dictionary and rebuilds the
+table. It refuses an image in which any slot, empty ones included, differs, in
+which a fence disagrees with its page, or in which a section omits or adds a page.
+A lookup authenticates each page against the certified root. It then checks that
+the digests of the index page ascend from the preceding fence to its own, and that
+a slot with a matching digest names a term with that digest. A failure of either
+check is corruption and never an absent term.
+
 ## Statement posting ranges
 
-The writer emits profile 9 (`PURRSEG9`). This profile appends a statement
-posting descriptor to the padded header and a fixed-record directory after
-the overflow section. It does not
-change the dictionary, RDF row streams or source checkpoint law. Profiles
-7 and 8 stay readable and retain their original probe paths. An older
-reader does not interpret a profile 9 image as an earlier profile.
+Format versions 9 and 10 store a statement posting descriptor after the
+fields of version 8 in the padded header, and a fixed-record directory after
+the overflow section. The directory does not
+change the dictionary, RDF row streams or source checkpoint law. Versions
+7 and 8 have no directory and use their original probe paths.
 
 Each 29-byte posting contains an access-family byte, three eight-byte
 source-local term IDs and a four-byte row ordinal. Integers are little-endian.
@@ -158,7 +261,7 @@ transfer to a stack that translates or assigns identifiers across segments.
 An unseeded two-pattern basic graph pattern with fixed predicates and
 one graph scope can merge using that guarantee when the subject variable
 occurs once in each pattern and is their only shared variable.
-The operator combines asserted, reifier and annotation streams in subject
+The merge combines asserted, reifier and annotation streams in subject
 order. It bounds the probe between the first driving key and the last
 possible driver from the authenticated directory. Each stream can seek
 forward using that directory when the opposite key lies past its current
@@ -224,7 +327,7 @@ choosing rows can build two different sets with equal sums and populations.
 They remain only for content fingerprints and for agreement between two values
 the same process built.
 
-Format versions 8 (`PURRSEG8`) and 9 (`PURRSEG9`) store sparse checkpoints in a separate
+Format versions 8 (`PURRSEG8`), 9 (`PURRSEG9`) and 10 (`PURRSEG10`) store sparse checkpoints in a separate
 authenticated fixed-record stream: one 40-byte record per branch of at least
 32 members, holding the little-endian ordinal of the branch's first right-hand
 member and its node, in ascending ordinal order. A digest-prefix range of at
@@ -307,12 +410,14 @@ skipping pinned owners, and unlinks the first eligible block. Hash buckets,
 control bytes and replacement overlap are admitted through the shared physical
 table allocator; cached payloads and escaped pins keep their original grants.
 
-Authenticated dictionary reads also teach a source-qualified page-range index.
+In an image without page fences, authenticated dictionary reads also teach a
+source-qualified page-range index.
 It retains only bounds learned from actual reads, without lexical bytes or payload
 pins. Those bounds survive payload eviction, so reloading a known page does not
 repeat its fence search. Cold searches use nearby known ranges to narrow their
 ordinal interval. Routing metadata shares the original live-byte grant and is
-released with the operation; opening never preloads a directory or term map.
+released with the operation; opening such an image preloads no directory. An
+image with fences needs no learned ranges.
 
 ## Measured layout controls
 

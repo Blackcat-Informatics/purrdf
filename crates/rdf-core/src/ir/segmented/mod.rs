@@ -6,7 +6,8 @@
 //! This versioned representation preserves its dictionary's insertion IDs. It is
 //! independent of the eager canonical pack's ID authority. Construction and full
 //! certification are explicit resident operations; opening and reading a certified
-//! snapshot keep no whole-dictionary, block-directory or translation array.
+//! snapshot keep no whole-dictionary or translation array. An open session holds
+//! one fixed-width fence for each dictionary page and each term-index page.
 
 mod build;
 #[cfg(not(target_arch = "wasm32"))]
@@ -16,6 +17,7 @@ mod query;
 mod session;
 mod stack;
 mod statement_index;
+mod term_index;
 pub(crate) use query::SegmentedSourceVersion;
 
 pub use build::{SegmentedBuildLimits, SegmentedBuilder, SegmentedImage};
@@ -47,6 +49,9 @@ pub const SEGMENTED_SNAPSHOT_DOMAIN: Domain = Domain::new(b"purrdf-segmented-sna
 pub const SEGMENTED_BLOCK_DOMAIN: Domain = Domain::new(b"purrdf-segmented-block-v1\0");
 /// The binary authenticated-index node law.
 pub const SEGMENTED_NODE_DOMAIN: Domain = Domain::new(b"purrdf-segmented-node-v1\0");
+
+/// The context from which the digest key of the term index is derived.
+pub const SEGMENTED_TERM_INDEX_DOMAIN: Domain = Domain::new(b"purrdf-segmented-term-index/v1");
 
 /// The exact ordered provider-request evidence law.
 pub const SEGMENTED_REQUESTS_DOMAIN: Domain = Domain::new(b"purrdf-segmented-requests-v2\0");

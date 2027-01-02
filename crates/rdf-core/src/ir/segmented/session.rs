@@ -26,6 +26,7 @@ use super::{SegmentedError, SegmentedProvider, SegmentedReceipt, SegmentedSnapsh
 mod cache;
 #[cfg(test)]
 mod cache_control;
+mod fences;
 mod statement_probes;
 mod statistics;
 
@@ -948,7 +949,49 @@ impl SegmentedOperation {
 
     reserve_workspace_method!(pub(super));
 
+    /// Open one source for reading: its header, then its page fences.
     pub(super) fn open(
+        &self,
+        provider: Arc<dyn SegmentedProvider>,
+        receipt: &SegmentedReceipt,
+    ) -> Result<SegmentedSession, SegmentedError> {
+        self.open_beside(provider, receipt, [])
+    }
+
+    /// Open one source beside sessions of this same operation. A session of the
+    /// same snapshot lends its authenticated fences, so they are read once.
+    pub(super) fn open_beside<'a>(
+        &self,
+        provider: Arc<dyn SegmentedProvider>,
+        receipt: &SegmentedReceipt,
+        opened: impl IntoIterator<Item = &'a SegmentedSession>,
+    ) -> Result<SegmentedSession, SegmentedError> {
+        let mut session = self.open_header(provider, receipt)?;
+        let lent = opened
+            .into_iter()
+            .filter(|other| other.receipt.snapshot == receipt.snapshot)
+            .find_map(|other| other.fences.as_ref());
+        session.fences = match lent {
+            Some(fences) => fences
+                .try_clone()
+                .map(Some)
+                .map_err(SegmentedError::SharedOwnership),
+            None => fences::PageFences::load(&session),
+        }
+        .or_else(|error| session.fail(error))?;
+        Ok(session)
+    }
+
+    /// Authenticate the header of one source and read nothing else of it.
+    pub(super) fn validate(
+        &self,
+        provider: Arc<dyn SegmentedProvider>,
+        receipt: &SegmentedReceipt,
+    ) -> Result<(), SegmentedError> {
+        self.open_header(provider, receipt).map(drop)
+    }
+
+    fn open_header(
         &self,
         provider: Arc<dyn SegmentedProvider>,
         receipt: &SegmentedReceipt,
@@ -981,6 +1024,7 @@ impl SegmentedOperation {
             provider,
             receipt: receipt.clone(),
             identity,
+            fences: None,
             limits: self.limits,
             header: Header {
                 version: format::VERSION,
@@ -1000,6 +1044,7 @@ impl SegmentedOperation {
                 source_checkpoints: Stream::default(),
                 overflow: Stream::default(),
                 statement_postings: None,
+                fences: None,
                 flags: 0,
                 source_union: purrdf_hash::multiset::Multiset256::default(),
             },
@@ -1040,6 +1085,7 @@ pub struct SegmentedSession {
     identity: Shared<RequestIdentity>,
     limits: SegmentedReadLimits,
     header: Header,
+    fences: Option<Shared<fences::PageFences>>,
     state: Arc<Mutex<State>>,
     budget: Arc<Budget>,
     base: Arc<SegmentedReservation>,
@@ -1104,12 +1150,21 @@ impl SegmentedSession {
         }
         self.handle(handle.id).map(|checked| checked.id)
     }
-    /// Selectively reopen a fully certified snapshot by authenticating its header.
-    /// No term, reverse-index, graph, or quad block is decoded at open.
+    /// Selectively reopen a fully certified snapshot by authenticating its header
+    /// and its page fences. The fences hold one fixed-width record for each
+    /// dictionary page and each term-index page, and stay charged to the live
+    /// budget while the session exists. An image written before version 10 has no
+    /// fences. No term, reverse-index, graph, or quad block is decoded at open.
     ///
     /// # Errors
     /// Refuses mismatched authority/provider identity, unauthenticated bytes,
     /// insufficient pre-allocation budget or an exhausted exact request ledger.
+    ///
+    /// # Caller invariant
+    /// The receipt must come from a certification of this image. Open checks the
+    /// header and fences only; it does not recompute the hash tree. A caller that
+    /// opens bytes it has not certified can receive a false absence for a stored
+    /// term, and no wrong identifier.
     pub fn open(
         provider: Arc<dyn SegmentedProvider>,
         receipt: &SegmentedReceipt,
@@ -1151,6 +1206,14 @@ impl SegmentedSession {
         /// # Errors
         /// Refuses a sticky read failure or capacity blocked by live cache/pins.
         pub
+    }
+
+    /// Native storage admitted on demand by this session's live budget.
+    fn workspace(&self) -> Result<super::query::QueryStorage, SegmentedError> {
+        Ok(super::query::QueryStorage {
+            reservation: self.reserve_workspace(0)?,
+            cause: None,
+        })
     }
 
     fn make_room(&self, state: &mut State, charge: u64, slot: bool) -> Result<(), SegmentedError> {
@@ -1240,32 +1303,59 @@ impl SegmentedSession {
             .checked_mul(u64::from(self.receipt.block_bytes))
             .ok_or(SegmentedError::AddressExhausted)?;
         self.request(state, position, output)?;
-        let mut digest = format::leaf_digest(slot, output);
-        let mut node = self
-            .receipt
-            .leaf_count
-            .checked_add(slot)
-            .ok_or(SegmentedError::AddressExhausted)?;
+        self.authenticate(state, slot, &mut [format::leaf_digest(slot, output)])
+    }
+
+    /// Fold the leaf digests of contiguous blocks up to the certified root. Only
+    /// tree nodes outside the range are read, at most two for each level. The
+    /// range is not empty and lies inside the certified directory.
+    fn authenticate(
+        &self,
+        state: &mut State,
+        slot: u64,
+        digests: &mut [[u8; 32]],
+    ) -> Result<(), SegmentedError> {
         let data_bytes = self
             .receipt
             .block_count
             .checked_mul(u64::from(self.receipt.block_bytes))
             .ok_or(SegmentedError::AddressExhausted)?;
-        while node > 1 {
-            let position = (node ^ 1)
-                .checked_mul(32)
-                .and_then(|n| n.checked_add(data_bytes))
-                .ok_or(SegmentedError::AddressExhausted)?;
-            let mut sibling = [0; 32];
-            self.request(state, position, &mut sibling)?;
-            digest = if node & 1 == 0 {
-                format::node_digest(&digest, &sibling)
-            } else {
-                format::node_digest(&sibling, &digest)
-            };
-            node /= 2;
+        let mut first = self
+            .receipt
+            .leaf_count
+            .checked_add(slot)
+            .ok_or(SegmentedError::AddressExhausted)?;
+        let mut width = digests.len();
+        while first > 1 {
+            let mut parents = 0;
+            // Node `2 * (first / 2)` starts the level. Each parent is written at
+            // or before the position of its first child, after both are read.
+            let mut left = first - first % 2;
+            while left < first + width as u64 {
+                let mut children = [[0; 32]; 2];
+                for (node, child) in (left..).zip(&mut children) {
+                    let known = node
+                        .checked_sub(first)
+                        .and_then(|index| usize::try_from(index).ok())
+                        .filter(|&index| index < width);
+                    if let Some(index) = known {
+                        *child = digests[index];
+                    } else {
+                        let position = node
+                            .checked_mul(32)
+                            .and_then(|n| n.checked_add(data_bytes))
+                            .ok_or(SegmentedError::AddressExhausted)?;
+                        self.request(state, position, child)?;
+                    }
+                }
+                digests[parents] = format::node_digest(&children[0], &children[1]);
+                parents += 1;
+                left += 2;
+            }
+            first /= 2;
+            width = parents;
         }
-        if digest != self.receipt.root {
+        if digests.first() != Some(&self.receipt.root) {
             return Err(SegmentedError::Corrupt("block/index authentication failed"));
         }
         Ok(())
@@ -1423,7 +1513,9 @@ impl SegmentedSession {
                 // Only authenticated decoded bounds establish whether a page
                 // spans one or two buckets. Admit that exact index growth while
                 // the pending payload is already charged, before publishing it.
-                let dictionary_entries = block.dictionary_range.map_or(0, |(first, end)| {
+                // Page fences route every identifier, so they leave nothing to learn.
+                let learned = block.dictionary_range.filter(|_| self.fences.is_none());
+                let dictionary_entries = learned.map_or(0, |(first, end)| {
                     let width = u64::from(format::MAX_RECORDS_PER_BLOCK);
                     (first / width..=(end - 1) / width)
                         .filter(|&bucket| {
@@ -1437,7 +1529,7 @@ impl SegmentedSession {
                         .count()
                 });
                 let retain_route = if dictionary_entries == 0 {
-                    true
+                    self.fences.is_none()
                 } else {
                     match state.reserve_buffer(ReaderBuffer::Cache {
                         block_charge: 0,
@@ -1517,49 +1609,56 @@ impl SegmentedSession {
         if let Some(records) = block.records() {
             return Ok(records.key(index).cmp(key));
         }
+        let mut consumed = 0;
+        let mut ordering = None;
+        let stored = self.visit_overflow_key(&block, |chunk, stored| {
+            let count = chunk.len().min(key.len() - consumed);
+            let compared = chunk[..count].cmp(&key[consumed..consumed + count]);
+            consumed += count;
+            if compared != core::cmp::Ordering::Equal {
+                ordering = Some(compared);
+            } else if consumed == key.len() && consumed < stored {
+                ordering = Some(core::cmp::Ordering::Greater);
+            }
+            if ordering.is_some() {
+                core::ops::ControlFlow::Break(())
+            } else {
+                core::ops::ControlFlow::Continue(())
+            }
+        })?;
+        Ok(ordering.unwrap_or_else(|| stored.cmp(&key.len())))
+    }
+
+    /// Stream the overflow pages of one descriptor through one page of admitted
+    /// scratch. The visitor receives each chunk and the key's complete length,
+    /// which is also the result.
+    fn visit_overflow_key(
+        &self,
+        block: &CachedBlock,
+        mut visit: impl FnMut(&[u8], usize) -> core::ops::ControlFlow<()>,
+    ) -> Result<usize, SegmentedError> {
         let (_, span) = format::overflow_descriptor(&block.encoded, self.header.overflow)?;
+        let stored = span.bytes as usize;
         let mut state = lock_read_state(&self.state);
         if let Some(error) = state.error.clone() {
             return Err(error);
         }
-        let result: Result<core::cmp::Ordering, SegmentedError> = (|| {
+        let result = (|| {
             self.make_room(&mut state, u64::from(self.header.block_bytes), false)?;
             let _scratch = self.budget.reserve(u64::from(self.header.block_bytes))?;
-            let mut consumed = 0;
-            let mut ordering = None;
-            let completed = format::visit_overflow(
+            format::visit_overflow(
                 span,
                 self.header.overflow,
                 self.header.block_bytes as usize,
                 |slot, page| self.read_authenticated(&mut state, slot, page),
-                |chunk| {
-                    let count = chunk.len().min(key.len() - consumed);
-                    let compared = chunk[..count].cmp(&key[consumed..consumed + count]);
-                    consumed += count;
-                    if compared != core::cmp::Ordering::Equal {
-                        ordering = Some(compared);
-                    } else if consumed == key.len() && consumed < span.bytes as usize {
-                        ordering = Some(core::cmp::Ordering::Greater);
-                    }
-                    if ordering.is_some() {
-                        core::ops::ControlFlow::Break(())
-                    } else {
-                        core::ops::ControlFlow::Continue(())
-                    }
-                },
-            )?;
-            match (completed, ordering) {
-                (core::ops::ControlFlow::Break(()), Some(ordering)) => Ok(ordering),
-                (core::ops::ControlFlow::Continue(()), None) => {
-                    Ok((span.bytes as usize).cmp(&key.len()))
-                }
-                _ => Err(SegmentedError::Corrupt("inconsistent overflow comparison")),
-            }
+                |chunk| visit(chunk, stored),
+            )
         })();
         if let Err(error) = &result {
             state.error.get_or_insert_with(|| error.clone());
         }
-        result
+        drop(state);
+        result.map(|_| stored)
     }
 
     fn term_block(&self, id: GlobalTermId) -> Result<(Arc<CachedBlock>, usize), SegmentedError> {
@@ -1577,6 +1676,10 @@ impl SegmentedSession {
             .ok_or(SegmentedError::Corrupt("foreign term ID"))?;
         if local >= self.header.terms {
             return self.fail(SegmentedError::Corrupt("foreign term ID"));
+        }
+        if let Some(fences) = &self.fences {
+            let (block, first) = self.fenced_term_page(fences, id)?;
+            return self.page_entry(block, id, first);
         }
         // The count cap gives a lower bound, never an exact block address. Probe
         // it first so existing full-population images still need one block read.
@@ -1633,23 +1736,9 @@ impl SegmentedSession {
             ))?;
             if id.index() < first {
                 hi = mid;
+            } else if id.index() < end {
+                return self.page_entry(block, id, first);
             } else {
-                let offset = id.index() - first;
-                if id.index() < end {
-                    // Narrow only an in-block offset, including on `wasm32`.
-                    let index =
-                        usize::try_from(offset).map_err(|_| SegmentedError::AddressExhausted)?;
-                    if let Some(records) = block.records() {
-                        let (stored, _) = records.entries[index];
-                        if stored != id {
-                            return self.fail(SegmentedError::Corrupt(
-                                "forward dictionary ordinal changed",
-                            ));
-                        }
-                        format::decode_term(records.key(index))?;
-                    }
-                    return Ok((block, index));
-                }
                 lo = mid + 1;
             }
         }
@@ -1658,7 +1747,33 @@ impl SegmentedSession {
         ))
     }
 
+    /// Check the record of `id` on the page whose first identifier is `first`.
+    /// The caller has established that the page's range holds `id`.
+    fn page_entry(
+        &self,
+        block: Arc<CachedBlock>,
+        id: GlobalTermId,
+        first: u64,
+    ) -> Result<(Arc<CachedBlock>, usize), SegmentedError> {
+        // Narrow only an in-block offset, including on `wasm32`.
+        let index =
+            usize::try_from(id.index() - first).map_err(|_| SegmentedError::AddressExhausted)?;
+        if let Some(records) = block.records() {
+            let (stored, _) = records.entries[index];
+            if stored != id {
+                return self.fail(SegmentedError::Corrupt(
+                    "forward dictionary ordinal changed",
+                ));
+            }
+            format::decode_term(records.key(index))?;
+        }
+        Ok((block, index))
+    }
+
     fn lookup_key(&self, key: &[u8]) -> Result<Option<GlobalTermId>, SegmentedError> {
+        if let Some(fences) = &self.fences {
+            return self.lookup_fenced_key(fences, key);
+        }
         let mut lo = 0_u64;
         let mut hi = self.header.reverse.blocks;
         while lo < hi {
@@ -1692,10 +1807,7 @@ impl SegmentedSession {
 
     fn lookup_value(&self, value: &TermValue) -> Result<Option<GlobalTermId>, SegmentedError> {
         self.ready()?;
-        let mut storage = super::query::QueryStorage {
-            reservation: self.reserve_workspace(0)?,
-            cause: None,
-        };
+        let mut storage = self.workspace()?;
         storage.run(|memory| {
             let result = crate::ir::try_fold_nested_with_memory(
                 value,
@@ -3058,6 +3170,50 @@ mod operation_tests {
     }
 
     #[test]
+    fn routing_growth_cannot_refuse_an_already_admitted_payload() {
+        const CEILING: u64 = 2_000_000;
+        let mut builder =
+            SegmentedBuilder::new(SegmentedBuildLimits::new(1024, 200_000, 0, 512, 1).unwrap())
+                .unwrap();
+        let values: Vec<_> = (0..512)
+            .map(|index| TermValue::iri(format!("urn:routing:{index:04}")))
+            .collect();
+        let mut ids = Vec::new();
+        builder.intern_batch(&values, |_, id| ids.push(id)).unwrap();
+        let image = builder.seal_profile(format::INDEXED_VERSION).unwrap();
+        for slots in [2, 128] {
+            let read = image
+                .open_session(SegmentedReadLimits::new(
+                    CEILING, slots, 20_000, 10_000_000, 8,
+                ))
+                .unwrap();
+            // One-record pages reach a learned-index growth boundary after 112 reads.
+            // The request ledger already has room for the next authenticated read.
+            // A larger payload cache must not be cannibalized for optional hints.
+            for &id in &ids[..112] {
+                drop(read.resolve(id).unwrap());
+            }
+            let before = read.evidence();
+            let held = read
+                .reserve_workspace(CEILING - before.live_bytes() - 4096)
+                .unwrap();
+            let guard = read.resolve(ids[112]).unwrap();
+            assert_eq!(guard.term(), TermRef::Iri(values[112].as_iri().unwrap()));
+            drop(guard);
+            assert_eq!(read.read_error(), None);
+            assert_eq!(
+                read.evidence().bookkeeping_bytes(),
+                before.bookkeeping_bytes(),
+                "optional routing growth cannot consume the payload cache ({slots} slots)"
+            );
+            assert!(read.evidence().peak_bytes() <= CEILING);
+            drop(held);
+            assert_eq!(read.term_value(ids[113]).unwrap(), values[113]);
+            assert_eq!(read.read_error(), None);
+        }
+    }
+
+    #[test]
     fn cache_slot_growth_counts_the_pending_block_before_allocating() {
         const CEILING: u64 = 2_000_000;
         let mut builder =
@@ -3078,7 +3234,7 @@ mod operation_tests {
                 })
                 .unwrap();
         }
-        let image = builder.seal().unwrap();
+        let image = builder.seal_profile(format::INDEXED_VERSION).unwrap();
         for fund_growth in [false, true] {
             let session = SegmentedSession::open(
                 Arc::new(image.provider()),
@@ -3317,7 +3473,11 @@ mod operation_tests {
                     }
                 })
                 .unwrap();
-            images.push((builder.seal().unwrap(), id.unwrap(), values[5].clone()));
+            images.push((
+                builder.seal_profile(format::INDEXED_VERSION).unwrap(),
+                id.unwrap(),
+                values[5].clone(),
+            ));
         }
         let operation =
             SegmentedOperation::new(SegmentedReadLimits::new(2_000_000, 2, 2000, 10_000_000, 4))

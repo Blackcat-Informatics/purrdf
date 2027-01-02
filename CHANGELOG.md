@@ -166,6 +166,19 @@ changes require. The C ABI (`purrdf.h`) is versioned separately and remains 0.x.
 
 ### Changed
 
+- `SegmentedBuilder` writes format version `10` (`PURRSEG10`). A hash index over complete
+  term keys replaces the sorted reverse index, and the image stores one fence for each page
+  of the dictionary and of that index. In a new session a lookup of an IRI or a blank node by
+  value reads at most two pages where the term fits a page, whatever the number of terms,
+  their length or the text they share. An absent one reads one page, and so does `resolve`
+  of an identifier. A literal reads at most four pages, and a triple term at most two plus
+  those of its components, because the lookup finds the datatype or the components first.
+  `SegmentedSession::open` reads the fences and holds them under the live-byte ceiling:
+  about 0.6 MB for two million terms on 4096-byte pages, where version 9 reads 4,640 bytes.
+  An image takes about 6 percent more blocks. Images of versions 7, 8 and 9 certify, open and
+  answer as before, with the same page reads. An earlier reader refuses version 10.
+  `SEGMENTED_TERM_INDEX_DOMAIN` names the context of the digest key.
+
 - `ASK` stops at the first solution, and a closing `LIMIT` stops at its last row, where the
   pattern needs no order, grouping or duplicate check and has no `OPTIONAL` or `MINUS` as
   its outermost operator. For a basic graph pattern of one triple pattern, also below

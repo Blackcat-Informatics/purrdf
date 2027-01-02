@@ -336,7 +336,10 @@ fn skewed_ordered_join_does_not_retain_equal_key_runs() {
 
         let image = builder.seal().unwrap();
         let source = open_with_evidence(&image, CEILING, 2, 8192);
-        let opening_evictions = source.evidence().evictions();
+        let opened = source.evidence();
+        let opening_evictions = opened.evictions();
+        // The page fences of the session follow the image, not the join.
+        let opened = opened.live_bytes() - opened.bookkeeping_bytes();
         let mut cursor = engine
             .open_select_cursor_fallible_view(&source, &prepared, &[], &QueryOptions::EMPTY)
             .unwrap();
@@ -358,7 +361,8 @@ fn skewed_ordered_join_does_not_retain_equal_key_runs() {
             let object = objects.binary_search(b).unwrap();
             assert!(!core::mem::replace(&mut seen[object][pair], true));
             let evidence = source.evidence();
-            peak_at_yield = peak_at_yield.max(evidence.live_bytes() - evidence.bookkeeping_bytes());
+            let live = evidence.live_bytes() - evidence.bookkeeping_bytes();
+            peak_at_yield = peak_at_yield.max(live.saturating_sub(opened));
         }
         assert!(seen.iter().all(|pair| *pair == [true, true]));
         assert_eq!(cursor.settle().unwrap().query.delivered, 2 * hot);
@@ -1037,6 +1041,10 @@ fn persistent_id_binding_retains_original_admission_and_refuses_atomically() {
     let floor = cold.evidence().peak_bytes();
     drop(cold);
     let small = open(&image, floor);
+    // Opening peaks above what the session keeps. Hold the difference, so the
+    // binding starts at the ceiling.
+    let spare = floor - small.evidence().live_bytes();
+    let _held = small.reserve_workspace(spare).unwrap();
     let baseline = small.evidence();
     let window = thin_rust_alloc_probe::CurrentThreadWindow::open();
     let refused = execution.bind_id_fallible(0, &small, id);

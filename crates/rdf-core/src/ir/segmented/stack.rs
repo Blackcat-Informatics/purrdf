@@ -455,7 +455,7 @@ fn validate_layers(
     }
     let operation = SegmentedOperation::new(limits)?;
     for layer in layers {
-        operation.open(Arc::clone(&layer.provider), &layer.receipt)?;
+        operation.validate(Arc::clone(&layer.provider), &layer.receipt)?;
     }
     check_layers(layers)
 }
